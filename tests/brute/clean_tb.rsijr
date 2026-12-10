@@ -1,0 +1,7 @@
+` clean_tb.rsijr - the same testbench across all three mode runs.
+import ijr::clean
+
+func main() -> int:
+    if safe_sum() != 3:
+        return 1
+    return 0

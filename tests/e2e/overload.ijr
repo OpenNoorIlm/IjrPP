@@ -1,0 +1,13 @@
+class Greeter():
+    Public func greet(child: self, int(n)) -> str:
+        return "hello "
+    Public func greet(child: self, str(name)) -> str:
+        return "hi "
+
+func main() -> int:
+    Greeter g
+    str a = g.greet(42)
+    str b = g.greet("bob")
+    if a == "hello " and b == "hi ":
+        return 0
+    return 1

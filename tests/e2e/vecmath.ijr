@@ -1,0 +1,5 @@
+FLOAT data Vec3(float@(x,y,z)) $b'32 -> nothing
+
+Public class Math():
+    Public func add(child: self, int@(a,b)) -> int:
+        return a + b

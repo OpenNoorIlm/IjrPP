@@ -1,0 +1,4 @@
+from ijr::mathlib import add as plus
+
+func main() -> int:
+    return plus(40, 2)

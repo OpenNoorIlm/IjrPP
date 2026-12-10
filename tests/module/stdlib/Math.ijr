@@ -1,0 +1,7 @@
+import cpp::cmath
+
+Public class Math():
+    Public func absOf(child: self, int(v)) -> int:
+        if v < 0:
+            return -v
+        return v

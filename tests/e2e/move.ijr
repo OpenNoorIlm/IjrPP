@@ -1,0 +1,11 @@
+$move class Buffer():
+    Public int size = 0
+
+func makeBuffer(int(s)) -> Buffer:
+    Buffer b
+    b.size = s
+    return b
+
+func main() -> int:
+    Buffer a = makeBuffer(42)
+    return a.size

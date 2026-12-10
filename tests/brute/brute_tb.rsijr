@@ -1,0 +1,133 @@
+` brute_tb.rsijr - the testbench: imports brute.ijr and asserts
+` every feature. Returns 0 if everything passes, else a failing id.
+
+import ijr::brute
+import cpp::vector
+import c::stdio <h>
+using @std
+
+func main() -> int:
+    ` data struct
+    Vec3 v
+    v.x = 1.0
+    v.y = 2.0
+    v.z = 3.0
+    if v.x + v.y + v.z != 6.0:
+        return 1
+
+    ` single inheritance
+    Dog d
+    if d.speak() != "woof":
+        return 2
+
+    ` multiple inheritance
+    Duck dk
+    if dk.both() != 3:
+        return 3
+
+    ` generics
+    Box[int] bi
+    bi.set(42)
+    if bi.get() != 42:
+        return 4
+    if use_identity(9) != 9:
+        return 5
+
+    ` operator overloading + method overloading + default args
+    Num a
+    a.v = 3
+    Num b
+    b.v = 4
+    Num c = a + b
+    if c.v != 7:
+        return 6
+    if a.show() != "num":
+        return 7
+    if a.show(1) != "num-int":
+        return 8
+    if a.scaled() != 6:
+        return 9
+    if a.scaled(3) != 9:
+        return 10
+
+    ` const param
+    Dotter dt
+    if dt.dot(v) != 6.0:
+        return 11
+
+    ` static members (shared across instances)
+    Counter c1
+    Counter c2
+    c1.bump()
+    c2.bump()
+    if c1.total != 2:
+        return 12
+    if c1.add(2, 3) != 5:
+        return 13
+
+    ` allocation control: $balloc and $alloc share one instance
+    Cfg g1
+    Cfg g2
+    g1.v = 11
+    if g2.v != 11:
+        return 14
+    Reg r1
+    Reg r2
+    r1.n = 5
+    if r2.n != 5:
+        return 15
+
+    ` error handling: else fallback
+    if safe(5) != 5:
+        return 16
+    if safe(-1) != -1:
+        return 17
+
+    ` control flow
+    if collatz(6) != 8:
+        return 18
+    if sum_to(5) != 15:
+        return 19
+    array[int] xs = [10, 20, 30]
+    if sum_array(xs) != 60:
+        return 20
+    if maxi(3, 9) != 9:
+        return 21
+
+    ` pointers + delete
+    if pair_sum() != 12:
+        return 22
+
+    ` scoped
+    if scoped_val() != 5:
+        return 23
+
+    ` RAII object lives and dies cleanly
+    Res rr
+    rr.h = 3
+    if rr.h != 3:
+        return 24
+
+    ` move class
+    Buffer buf
+    buf.size = 8
+    if buf.size != 8:
+        return 25
+
+    ` static declarations
+    if decl_features() != 31:
+        return 26
+
+    ` dynamic type
+    if dyn_features() != 1:
+        return 27
+
+    ` arbitrary-width integer
+    if big_features() != 1:
+        return 28
+
+    ` conversions + bits
+    if conv_features() != 1:
+        return 29
+
+    return 0

@@ -1,0 +1,15 @@
+class A():
+    Public func a(child: self) -> int:
+        return 1
+
+class B():
+    Public func b(child: self) -> int:
+        return 2
+
+class C(inherits: A, B):
+    Public func c(child: self) -> int:
+        return 3
+
+func main() -> int:
+    C c
+    return c.a() + c.b() + c.c()

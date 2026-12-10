@@ -1,0 +1,24 @@
+import ijr::vecmath
+import cpp::string
+
+ERROR class Fail(int(code)) -> str:
+    Public func InMySelf(child: self, int(code)) -> str:
+        return f"fail"
+
+@Risk
+Try func risky(code : int) -> int:
+    if code < 0:
+        call @ERROR Fail(code)
+    return code
+
+func main() -> int:
+    Math* m = new Math()
+    int sum = m->&add(40, 2)
+    printl(sum)
+    Vec3 v
+    v.x = 1.5
+    printl(v.x)
+    int a = risky(5)
+    if a != 5:
+        return 1
+    return risky(-1) else (printl(#error); return 7)

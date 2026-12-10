@@ -1,0 +1,5 @@
+` leak_tb.rsijr - drives the leaky code so the sanitizer can catch it.
+import ijr::leak
+
+func main() -> int:
+    return leaky()

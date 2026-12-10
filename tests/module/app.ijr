@@ -1,0 +1,5 @@
+import ijr::Math
+
+func main() -> int:
+    Math m = new Math()
+    return m.absOf(-5)

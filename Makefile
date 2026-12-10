@@ -1,0 +1,184 @@
+CXX      = g++
+CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -Isrc
+SRC      = src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp \
+           src/sema/sema.cpp src/codegen/codegen.cpp src/module/module.cpp src/main.cpp
+OUT      = ijr-parse
+
+.DEFAULT_GOAL := all
+
+all: ijr-compile
+
+ijr-compile: $(OUT)
+	ln -sf $(OUT) ijr-compile
+
+$(OUT): $(SRC)
+	$(CXX) $(CXXFLAGS) -o $@ $^
+
+jip: src/jip/jip.cpp
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
+clean:
+	rm -f $(OUT) ijr-compile jip
+
+test: $(OUT)
+	@set -e; for f in tests/grammar/*.ijr; do \
+	  echo "--- $$f"; \
+	  ./$(OUT) "$$f"; \
+	done
+	@echo "ALL TESTS PASSED"
+
+ast: $(OUT)
+	@set -e; for f in tests/grammar/*.ijr; do \
+	  echo "===== $$f"; \
+	  ./$(OUT) --dump-ast "$$f"; \
+	done
+
+sema: $(OUT)
+	@set -e; \
+	for f in tests/grammar/*.ijr; do \
+	  echo "----- $$f"; \
+	  ./$(OUT) --check "$$f" || exit 1; \
+	done; \
+	for f in tests/sema/*.ijr; do \
+	  echo "----- $$f"; \
+	  if ./$(OUT) --check "$$f" 2>/dev/null; then echo "ERROR: should have failed: $$f"; exit 1; fi; \
+	  echo "rejected as expected"; \
+	done; \
+	echo "SEMA TESTS PASSED"
+
+codegen: $(OUT)
+	@set -e; \
+	for f in tests/grammar/*.ijr; do \
+	  b=$$(basename "$$f" .ijr); \
+	  { echo '#include "tests/codegen_stubs.hpp"'; ./$(OUT) --emit-cpp "$$f"; } > /tmp/$$b.cpp; \
+	  echo "--- /tmp/$$b.cpp"; \
+	  g++ -std=c++17 -fsyntax-only -I$(CURDIR) /tmp/$$b.cpp || exit 1; \
+	done; \
+	echo "CODEGEN SYNTAX OK"
+
+module: $(OUT)
+	./$(OUT) --resolve tests/module/imports.ijr
+	@echo "MODULE RESOLUTION OK"
+
+importmerge: $(OUT)
+	@set -e; \
+	echo "=== resolve imports of app.ijr ==="; \
+	./$(OUT) --resolve tests/module/app.ijr; \
+	echo "=== merge + check (Math must be included) ==="; \
+	./$(OUT) --check tests/module/app.ijr; \
+	echo "=== merge + emit (grep for 'struct Math') ==="; \
+	./$(OUT) --emit-cpp tests/module/app.ijr | grep "struct Math"; \
+	echo "IMPORT MERGE OK"
+
+e2e: $(OUT)
+	@set -e; \
+	echo "=== transpile tests/e2e/main.ijr ==="; \
+	./$(OUT) --emit-cpp tests/e2e/main.ijr > /tmp/e2e.cpp; \
+	g++ -std=c++17 -I$(CURDIR) /tmp/e2e.cpp -o /tmp/ijr_e2e; \
+	echo "=== run ==="; \
+	if /tmp/ijr_e2e; then rc=0; else rc=$$?; fi; \
+	echo "exit code: $$rc"; \
+	if [ "$$rc" != "7" ]; then echo "FAIL: expected exit 7"; exit 1; fi; \
+	echo "E2E OK"
+
+internal-error: $(OUT)
+	./$(OUT) --internal-error tests/tb/counter_tb.ijr
+	@echo "INTERNAL-ERROR (ASan+UBSan) RUN OK"
+
+external-error: $(OUT)
+	./$(OUT) --external-error tests/tb/counter_tb.ijr
+	@echo "EXTERNAL-ERROR (testbench under sanitizers) RUN OK"
+
+compile: ijr-compile
+	@set -e; \
+	./ijr-compile tests/e2e/multi_inherit.ijr -o /tmp/ijr_mi; \
+	if /tmp/ijr_mi; then rc=0; else rc=$$?; fi; \
+	echo "exit code: $$rc"; \
+	if [ "$$rc" != "6" ]; then echo "FAIL: expected exit 6"; exit 1; fi; \
+	echo "--- second run should hit the cache ---"; \
+	./ijr-compile tests/e2e/multi_inherit.ijr -o /tmp/ijr_mi; \
+	echo "COMPILE OK"
+
+testbench: ijr-compile
+	@set -e; \
+	echo "=== external-error: run the .rsijr testbench under detection ==="; \
+	./ijr-compile test tests/tb/counter.ijr tests/tb/counter_tb.rsijr --external-error; \
+	echo "=== internal-error pass as well ==="; \
+	./ijr-compile test tests/tb/counter.ijr tests/tb/counter_tb.rsijr --internal-error; \
+	echo "TESTBENCH OK"
+
+fromimport: $(OUT)
+	@set -e; \
+	./$(OUT) --emit-cpp tests/module/use_alias.ijr > /tmp/fi.cpp; \
+	g++ -std=c++17 -I$(CURDIR) /tmp/fi.cpp -o /tmp/fi; \
+	if /tmp/fi; then rc=0; else rc=$$?; fi; \
+	echo "exit code: $$rc"; \
+	if [ "$$rc" != "42" ]; then echo "FAIL: expected exit 42"; exit 1; fi; \
+	echo "FROM-IMPORT OK"
+
+brute: ijr-compile
+	@set -e; \
+	echo "=== brute test: every feature via .rsijr testbench (external detection) ==="; \
+	./ijr-compile test tests/brute/brute.ijr tests/brute/brute_tb.rsijr --external-error; \
+	echo "=== brute test: internal detection ==="; \
+	./ijr-compile test tests/brute/brute.ijr tests/brute/brute_tb.rsijr --internal-error; \
+	echo "BRUTE OK"
+
+leak-check: ijr-compile
+	@set -e; \
+	echo "=== an intentional leak MUST be caught by --external-error (.rsijr path) ==="; \
+	if ./ijr-compile test tests/brute/leak.ijr tests/brute/leak_tb.rsijr --external-error 2>&1 | grep -q "detected memory leaks"; then \
+	  echo "LEAK DETECTED (as expected) -- external-error works"; \
+	else \
+	  echo "FAIL: leak was NOT detected"; exit 1; \
+	fi
+
+leak-check-internal: $(OUT)
+	@set -e; \
+	echo "=== the same leak, no .rsijr, via --internal-error on a plain program ==="; \
+	if ./$(OUT) --internal-error tests/brute/leak_main.ijr 2>&1 | grep -q "detected memory leaks"; then \
+	  echo "LEAK DETECTED (as expected) -- internal-error works"; \
+	else \
+	  echo "FAIL: leak was NOT detected"; exit 1; \
+	fi
+
+clean-check: ijr-compile
+	@set -e; \
+	echo "=== a leak-free program must PASS in every mode (same .rsijr) ==="; \
+	echo "--- no flag ---";  ./ijr-compile test tests/brute/clean.ijr tests/brute/clean_tb.rsijr; \
+	echo "--- --internal-error ---"; ./ijr-compile test tests/brute/clean.ijr tests/brute/clean_tb.rsijr --internal-error; \
+	echo "--- --external-error ---"; ./ijr-compile test tests/brute/clean.ijr tests/brute/clean_tb.rsijr --external-error; \
+	echo "CLEAN OK"
+
+bench: ijr-compile
+	./benchmarks/run.sh
+
+jip-test: jip $(OUT)
+	@set -e; \
+	rm -rf /tmp/jiptest; mkdir -p /tmp/jiptest/pkg; \
+	printf 'func hi() -> int:\n    return 7\n' > /tmp/jiptest/pkg/p.ijr; \
+	printf 'ijr::p /tmp/jiptest/pkg\n' > /tmp/jiptest/reg.txt; \
+	./jip init --target /tmp/jiptest/proj; \
+	./jip install ijr::p --target /tmp/jiptest/proj --registry /tmp/jiptest/reg.txt; \
+	./jip list --target /tmp/jiptest/proj | grep ijr::p; \
+	printf 'import ijr::p\nfunc main() -> int:\n    return hi()\n' > /tmp/jiptest/proj/app.ijr; \
+	./$(OUT) --check /tmp/jiptest/proj/app.ijr; \
+	./jip remove ijr::p --target /tmp/jiptest/proj; \
+	./jip list --target /tmp/jiptest/proj | grep -q "no packages" && echo "JIP OK"
+
+vulkan: ijr-compile
+	@set -e; \
+	echo "=== build C++ Vulkan testbench ==="; \
+	g++ -std=c++17 benchmarks/vk_tb.cpp -o /tmp/vk_tb_cpp $$(pkg-config --cflags --libs vulkan 2>/dev/null || echo -lvulkan); \
+	echo "=== build Ijr++ Vulkan testbench ==="; \
+	./ijr-compile benchmarks/vk_tb.ijr -o /tmp/vk_tb_ijr --no-cache --link -lvulkan >/dev/null; \
+	export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json; \
+	if /tmp/vk_tb_cpp > /tmp/vk_cpp.out; then rc_cpp=0; else rc_cpp=$$?; fi; \
+	if /tmp/vk_tb_ijr > /tmp/vk_ijr.out; then rc_ijr=0; else rc_ijr=$$?; fi; \
+	echo "cpp exit=$$rc_cpp  ijr exit=$$rc_ijr"; \
+	echo "--- C++ output ---"; cat /tmp/vk_cpp.out; \
+	echo "--- diff (empty = identical) ---"; diff /tmp/vk_cpp.out /tmp/vk_ijr.out; \
+	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
+	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
+
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test

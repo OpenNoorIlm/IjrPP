@@ -1,0 +1,12 @@
+temp@type[T] func identity(x : T) -> T:
+    return x
+
+temp@type[T] func larger(a : T, b : T) -> T:
+    if a > b:
+        return a
+    return b
+
+func main() -> int:
+    int a = identity(42)
+    int b = larger(3, 9)
+    return a + b

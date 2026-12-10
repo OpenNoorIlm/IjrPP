@@ -1,0 +1,5 @@
+FLOAT data Vec3(float@(x,y,z)) $b'32 -> nothing
+INT   data Light(int@(sun,block)) $b'4 -> nothing
+BOOL  data Flags(bool@(a,b,c,d)) $b'1 -> nothing
+INT   data ModData(int@(a)) $b'IDK -> nothing
+data  Packed(BlockID@(n,s,e,w)) $b'16 -> nothing

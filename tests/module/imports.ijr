@@ -1,0 +1,8 @@
+import ijr::Math
+import cpp::vector
+import ext::Qt
+using @std
+
+class TestModule():
+    Public func run(child: self, int@(x,y)) -> int:
+        return x + y

@@ -1,0 +1,3 @@
+class A():
+    Public func f(int(id)) -> int:
+        return id

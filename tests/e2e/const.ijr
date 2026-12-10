@@ -1,0 +1,20 @@
+class Vec3():
+    Public float x = 0.0
+    Public float y = 0.0
+    Public float z = 0.0
+    Public func dot(child: self, $const Vec3(other)) -> float:
+        return self.x * other.x + self.y * other.y + self.z * other.z
+
+func main() -> int:
+    Vec3 a
+    a.x = 1.0
+    a.y = 2.0
+    a.z = 3.0
+    Vec3 b
+    b.x = 2.0
+    b.y = 3.0
+    b.z = 4.0
+    float d = a.dot(b)
+    if d == 20.0:
+        return 0
+    return 1

@@ -1,0 +1,148 @@
+import cpp::cstdio
+import cpp::cstdlib
+import cpp::ctime
+
+` Terminal Snake. Controls: arrow keys or w a s d to steer, q to quit.
+` The terminal is put into raw mode with a 0.1s read timeout, so the
+` game advances on its own and reacts to keys without waiting for Enter.
+
+class Game():
+    Public int w = 20
+    Public int h = 12
+    Public array[int] body
+    Public int dx = 1
+    Public int dy = 0
+    Public int food = 0
+    Public int score = 0
+    Public bool over = false
+
+    Public func init(child: self) -> nothing:
+        self.w = 20
+        self.h = 12
+        self.dx = 1
+        self.dy = 0
+        self.score = 0
+        self.over = false
+        self.body.push_back(2 * self.w + 5)
+        self.body.push_back(2 * self.w + 4)
+        self.body.push_back(2 * self.w + 3)
+        self.place_food()
+
+    Public func place_food(child: self) -> nothing:
+        int cells = self.w * self.h
+        bool clash = true
+        while clash:
+            clash = false
+            self.food = rand() % cells
+            for (int i = 0; i < self.body.size(); i++):
+                if self.body[i] == self.food:
+                    clash = true
+
+    Public func set_dir(child: self, ch : int) -> nothing:
+        if ch == 119:
+            if self.dy != 1:
+                self.dx = 0
+                self.dy = -1
+        if ch == 115:
+            if self.dy != -1:
+                self.dx = 0
+                self.dy = 1
+        if ch == 97:
+            if self.dx != 1:
+                self.dx = -1
+                self.dy = 0
+        if ch == 100:
+            if self.dx != -1:
+                self.dx = 1
+                self.dy = 0
+
+    Public func step(child: self) -> nothing:
+        int head = self.body[0]
+        int nx = (head % self.w) + self.dx
+        int ny = (head / self.w) + self.dy
+        if nx < 0 or nx >= self.w or ny < 0 or ny >= self.h:
+            self.over = true
+            return
+        int nh = ny * self.w + nx
+        bool eating = (nh == self.food)
+        int limit = self.body.size()
+        if not eating:
+            limit = limit - 1
+        for (int i = 0; i < limit; i++):
+            if self.body[i] == nh:
+                self.over = true
+                return
+        if eating:
+            self.body.push_back(self.body[self.body.size() - 1])
+            self.score = self.score + 1
+            self.place_food()
+        for (int i = self.body.size() - 1; i > 0; i--):
+            self.body[i] = self.body[i - 1]
+        self.body[0] = nh
+
+    Public func render(child: self) -> nothing:
+        print("\033[H")
+        for (int y = 0; y < self.h; y++):
+            str row = ""
+            for (int x = 0; x < self.w; x++):
+                int cell = y * self.w + x
+                str ch = " "
+                if cell == self.food:
+                    ch = "*"
+                for (int i = 0; i < self.body.size(); i++):
+                    if self.body[i] == cell:
+                        ch = "O"
+                row = row + ch
+            printl(row)
+        print("score: ")
+        printl(self.score)
+
+    Public func read_key(child: self) -> int:
+        ` Reads one key. Arrow keys arrive as ESC [ A/B/C/D and are
+        ` normalized to the same codes as w/a/s/d. Returns 0 if idle.
+        ` clearerr(stdin) is essential: a timed-out raw read sets the stdio
+        ` EOF flag, and without clearing it getchar() would return EOF
+        ` forever (busy-spinning the game to an instant game-over).
+        int ch = getchar()
+        clearerr(stdin)
+        if ch == 27:
+            int c2 = getchar()
+            clearerr(stdin)
+            int c3 = getchar()
+            clearerr(stdin)
+            if c2 == 91:
+                if c3 == 65:
+                    return 119
+                if c3 == 66:
+                    return 115
+                if c3 == 67:
+                    return 100
+                if c3 == 68:
+                    return 97
+            return 0
+        return ch
+
+    Public func run(child: self) -> int:
+        self.init()
+        system("stty raw -echo min 0 time 2")
+        print("\033[2J\033[H")
+        self.render()
+        while not self.over:
+            int ch = self.read_key()
+            if ch == 113:
+                self.over = true
+            else:
+                self.set_dir(ch)
+                self.step()
+                self.render()
+        system("stty sane")
+        print("\033[2J\033[H")
+        printl("GAME OVER")
+        print("score: ")
+        printl(self.score)
+        return self.score
+
+func main() -> int:
+    srand(time(null))
+    Game g
+    return g.run()

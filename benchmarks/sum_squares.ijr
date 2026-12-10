@@ -1,0 +1,9 @@
+` sum_squares - tight integer loop, checksum printed.
+func main() -> int:
+    int n = 20000000
+    int acc = 0
+    for (int i = 1; i <= n; i++):
+        int x = i % 1000
+        acc = (acc + x * x) % 1000000007
+    printl(acc)
+    return 0

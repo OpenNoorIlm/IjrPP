@@ -1,0 +1,5 @@
+Public class Counter():
+    Public func add(child: self, int@(a,b)) -> int:
+        return a + b
+    Public func mul(child: self, int@(a,b)) -> int:
+        return a * b

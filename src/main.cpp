@@ -1,0 +1,361 @@
+#include "lexer/lexer.hpp"
+#include "parser/parser.hpp"
+#include "sema/sema.hpp"
+#include "codegen/codegen.hpp"
+#include "module/module.hpp"
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <cstdlib>
+#include <cstdio>
+#include <cstdint>
+#include <string>
+#include <vector>
+#include <chrono>
+#include <unistd.h>
+
+namespace {
+
+std::string dir_of(const std::string& fname) {
+    size_t slash = fname.find_last_of('/');
+    return (slash == std::string::npos) ? "" : fname.substr(0, slash);
+}
+
+std::string base_name(const std::string& path) {
+    size_t slash = path.find_last_of('/');
+    return (slash == std::string::npos) ? path : path.substr(slash + 1);
+}
+
+std::string strip_ext(const std::string& name) {
+    size_t dot = name.find_last_of('.');
+    return (dot == std::string::npos) ? name : name.substr(0, dot);
+}
+
+// Quote a path for safe interpolation into a /bin/sh command line.
+std::string shell_quote(const std::string& s) {
+    std::string r = "'";
+    for (char c : s) {
+        if (c == '\'') r += "'\\''";
+        else r += c;
+    }
+    r += "'";
+    return r;
+}
+
+// FNV-1a 64-bit hash, used to key the on-disk compile cache.
+uint64_t fnv1a(const std::string& s) {
+    uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : s) { h ^= c; h *= 1099511628211ULL; }
+    return h;
+}
+
+std::string hex64(uint64_t v) {
+    char buf[17];
+    std::snprintf(buf, sizeof buf, "%016llx", (unsigned long long)v);
+    return buf;
+}
+
+bool file_exists(const std::string& p) {
+    return ::access(p.c_str(), F_OK) == 0;
+}
+
+// Where cached binaries live. Kept out of the project tree so builds stay clean.
+std::string cache_root() {
+    const char* xdg = std::getenv("XDG_CACHE_HOME");
+    if (xdg && *xdg) return std::string(xdg) + "/ijr";
+    const char* home = std::getenv("HOME");
+    if (home && *home) return std::string(home) + "/.cache/ijr";
+    return "/tmp/ijr-cache";
+}
+
+std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir) {
+    Ijr::ModuleResolver mr;
+    mr.resolve(prog, source_dir);
+    std::vector<std::string> includes;
+    for (auto& r : mr.resolved())
+        if (r.is_include) {
+            // r.target is "#include <...>"; keep exactly what the resolver chose
+            // (so extensions like <h> -> stdio.h are preserved).
+            size_t a = r.target.find('<');
+            size_t b = r.target.find('>');
+            if (a != std::string::npos && b != std::string::npos && b > a)
+                includes.push_back(r.target.substr(a + 1, b - a - 1));
+        }
+    Ijr::CodeGen cg;
+    cg.set_preamble_includes(includes);
+    return cg.emit(prog);
+}
+
+// Transpile already-merged prog to C++, compile with ASan+UBSan, run it, and
+// report. Returns the run's exit code (0 on success).
+int run_sanitized(Ijr::Program& prog, const std::string& tag, const std::string& source_dir) {
+    std::string cpp = emit_cpp(prog, source_dir);
+
+    std::string src = "/tmp/ijr_" + tag + ".cpp";
+    std::string bin = "/tmp/ijr_" + tag + "_bin";
+    {
+        std::ofstream o(src);
+        o << cpp;
+    }
+    std::string cc = "g++ -std=c++17 -g -O1 "
+                     "-fsanitize=address,undefined,leak "
+                     "-fno-sanitize-recover=all -fno-omit-frame-pointer "
+                     "-D_GLIBCXX_ASSERTIONS -D_GLIBCXX_DEBUG -fstack-protector-all "
+                     + shell_quote(src) + " -o " + shell_quote(bin);
+    if (std::system(cc.c_str()) != 0) {
+        std::cerr << "[" << tag << "-error] compile failed\n";
+        return 2;
+    }
+    std::cerr << "[" << tag << "-error] running under ASan+UBSan...\n";
+    int rc = std::system(bin.c_str());
+    std::cout << "[" << tag << "-error] exit code: " << (rc >> 8) << "\n";
+    return (rc >> 8);
+}
+
+struct CompileOpts {
+    std::string output;   // empty -> derive from source name
+    int  opt       = 2;   // -O level for the produced binary
+    bool native    = false;
+    bool debug     = false;
+    bool no_cache  = false;
+    bool keep_cpp  = false;
+    std::vector<std::string> extra_cc; // raw flags forwarded to g++ (-Xcc <flag>)
+    std::vector<std::string> link_flags; // flags appended after the source (--link <flag>, e.g. -lvulkan)
+};
+
+// Native code generation: emit C++, invoke g++ (with caching), leave a binary.
+int do_compile(const std::string& fname, const std::string& source_dir,
+               Ijr::Program& prog, const CompileOpts& o) {
+    using clock = std::chrono::steady_clock;
+    auto t0 = clock::now();
+
+    std::string cpp = emit_cpp(prog, source_dir);
+    std::string out = o.output.empty() ? strip_ext(base_name(fname)) : o.output;
+
+    std::string flags = "g++ -std=c++17 -pipe";
+    if (o.debug) flags += " -O0 -g";
+    else         flags += " -O" + std::to_string(o.opt) + " -DNDEBUG";
+    if (o.native) flags += " -march=native";
+    for (auto& x : o.extra_cc) flags += " " + x;   // user flags forwarded to g++
+
+    std::string linkflags;
+    for (auto& x : o.link_flags) linkflags += " " + x;
+
+    std::string cacheDir = cache_root();
+    std::string key      = hex64(fnv1a(cpp + "\n" + flags + "\n" + linkflags));
+    std::string cacheBin = cacheDir + "/" + key + ".bin";
+
+    auto report = [&](const char* how) {
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count();
+        std::cout << "[ijr-compile] " << fname << " -> " << out
+                  << "  (" << how << ", " << ms << " ms)\n";
+    };
+
+    // Fast path: a binary for this exact output already exists.
+    if (!o.no_cache && file_exists(cacheBin)) {
+        if (std::system(("cp -p " + shell_quote(cacheBin) + " " + shell_quote(out)).c_str()) == 0) {
+            report("cache hit");
+            return 0;
+        }
+    }
+
+    if (std::system(("mkdir -p " + shell_quote(cacheDir)).c_str()) != 0) {
+        std::cerr << "[ijr-compile] cannot create cache dir " << cacheDir << "\n";
+        return 2;
+    }
+    std::string src = cacheDir + "/" + key + ".cpp";
+    {
+        std::ofstream of(src);
+        if (!of) { std::cerr << "[ijr-compile] cannot write " << src << "\n"; return 2; }
+        of << cpp;
+    }
+
+    // Compile to a unique temp name, then atomically move into the cache so
+    // concurrent compiles of the same key cannot corrupt each other.
+    std::string tmpBin = cacheBin + ".tmp." + std::to_string((long)::getpid());
+    std::string target = o.no_cache ? out : tmpBin;
+    std::string cmd = flags + " " + shell_quote(src) + " -o " + shell_quote(target) + linkflags;
+    if (std::system(cmd.c_str()) != 0) {
+        std::cerr << "[ijr-compile] C++ compilation failed\n";
+        std::remove(src.c_str());
+        return 2;
+    }
+
+    if (!o.no_cache) {
+        std::rename(tmpBin.c_str(), cacheBin.c_str());
+        if (std::system(("cp -p " + shell_quote(cacheBin) + " " + shell_quote(out)).c_str()) != 0) {
+            std::cerr << "[ijr-compile] cannot copy binary to " << out << "\n";
+            return 2;
+        }
+    }
+
+    if (!o.keep_cpp) std::remove(src.c_str());
+    else             std::cout << "[ijr-compile] kept " << src << "\n";
+
+    std::string how = o.debug ? "debug"
+                    : ("-O" + std::to_string(o.opt) + (o.native ? " -march=native" : "")
+                       + (o.no_cache ? " no-cache" : ""));
+    report(how.c_str());
+    return 0;
+}
+
+// Read, lex and parse one Ijr source file into a Program.
+std::unique_ptr<Ijr::Program> parse_file(const std::string& fname) {
+    std::ifstream in(fname);
+    if (!in) throw std::runtime_error("cannot open " + fname);
+    std::stringstream ss; ss << in.rdbuf();
+    Lexer lex(ss.str());
+    auto toks = lex.tokenize();
+    Parser p(std::move(toks));
+    return p.parse_program();
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    enum class Action { Parse, DumpAst, Check, EmitCpp, Resolve, Compile, Test };
+
+    std::string invoked = base_name(argc > 0 ? argv[0] : "ijr-parse");
+    bool compile_tool = (invoked == "ijr-compile");
+
+    std::vector<std::string> args(argv + 1, argv + argc);
+
+    Action action = compile_tool ? Action::Compile : Action::Parse;
+    bool want_internal = false, want_external = false;
+    CompileOpts copts;
+    std::vector<std::string> files;
+
+    size_t i = 0;
+    // ijr-compile subcommands: compile | test
+    if (compile_tool && i < args.size()) {
+        if (args[i] == "compile")      { action = Action::Compile; ++i; }
+        else if (args[i] == "test")    { action = Action::Test;    ++i; }
+    }
+    // ijr-parse legacy mode selector
+    if (!compile_tool && i < args.size()) {
+        const std::string& a = args[i];
+        if      (a == "--dump-ast")       { action = Action::DumpAst; ++i; }
+        else if (a == "--check")          { action = Action::Check;   ++i; }
+        else if (a == "--emit-cpp")       { action = Action::EmitCpp; ++i; }
+        else if (a == "--resolve")        { action = Action::Resolve; ++i; }
+        else if (a == "--compile")        { action = Action::Compile; ++i; }
+        else if (a == "--internal-error") { want_internal = true;     ++i; }
+        else if (a == "--external-error") { want_external = true;     ++i; }
+    }
+    for (; i < args.size(); ++i) {
+        const std::string& a = args[i];
+        if (a == "--internal-error") want_internal = true;
+        else if (a == "--external-error") want_external = true;
+        else if (a == "-o") {
+            if (i + 1 >= args.size()) { std::cerr << "-o needs an argument\n"; return 1; }
+            copts.output = args[++i];
+        } else if (a.size() == 3 && a[0] == '-' && a[1] == 'O' && a[2] >= '0' && a[2] <= '3') {
+            copts.opt = a[2] - '0';
+        } else if (a == "--native")   copts.native = true;
+        else if (a == "--debug")     copts.debug = true;
+        else if (a == "--no-cache")  copts.no_cache = true;
+        else if (a == "--keep-cpp")  copts.keep_cpp = true;
+        else if (a == "--fast")      { copts.opt = 3; copts.native = true; }
+        else if (a == "-Xcc") {
+            if (i + 1 >= args.size()) { std::cerr << "-Xcc needs an argument\n"; return 1; }
+            copts.extra_cc.push_back(args[++i]);
+        }
+        else if (a == "--link") {
+            if (i + 1 >= args.size()) { std::cerr << "--link needs an argument\n"; return 1; }
+            copts.link_flags.push_back(args[++i]);
+        }
+        else if (!a.empty() && a[0] == '-') { std::cerr << "unknown option " << a << "\n"; return 1; }
+        else files.push_back(a);
+    }
+
+    if (files.empty()) {
+        std::cerr << "usage: ijr-parse  [--dump-ast|--check|--emit-cpp|--resolve|--internal-error|--external-error] <file.ijr>\n"
+                     "       ijr-compile compile <input.ijr> [--internal-error] [-o out] [-O0..-O3] [--native] [--debug] [--fast] [--no-cache] [--keep-cpp] [-Xcc <g++ flag>] [--link <linker flag>]\n"
+                     "       ijr-compile test    <input.ijr> <test.rsijr> [--internal-error] [--external-error]\n";
+        return 1;
+    }
+
+    try {
+        // ---- ijr-compile test : run a .rsijr testbench against a .ijr ----
+        if (action == Action::Test) {
+            if (files.size() < 2) {
+                std::cerr << "ijr-compile test requires <input.ijr> <test.rsijr>\n";
+                return 1;
+            }
+            const std::string& dut = files[0];
+            const std::string& tb  = files[1];
+
+            // Validate the DUT parses/merges (it is pulled into the tb via import).
+            auto dutProg = parse_file(dut);
+            Ijr::ModuleLoader().load(*dutProg, dir_of(dut));
+
+            auto tbProg = parse_file(tb);
+            Ijr::ModuleLoader().load(*tbProg, dir_of(tb));
+            Ijr::SemanticChecker().check(*tbProg);
+
+            int result = 0;
+            if (want_internal) {
+                int r = run_sanitized(*tbProg, "internal", dir_of(tb));
+                if (r != 0) result = r;
+            }
+            if (want_external || !want_internal) {
+                int r = run_sanitized(*tbProg, "external", dir_of(tb));
+                if (r != 0) result = r;
+            }
+            return result;
+        }
+
+        // ---- ijr-compile compile : produce a native binary ----
+        if (action == Action::Compile) {
+            if (want_external) {
+                std::cerr << "--external-error is only valid with `ijr-compile test`\n";
+                return 1;
+            }
+            auto prog = parse_file(files[0]);
+            Ijr::ModuleLoader().load(*prog, dir_of(files[0]));
+            Ijr::SemanticChecker().check(*prog);
+            if (want_internal) run_sanitized(*prog, "internal", dir_of(files[0]));
+            return do_compile(files[0], dir_of(files[0]), *prog, copts);
+        }
+
+        // ---- single-file actions (ijr-parse family) ----
+        const std::string& fname = files[0];
+        auto prog = parse_file(fname);
+
+        if (action == Action::DumpAst) {
+            std::cout << "--- AST: " << fname << "\n";
+            prog->dump();
+        } else if (action == Action::Resolve) {
+            Ijr::ModuleResolver mr;
+            mr.resolve(*prog, dir_of(fname));
+            for (auto& r : mr.resolved()) {
+                std::string text;
+                for (size_t k = 0; k < r.path.size(); ++k) { if (k) text += "::"; text += r.path[k]; }
+                std::cout << text << " -> " << r.target << "\n";
+            }
+        } else {
+            Ijr::ModuleLoader loader;
+            loader.load(*prog, dir_of(fname));
+
+            if (action == Action::Check) {
+                Ijr::SemanticChecker sema;
+                sema.check(*prog);
+                std::cout << "OK: semantic check passed (merged "
+                          << (prog->classes.size() + prog->error_classes.size() + prog->datas.size()
+                              + prog->free_funcs.size()) << " top-level decls)\n";
+            } else if (action == Action::EmitCpp) {
+                std::cout << emit_cpp(*prog, dir_of(fname));
+            } else if (want_internal || want_external) {
+                Ijr::SemanticChecker sema;
+                sema.check(*prog);
+                return run_sanitized(*prog, want_internal ? "internal" : "external", dir_of(fname));
+            } else {
+                std::cout << "OK: parsed " << fname << "\n";
+            }
+        }
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << "\n";
+        return 1;
+    }
+}

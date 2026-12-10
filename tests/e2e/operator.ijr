@@ -1,0 +1,24 @@
+class Vec3():
+    Public float x = 0.0
+    Public float y = 0.0
+    Public float z = 0.0
+    Public func +(child: self, Vec3(other)) -> Vec3:
+        Vec3 r
+        r.x = self.x + other.x
+        r.y = self.y + other.y
+        r.z = self.z + other.z
+        return r
+
+func main() -> int:
+    Vec3 a
+    a.x = 1.0
+    a.y = 2.0
+    a.z = 3.0
+    Vec3 b
+    b.x = 10.0
+    b.y = 20.0
+    b.z = 30.0
+    Vec3 c = a + b
+    if c.x == 11.0 and c.y == 22.0 and c.z == 33.0:
+        return 0
+    return 1

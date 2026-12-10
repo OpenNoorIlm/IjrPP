@@ -1,0 +1,9 @@
+func greet(name : str, n : int = 3) -> str:
+    return name
+
+func main() -> int:
+    str a = greet("hi")
+    str b = greet("yo", 7)
+    if a == "hi" and b == "yo":
+        return 0
+    return 1

@@ -1,0 +1,12 @@
+ERROR class NotFound(int(id), inherits: Exception) -> str:
+    Public func InMySelf(child: self, int(id)) -> str:
+        super().InMySelf(..)
+        self.message = f"Not found: {id}"
+
+@Risk
+Try func load(int(id)) -> Chunk*:
+    return find(id) else (call @ERROR NotFound(id); return null)
+
+@Risk
+Except func recover() -> void:
+    printl(#error)

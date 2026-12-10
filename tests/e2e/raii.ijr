@@ -1,0 +1,11 @@
+class File():
+    Public int handle = 0
+    Public func open(child: self, int(h)) -> nothing:
+        self.handle = h
+    Public func Del(child: self) -> nothing:
+        self.handle = -1
+
+func main() -> int:
+    File f
+    f.open(7)
+    return f.handle

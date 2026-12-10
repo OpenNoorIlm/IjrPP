@@ -1,0 +1,50 @@
+# jip registry - most-used C++ libraries on GitHub
+# format:  cpp::<name>   <github url>   # short description
+# use:     jip install cpp::fmt --registry libs/cpp/registry.txt
+# after install, compile with:  -Xcc -I<dest>/include
+
+cpp::fmt            https://github.com/fmtlib/fmt.git                    # modern formatting
+cpp::json           https://github.com/nlohmann/json.git                 # JSON for modern C++
+cpp::spdlog         https://github.com/gabime/spdlog.git                 # fast logging
+cpp::googletest     https://github.com/google/googletest.git             # gtest / gmock
+cpp::catch2         https://github.com/catchorg/Catch2.git               # test framework
+cpp::doctest        https://github.com/doctest/doctest.git               # test framework
+cpp::benchmark      https://github.com/google/benchmark.git              # micro-benchmarks
+cpp::abseil         https://github.com/abseil/abseil-cpp.git             # Google base libs
+cpp::boost          https://github.com/boostorg/boost.git                # Boost (super project)
+cpp::folly          https://github.com/facebook/folly.git                # Facebook utility lib
+cpp::rapidjson      https://github.com/Tencent/rapidjson.git             # fast JSON
+cpp::simdjson       https://github.com/simdjson/simdjson.git             # SIMD JSON parser
+cpp::jsoncpp        https://github.com/open-source-parsers/jsoncpp.git   # JSON parser
+cpp::httplib        https://github.com/yhirose/cpp-httplib.git           # header-only HTTP
+cpp::cpr            https://github.com/libcpr/cpr.git                    # libcurl for C++
+cpp::drogon         https://github.com/drogonframework/drogon.git        # web framework
+cpp::uWebSockets    https://github.com/uNetworking/uWebSockets.git       # high-perf web
+cpp::crow           https://github.com/CrowCpp/Crow.git                  # micro web framework
+cpp::glm            https://github.com/g-truc/glm.git                    # OpenGL math
+cpp::entt           https://github.com/skypjack/entt.git                 # entity component system
+cpp::range-v3       https://github.com/ericniebler/range-v3.git          # ranges
+cpp::taskflow       https://github.com/taskflow/taskflow.git             # parallel task graphs
+cpp::oneTBB         https://github.com/oneapi-src/oneTBB.git             # Intel TBB
+cpp::cxxopts        https://github.com/jarro2783/cxxopts.git             # CLI parsing
+cpp::argparse       https://github.com/p-ranav/argparse.git              # CLI parsing
+cpp::CLI11          https://github.com/CLIUtils/CLI11.git                # CLI parsing
+cpp::asio           https://github.com/chriskohlhoff/asio.git            # async I/O / networking
+cpp::protobuf       https://github.com/protocolbuffers/protobuf.git      # serialization
+cpp::grpc           https://github.com/grpc/grpc.git                     # RPC
+cpp::opencv         https://github.com/opencv/opencv.git                 # computer vision
+cpp::tinyxml2      https://github.com/leethomason/tinyxml2.git          # tiny XML
+cpp::pugixml        https://github.com/zeux/pugixml.git                  # XML parser
+cpp::yaml-cpp       https://github.com/jbeder/yaml-cpp.git               # YAML parser
+cpp::cereal         https://github.com/USCiLab/cereal.git                # serialization
+cpp::sol2           https://github.com/ThePhD/sol2.git                   # Lua bindings
+cpp::glslang        https://github.com/KhronosGroup/glslang.git          # GLSL/SPIR-V
+cpp::assimp         https://github.com/assimp/assimp.git                 # 3D model import
+cpp::llvm           https://github.com/llvm/llvm-project.git            # LLVM + Clang
+cpp::imgui          https://github.com/ocornut/imgui.git                # immediate-mode GUI
+cpp::sfml           https://github.com/SFML/SFML.git                     # multimedia
+cpp::bullet3        https://github.com/bulletphysics/bullet3.git         # physics
+cpp::magic_enum     https://github.com/Neargye/magic_enum.git           # enum reflection
+cpp::expected       https://github.com/TartanLlama/expected.git         # std::expected
+cpp::concurrentqueue https://github.com/cameron314/concurrentqueue.git  # lock-free MPMC queue
+cpp::zeromq         https://github.com/zeromq/libzmq.git                 # messaging

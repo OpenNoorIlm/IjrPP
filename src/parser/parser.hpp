@@ -1,0 +1,78 @@
+#pragma once
+#include "lexer/token.hpp"
+#include "ast.hpp"
+#include <vector>
+#include <memory>
+
+// Recursive-descent parser. One method per production in ijr.ebnf.
+// parse_program() returns the AST or throws on a syntax error.
+class Parser {
+public:
+    explicit Parser(std::vector<Token> tokens);
+    std::unique_ptr<Ijr::Program> parse_program();
+private:
+    std::vector<Token> tokens;
+    size_t pos = 0;
+    std::unique_ptr<Ijr::Program> prog;
+
+    // ---- scope tracking (for Python-like `x = ...` declarations) ----
+    std::vector<std::vector<std::string>> scopes_;
+    void push_scope();
+    void pop_scope();
+    bool is_declared(const std::string& name) const;
+    void declare(const std::string& name);
+
+    // ---- token helpers ----
+    Token const& peek(int ahead = 0) const;
+    Token const& advance();
+    bool check(TokenKind k) const;
+    bool check(TokenKind k, int ahead) const;
+    bool match(TokenKind k);
+    Token const& expect(TokenKind k, const char* what);
+    Token const& expect_ident(const char* what);
+    void skip_newlines();
+
+    // ---- types / params ----
+    Ijr::TypeNode parse_type_ref(bool allow_union = false);
+    Ijr::ParamNode parse_param();
+
+    // ---- top level ----
+    void parse_import();
+    void parse_using();
+    void parse_top_decl();
+    std::unique_ptr<Ijr::ClassDecl> parse_class(std::vector<std::string> decors = {},
+                                            std::vector<std::string> type_params = {});
+    std::unique_ptr<Ijr::ErrorClassDecl> parse_error_class();
+    std::unique_ptr<Ijr::DataDecl> parse_data();
+    std::unique_ptr<Ijr::FuncDecl> parse_func(Ijr::Access acc,
+                                              std::vector<std::string> decors,
+                                              bool risk_try, bool risk_except);
+
+    // ---- members / bodies ----
+    void parse_class_body(Ijr::ClassDecl& cls);
+    void parse_error_body(Ijr::ErrorClassDecl& cls);
+    std::unique_ptr<Ijr::FieldDecl> parse_field(Ijr::Access acc);
+    std::vector<Ijr::StmtPtr> parse_block();          // INDENT .. DEDENT
+    std::vector<Ijr::StmtPtr> parse_block_or_inline();// indented OR same-line `;` list
+    Ijr::StmtPtr parse_statement();
+    void parse_else_arm(Ijr::ElseExpr& el);           // after `else` already consumed
+    std::vector<Ijr::StmtPtr> parse_error_arm_list(); // inside ( ... ) until )
+    std::vector<Ijr::StmtPtr> parse_inline_list();    // same-line `;`-separated
+
+    // ---- expressions ----
+    Ijr::ExprPtr parse_expr();       // full precedence, incl. `else` fallback
+    void parse_bit_suffix(Ijr::VarDecl& v); // b'N / b'IDK after an initializer
+    Ijr::ExprPtr parse_assign();
+    Ijr::ExprPtr parse_ternary();
+    Ijr::ExprPtr parse_or();
+    Ijr::ExprPtr parse_and();
+    Ijr::ExprPtr parse_equality();
+    Ijr::ExprPtr parse_relational();
+    Ijr::ExprPtr parse_additive();
+    Ijr::ExprPtr parse_multiplicative();
+    Ijr::ExprPtr parse_unary();
+    Ijr::ExprPtr parse_postfix();
+    Ijr::ExprPtr parse_primary();
+    void parse_call_args(Ijr::CallExpr& call);
+    void parse_callerr_args(std::vector<Ijr::ExprPtr>& args);
+};

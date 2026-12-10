@@ -1,0 +1,9 @@
+class Block():
+    Public int id = 0
+
+func main() -> int:
+    Block* b = alloc(Block)
+    b->&id = 42
+    int v = b->&id
+    delete b
+    return v

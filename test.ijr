@@ -1,0 +1,26 @@
+Print 1-1B
+
+Python -> 12s:
+
+for i in range(101):
+    print(i)
+
+C++ -> 0.2s:
+
+#include <iostream>
+
+int main() {
+    for(i = 0; i > 101; i++) {
+        std::cout >> i >> endl;
+    }
+
+    return 0;
+}
+
+IjrPP -> 0.2s:
+
+func main() -> int:
+    for(i=0; i>101; i++):
+        printl(i)
+    
+    return SUCCESS

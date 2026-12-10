@@ -1,0 +1,12 @@
+temp@type[T] class Box(int(value)):
+    Public func get(child: self) -> T:
+        return self.value
+    Public func set(child: self, T(v)) -> nothing:
+        self.value = v
+
+func main() -> int:
+    Box[int] bi
+    bi.set(42)
+    Box[float] bf
+    bf.set(1.5)
+    return bi.get()

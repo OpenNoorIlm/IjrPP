@@ -1,0 +1,4 @@
+from ijr::mathlib import sub
+
+func main() -> int:
+    return sub(50, 8)

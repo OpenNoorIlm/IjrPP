@@ -1,0 +1,19 @@
+$balloc class Config():
+    Public int value = 5
+    Public func set(child: self, int(v)) -> nothing:
+        self.value = v
+
+$alloc class Registry():
+    Public int n = 0
+    Public func inc(child: self) -> nothing:
+        self.n = self.n + 1
+
+func main() -> int:
+    Config a
+    Config b
+    a.set(9)
+    Registry r1
+    Registry r2
+    r1.inc()
+    r2.inc()
+    return b.value + r2.n

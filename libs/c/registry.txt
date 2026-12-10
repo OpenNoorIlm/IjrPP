@@ -1,0 +1,45 @@
+# jip registry - most-used C libraries on GitHub
+# format:  c::<name>   <github url>   # short description
+# use:     jip install c::curl --registry libs/c/registry.txt
+# after install, compile with:  -Xcc -I<dest>/include  --link -l<lib>
+
+c::curl            https://github.com/curl/curl.git                   # HTTP/S client
+c::openssl         https://github.com/openssl/openssl.git             # TLS / crypto
+c::mbedtls         https://github.com/Mbed-TLS/mbedtls.git            # embedded TLS
+c::sodium          https://github.com/jedisct1/libsodium.git          # modern crypto
+c::zlib            https://github.com/madler/zlib.git                  # deflate
+c::zstd            https://github.com/facebook/zstd.git               # fast compression
+c::lz4             https://github.com/lz4/lz4.git                     # fast compression
+c::xxhash          https://github.com/Cyan4973/xxHash.git             # fast hashing
+c::sqlite          https://github.com/sqlite/sqlite.git               # embedded SQL DB
+c::libgit2         https://github.com/libgit2/libgit2.git             # git library
+c::libuv           https://github.com/libuv/libuv.git                 # async I/O
+c::libevent        https://github.com/libevent/libevent.git           # event loop
+c::redis           https://github.com/redis/redis.git                 # in-memory store
+c::nginx           https://github.com/nginx/nginx.git                 # web server
+c::memcached       https://github.com/memcached/memcached.git         # cache server
+c::git             https://github.com/git/git.git                     # git itself
+c::postgres        https://github.com/postgres/postgres.git           # SQL database
+c::ffmpeg          https://github.com/FFmpeg/FFmpeg.git               # multimedia
+c::jq              https://github.com/jqlang/jq.git                   # JSON processor
+c::cjson           https://github.com/DaveGamble/cJSON.git            # JSON
+c::json-c          https://github.com/json-c/json-c.git               # JSON
+c::libyaml         https://github.com/yaml/libyaml.git                # YAML
+c::pcre2           https://github.com/PCRE2Project/pcre2.git          # regex
+c::jemalloc        https://github.com/jemalloc/jemalloc.git           # allocator
+c::lua             https://github.com/lua/lua.git                     # Lua language
+c::raylib          https://github.com/raysan5/raylib.git              # game framework
+c::sdl             https://github.com/libsdl-org/SDL.git              # multimedia
+c::glfw            https://github.com/glfw/glfw.git                   # windowing / GL
+c::cpython         https://github.com/python/cpython.git              # Python
+c::linux           https://github.com/torvalds/linux.git              # Linux kernel
+c::mpv             https://github.com/mpv-player/mpv.git              # media player
+c::vulkan-headers  https://github.com/KhronosGroup/Vulkan-Headers.git # Vulkan headers
+c::vulkan-loader   https://github.com/KhronosGroup/Vulkan-Loader.git  # Vulkan loader
+c::stb             https://github.com/nothings/stb.git                # single-file libs
+c::miniaudio       https://github.com/mackron/miniaudio.git           # audio
+c::sokol           https://github.com/floooh/sokol.git                # minimal gfx/app
+c::quickjs         https://github.com/quickjs-ng/quickjs.git          # JS engine
+c::tcc             https://github.com/TinyCC/tinycc.git               # tiny C compiler
+c::htop            https://github.com/htop-dev/htop.git               # process viewer
+c::tmux            https://github.com/tmux/tmux.git                   # terminal multiplexer

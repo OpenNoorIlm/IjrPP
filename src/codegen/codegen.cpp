@@ -1,0 +1,884 @@
+#include "codegen/codegen.hpp"
+#include <cstdio>
+#include <set>
+
+namespace Ijr {
+
+void CodeGen::pad() { for (int i = 0; i < indent; ++i) out << "    "; }
+void CodeGen::line(const std::string& s) { pad(); out << s << "\n"; }
+
+void CodeGen::set_preamble_includes(const std::vector<std::string>& includes) {
+    preamble_includes = includes;
+}
+
+// Map an Ijr++ TypeNode to a C++ type string.
+std::string CodeGen::type_to_str(const TypeNode& t) {
+    if (t.names.empty()) return "void";
+    std::string base = t.names[0];
+    if (base == "array") {
+        // array[T] -> std::vector<T> (growable, indexable).
+        std::string elem = t.generics.empty() ? "int" : type_to_str(*t.generics[0]);
+        return "std::vector<" + elem + ">" + (t.pointer ? "*" : "");
+    }
+    if (base == "int") base = "int";
+    else if (base == "float") base = "float";
+    else if (base == "str") base = "std::string";
+    else if (base == "bool") base = "bool";
+    else if (base == "void" || base == "nothing") base = "void";
+    else if (base == "Dyn") base = "ijr::Dyn";
+    else if (base == "Any") base = "ijr::Any";
+    else if (base == "IjrBig") base = "ijr::IjrBig";
+    else base = t.names[0];
+    for (size_t i = 1; i < t.names.size(); ++i) base += "::" + t.names[i];
+    if (!t.generics.empty()) {
+        base += "<";
+        for (size_t i = 0; i < t.generics.size(); ++i) {
+            if (i) base += ",";
+            base += type_to_str(*t.generics[i]);
+        }
+        base += ">";
+    }
+    if (t.pointer) base += "*";
+    return base;
+}
+
+// The main entry: emit the whole program.
+std::string CodeGen::emit(Program& prog) {
+    out.str("");
+    // Preamble: forward declarations so fragments compile standalone.
+    out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n";
+    if (prog.uses_dyn) out << "#include <variant>\n#include <type_traits>\n";
+    if (prog.uses_any) out << "#include <any>\n#include <typeinfo>\n";
+    if (prog.uses_big) out << "#include <type_traits>\n";
+    for (auto& inc : preamble_includes)
+        out << "#include <" << inc << ">\n";
+    out << "// auto-generated from Ijr++\n\n";
+    // Built-in Ijr++ print/printl (emit to stdout).
+    out << "template<class T> void print(const T& v) { std::cout << v; }\n";
+    out << "template<class T> void printl(const T& v) { std::cout << v << '\\n'; }\n";
+    // Ijr++ runtime: `#error` reads the current error message, set by the
+    // catch handlers generated for `else` / @Risk Except.
+    out << "namespace ijr { inline std::string& error() { static std::string e; return e; } }\n";
+    out << "namespace ijr { inline void set_error(const std::string& s) { error() = s; } }\n";
+    // Conversions: str(x) -> ijr::to_str(x), x.bits() -> ijr::bits(x).
+    out << R"CPP(namespace ijr {
+inline std::string to_str(const std::string& s){ return s; }
+inline std::string to_str(const char* s){ return std::string(s); }
+inline std::string to_str(bool b){ return b ? "true" : "false"; }
+inline std::string to_str(int x){ return std::to_string(x); }
+inline std::string to_str(long x){ return std::to_string(x); }
+inline std::string to_str(long long x){ return std::to_string(x); }
+inline std::string to_str(unsigned x){ return std::to_string(x); }
+inline std::string to_str(unsigned long x){ return std::to_string(x); }
+inline std::string to_str(unsigned long long x){ return std::to_string(x); }
+inline std::string to_str(double x){ return std::to_string(x); }
+inline std::string to_str(float x){ return std::to_string(x); }
+inline int bitlen(unsigned long long v){ int n = 0; while (v) { v >>= 1; ++n; } return n; }
+inline unsigned long long mag(long long x){ return x < 0 ? (unsigned long long)(-(x + 1)) + 1ULL : (unsigned long long)x; }
+inline int bits(int x){ return bitlen(mag(x)); }
+inline int bits(long x){ return bitlen(mag(x)); }
+inline int bits(long long x){ return bitlen(mag(x)); }
+inline int bits(unsigned x){ return bitlen(x); }
+inline int bits(unsigned long x){ return bitlen(x); }
+inline int bits(unsigned long long x){ return bitlen(x); }
+inline int bits(double x){ return bitlen(mag((long long)x)); }
+inline int bits(float x){ return bits((double)x); }
+inline int bits(bool b){ return b ? 1 : 0; }
+inline int bits(const std::string& s){ return (int)s.size() * 8; }
+inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
+}
+)CPP";
+    if (prog.uses_dyn) emit_dyn_runtime();
+    if (prog.uses_any) emit_any_runtime();
+    if (prog.uses_big) emit_big_runtime();
+
+    // Collect every user type name referenced anywhere (params, returns,
+    // fields, var decls, alloc/new) and forward-declare them as structs so
+    // fragments referencing not-yet-defined types compile standalone.
+    std::set<std::string> usertypes;
+    auto collect_type = [&](const TypeNode& t) {
+        if (t.names.empty()) return;
+        const std::string& n = t.names[0];
+        static const std::set<std::string> prim = {"int","float","str","bool","void","nothing"};
+        if (prim.count(n) == 0) usertypes.insert(n);
+    };
+    auto collect_param = [&](const ParamNode& p) {
+        collect_type(p.type);
+        // grouped params carry the field type; nothing more to add
+    };
+    for (auto& c : prog.classes) {
+        usertypes.insert(c->name);
+        for (auto& f : c->fields) collect_type(f->type);
+        for (auto& m : c->funcs) {
+            collect_type(m->ret);
+            for (auto& p : m->params) collect_param(p);
+        }
+    }
+    for (auto& c : prog.error_classes) {
+        usertypes.insert(c->name);
+        for (auto& f : c->fields) collect_type(f->type);
+        for (auto& m : c->funcs) {
+            collect_type(m->ret);
+            for (auto& p : m->params) collect_param(p);
+        }
+    }
+    for (auto& f : prog.free_funcs) {
+        collect_type(f->ret);
+        for (auto& p : f->params) collect_param(p);
+    }
+    for (auto& d : prog.datas) usertypes.insert(d->name);
+
+    out << "// forward declarations\n";
+    for (auto& n : usertypes) {
+        // Generic classes must be forward-declared as templates.
+        const std::vector<std::string>* tp = nullptr;
+        for (auto& c : prog.classes)
+            if (!c->type_params.empty() && c->name == n) { tp = &c->type_params; break; }
+        if (tp) {
+            out << "template<";
+            for (size_t i = 0; i < tp->size(); ++i) { if (i) out << ", "; out << "typename " << (*tp)[i]; }
+            out << "> struct " << n << ";\n";
+        } else {
+            out << "struct " << n << ";\n";
+        }
+    }
+    out << "\n";
+
+    // Forward declarations for free functions, so a call that appears before
+    // the definition (e.g. main() calling an imported module's function that
+    // was merged in afterwards) still compiles. Default args are omitted here
+    // and kept on the definition, so they aren't declared twice.
+    for (auto& f : prog.free_funcs) {
+        if (!f->type_params.empty()) continue; // templates are defined before use
+        if (f->name == "main") continue;
+        out << type_to_str(f->ret) << " " << func_cname(*f)
+            << "(" << param_list(*f, false) << ");\n";
+    }
+    out << "\n";
+
+    // Data structs
+    for (auto& d : prog.datas) emit_data(*d);
+
+    // Classes
+    // Pre-pass: which classes are allocation-controlled singletons?
+    singletons_.clear();
+    for (auto& c : prog.classes)
+        for (auto& d : c->decorators)
+            if (d == "balloc" || d.rfind("alloc", 0) == 0) singletons_.insert(c->name);
+    for (auto& c : prog.classes) {
+        emit_class(*c);
+        // $-decorator allocation: eager ($balloc), lazy ($alloc), or lazy-with-
+        // cleanup ($alloc(end="del")).
+        bool balloc = false, alloc = false, alloc_del = false;
+        for (auto& d : c->decorators) {
+            if (d == "balloc") balloc = true;
+            else if (d == "alloc") alloc = true;
+            else if (d == "alloc(end=del)") alloc_del = true;
+            else if (d.rfind("alloc(", 0) == 0) alloc = true; // other $alloc forms
+        }
+        if (balloc) {
+            singletons_.insert(c->name);
+            out << "// $balloc: eager instance, allocated at program start\n";
+            out << "static " << c->name << " __" << c->name << "_instance;\n";
+            out << "static " << c->name << "& " << c->name << "_get() { return __" << c->name << "_instance; }\n";
+        } else if (alloc_del) {
+            singletons_.insert(c->name);
+            out << "// $alloc(end=del): lazy singleton, destroyed at program end\n";
+            out << "#include <memory>\n";
+            out << "static " << c->name << "& " << c->name
+                << "_get() { static std::unique_ptr<" << c->name
+                << "> p(new " << c->name << "()); return *p; }\n";
+        } else if (alloc) {
+            singletons_.insert(c->name);
+            out << "// $alloc: lazy singleton, allocated on first use\n";
+            out << "static " << c->name << "& " << c->name
+                << "_get() { static " << c->name << " i; return i; }\n";
+        }
+        out << "\n";
+    }
+
+    // Error classes
+    for (auto& c : prog.error_classes) emit_error_class(*c);
+
+    // Free funcs
+    for (auto& f : prog.free_funcs) emit_func(*f, "");
+
+    return out.str();
+}
+
+void CodeGen::emit_data(DataDecl& d) {
+    // $b' width -> a C++ scalar type for the fields.
+    std::string scalar;
+    std::string kind = d.kind;
+    if (kind.empty()) {
+        const std::string& n = d.field_type.names.empty() ? "" : d.field_type.names[0];
+        if (n == "float") kind = "FLOAT";
+        else if (n == "int" || n == "BlockID") kind = "INT";
+        else if (n == "bool") kind = "BOOL";
+        else kind = "INT";
+    }
+    if (kind == "FLOAT") {
+        scalar = (d.bit_width == 16) ? "_Float16" : (d.bit_width == 64) ? "double" : "float";
+    } else if (kind == "BOOL") {
+        scalar = (d.bit_width == 1) ? "bool" : "std::uint8_t";
+    } else {
+        scalar = (d.bit_width == 8) ? "std::uint8_t" :
+                 (d.bit_width == 16) ? "std::uint16_t" :
+                 (d.bit_width == 32) ? "std::uint32_t" :
+                 (d.bit_width == 64) ? "std::uint64_t" : "std::uint32_t";
+    }
+    if (d.bit_width_idk) scalar = "std::uint32_t";
+
+    out << "struct " << d.name << " {\n";
+    for (size_t i = 0; i < d.fields.size(); ++i) {
+        out << "    " << scalar << " " << d.fields[i] << ";\n";
+    }
+    if (d.simd) out << "    // SIMD-packed\n";
+    out << "};\n\n";
+}
+
+void CodeGen::emit_class(ClassDecl& c) {
+    std::string inherit;
+    if (!c.inherits.empty()) {
+        inherit = " : public " + c.inherits[0];
+        for (size_t i = 1; i < c.inherits.size(); ++i) inherit += ", public " + c.inherits[i];
+    }
+    if (!c.type_params.empty()) {
+        out << "template<";
+        for (size_t i = 0; i < c.type_params.size(); ++i) {
+            if (i) out << ", ";
+            out << "typename " << c.type_params[i];
+        }
+        out << ">\n";
+    }
+    out << "struct " << c.name << inherit << " {\n";
+    indent = 1;
+    for (auto& f : c.fields) {
+        line((f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, true) : "") + ";");
+    }
+    // members from params (so methods can reference self.<param>).
+    for (auto& p : c.params) {
+        if (p.kind == ParamKind::Grouped) {
+            for (auto& g : p.group)
+                line(type_to_str(p.type) + " " + g + ";");
+        } else if (p.kind != ParamKind::Self) {
+            line(type_to_str(p.type) + " " + p.name + ";");
+        }
+    }
+    for (auto& m : c.funcs) emit_func(*m, c.name);
+    // $move : emit C++ move constructor + move assignment (avoid copies).
+    for (auto& d : c.decorators)
+        if (d == "move") {
+            line(c.name + "() = default;");                    // default ctor (move suppresses it)
+            line(c.name + "(" + c.name + "&&) noexcept = default;");
+            line(c.name + "& operator=(" + c.name + "&&) noexcept = default;");
+            break;
+        }
+    indent = 0;
+    out << "};\n\n";
+}
+
+void CodeGen::emit_error_class(ErrorClassDecl& c) {
+    std::string inherit = " : public std::exception";
+    if (!c.inherits.empty()) {
+        inherit = " : public " + c.inherits[0];
+        for (size_t i = 1; i < c.inherits.size(); ++i) inherit += ", public " + c.inherits[i];
+    }
+    out << "struct " << c.name << inherit << " {\n";
+    indent = 1;
+    // members from params (if not already declared as fields)
+    for (auto& p : c.params) {
+        if (p.kind == ParamKind::Grouped) {
+            for (auto& g : p.group)
+                line(type_to_str(p.type) + " " + g + ";");
+        } else if (p.kind != ParamKind::Self) {
+            line(type_to_str(p.type) + " " + p.name + ";");
+        }
+    }
+    for (auto& f : c.fields) {
+        line((f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, true) : "") + ";");
+    }
+    // constructor from params
+    if (!c.params.empty()) {
+        std::string args, inits;
+        for (auto& p : c.params) {
+            if (p.kind == ParamKind::Self) continue;
+            if (p.kind == ParamKind::Grouped) {
+                for (auto& g : p.group) {
+                    if (!args.empty()) args += ", ";
+                    args += type_to_str(p.type) + " " + g;
+                    inits += (inits.empty() ? "" : ", ") + g + "(" + g + ")";
+                }
+            } else {
+                if (!args.empty()) args += ", ";
+                args += type_to_str(p.type) + " " + p.name;
+                inits += (inits.empty() ? "" : ", ") + p.name + "(" + p.name + ")";
+            }
+        }
+        line(c.name + "(" + args + ") : " + (inits.empty() ? "" : inits) + " { }");
+    }
+    // Error message + what() so `#error` / e.what() produce meaningful text.
+    line("std::string msg;");
+    if (c.inherits.empty())
+        line("const char* what() const noexcept override { return msg.c_str(); }");
+    else
+        line("const char* what() const noexcept { return msg.c_str(); }");
+    for (auto& m : c.funcs) emit_func(*m, c.name);
+    indent = 0;
+    out << "};\n\n";
+}
+
+std::string CodeGen::func_cname(FuncDecl& f) {
+    // operator-overload methods: f.name is "+" etc -> "operator+".
+    static const std::string ops[] = {"+","-","*","/","//","==","!=","<",">","<=",">=","[]"};
+    for (auto& o : ops) if (f.name == o) return "operator" + o;
+    return f.name;
+}
+
+std::string CodeGen::param_list(FuncDecl& f, bool with_defaults) {
+    std::string params;
+    for (auto& p : f.params) {
+        if (p.kind == ParamKind::Self) continue;
+        if (!params.empty()) params += ", ";
+        // $const param -> const T& (const reference: no copy, immutable).
+        std::string constref = p.is_const ? "const " : "";
+        std::string ref = p.is_const ? "&" : "";
+        if (p.kind == ParamKind::Grouped) {
+            std::string pt = type_to_str(p.type);
+            for (size_t i = 0; i < p.group.size(); ++i) {
+                if (i) params += ", ";
+                params += constref + pt + ref + " " + p.group[i];
+                if (with_defaults && p.default_value && i == p.group.size() - 1)
+                    params += " = " + expr_str(*p.default_value, false);
+            }
+        } else {
+            params += constref + type_to_str(p.type) + ref + " " + p.name +
+                ((with_defaults && p.default_value) ? " = " + expr_str(*p.default_value, false) : "");
+        }
+    }
+    return params;
+}
+
+void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
+    std::string ret = type_to_str(f.ret);
+    if (ret == "void" && f.name == "InMySelf") ret = "void";
+
+    std::string params = param_list(f, true);   // skip the self param -> implicit this
+
+    std::string cname = func_cname(f);
+    // RAII destructor: `func Del(child: self)` -> `~ClassName()`.
+    std::string head;
+    if (f.name == "Del" && !classname.empty())
+        head = "~" + classname + "()";
+    else
+        head = (f.is_static ? "static " : std::string()) + ret + " " + cname + "(" + params + ")";
+    if (!f.type_params.empty()) {
+        std::string tp = "template<";
+        for (size_t i = 0; i < f.type_params.size(); ++i) {
+            if (i) tp += ", ";
+            tp += "typename " + f.type_params[i];
+        }
+        tp += ">";
+        line(tp);
+    }
+    if (f.risk_try) {
+        // @Risk Try: the guarded region. The risk (exception) PROPAGATES to
+        // the caller so an `else` fallback can catch it; we do not swallow it.
+        line(head + " {");
+        indent++;
+        line(stmts_str(f.body));
+        indent--;
+        line("}");
+        return;
+    }
+    if (f.risk_except) {
+        line(head + " {");
+        indent++;
+        line("try {");
+        indent++;
+        line(stmts_str(f.body));
+        indent--;
+        line("} catch (const std::exception& __e) { ijr::set_error(__e.what()); /* Risk::except */ }");
+        indent--;
+        line("}");
+        return;
+    }
+
+    // normal
+    line(head + " {");
+    indent++;
+    line(stmts_str(f.body));
+    indent--;
+    line("}");
+}
+
+// Emit a list of statements as a single indented block (already delimited).
+std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
+    std::string body;
+    std::string saved = out.str();
+    out.str("");
+    for (auto& s : stmts) {
+        pad();
+        if (auto* r = dynamic_cast<ReturnStmt*>(s.get())) {
+            if (r->els.has) {
+                // return X else (...) -> try { return X; } catch (...) { arm... }
+                out << "try { return " << expr_str(*r->value, true) << "; } catch (const std::exception& __e) { ijr::set_error(__e.what()); ";
+                for (auto& es : r->els.stmts) {
+                    if (auto* c = dynamic_cast<CallErrStmt*>(es.get()))
+                        out << "throw " << type_to_str(c->type) << "(" << exprs_csv(c->args) << "); ";
+                    else if (auto* rs = dynamic_cast<ReturnStmt*>(es.get()))
+                        out << "return " << (rs->value ? expr_str(*rs->value, true) : "") << "; ";
+                    else if (auto* esx = dynamic_cast<ExprStmt*>(es.get()))
+                        out << expr_str(*esx->expr, true) << "; ";
+                }
+                out << "}\n";
+            } else {
+                out << "return " << (r->value ? expr_str(*r->value, true) : "") << ";\n";
+            }
+        }
+        else if (auto* v = dynamic_cast<VarDecl*>(s.get())) {
+            bool has_type = !v->type.names.empty();
+            std::string base = has_type ? type_to_str(v->type) : "";
+            std::string tn;
+            bool numeric = !has_type || base == "int" || base == "float" || base == "double";
+            if (v->bit_width != 0 && numeric) {
+                // b'N fixed width, or b'IDK (>64) dynamic width.
+                bool is_float = has_type ? (base == "float" || base == "double")
+                                         : (v->init && dynamic_cast<FloatLit*>(v->init.get()));
+                if (is_float) {
+                    tn = (v->bit_width == 32) ? "float" : "double";
+                } else {
+                    switch (v->bit_width) {
+                        case 8:  tn = "int8_t";  break;
+                        case 16: tn = "int16_t"; break;
+                        case 32: tn = "int32_t"; break;
+                        case 64: tn = "int64_t"; break;
+                        default: tn = "ijr::IjrBig"; // b'IDK / >64: arbitrary width
+                    }
+                }
+            } else if (v->inferred || !has_type) {
+                tn = "auto";
+            } else {
+                tn = base;
+            }
+            bool plain = !dynamic_cast<ScopedDecl*>(s.get()) && !dynamic_cast<RefDecl*>(s.get());
+            if (plain && !v->init && !v->inferred && v->bit_width == 0 && has_type && singletons_.count(tn)) {
+                // $balloc / $alloc type: bind to the shared singleton instance.
+                out << tn << "& " << v->name << " = " << tn << "_get();\n";
+            } else {
+                out << tn << " " << v->name
+                    << (v->init ? " = " + expr_str(*v->init, true) : "") << ";\n";
+            }
+        }
+        else if (auto* e = dynamic_cast<ExprStmt*>(s.get())) {
+            out << expr_str(*e->expr, true) << ";\n";
+        }
+        else if (auto* del = dynamic_cast<DeleteStmt*>(s.get())) {
+            out << "delete (" << expr_str(*del->operand, true) << ");\n";
+        }
+        else if (auto* i = dynamic_cast<IfStmt*>(s.get())) {
+            out << "if (" << expr_str(*i->cond, true) << ") {\n";
+            indent++; out << stmts_str(i->then_body); indent--;
+            pad(); out << "}";
+            if (!i->else_body.empty()) { out << " else {\n"; indent++; out << stmts_str(i->else_body); indent--; pad(); out << "}"; }
+            out << "\n";
+        }
+        else if (auto* w = dynamic_cast<WhileStmt*>(s.get())) {
+            out << "while (" << expr_str(*w->cond, true) << ") {\n";
+            indent++; out << stmts_str(w->body); indent--;
+            pad(); out << "}\n";
+        }
+        else if (auto* fo = dynamic_cast<ForStmt*>(s.get())) {
+            out << "for (" << type_to_str(fo->init->type) << " " << fo->init->name
+                << (fo->init->init ? " = " + expr_str(*fo->init->init, true) : "") << "; "
+                << expr_str(*fo->cond, true) << "; ";
+            switch (fo->inc_op) {
+                case IncOp::Inc: out << "++" << fo->init->name; break;
+                case IncOp::Dec: out << "--" << fo->init->name; break;
+                case IncOp::Double: out << fo->init->name << " *= 2"; break;
+                case IncOp::AddN: out << fo->init->name << " += " << fo->inc_n; break;
+                case IncOp::SubN: out << fo->init->name << " -= " << fo->inc_n; break;
+                case IncOp::MulN: out << fo->init->name << " *= " << fo->inc_n; break;
+                case IncOp::IntDivN: out << fo->init->name << " /= " << fo->inc_n; break;
+                case IncOp::RevDivN: out << fo->init->name << " = " << fo->inc_n << " / " << fo->init->name; break;
+            }
+            out << ") {\n";
+            indent++; out << stmts_str(fo->body); indent--;
+            pad(); out << "}\n";
+        }
+        else if (auto* ce = dynamic_cast<CallErrStmt*>(s.get())) {
+            out << "throw " << type_to_str(ce->type) << "(" << exprs_csv(ce->args) << ");\n";
+        }
+        else if (auto* sc = dynamic_cast<ScopedDecl*>(s.get())) {
+            out << "{ " << type_to_str(sc->type) << " " << sc->name
+                << (sc->init ? " = " + expr_str(*sc->init, true) : "") << "; ";
+            // RAII scope: nothing else to wrap (single-statement hint emitted)
+            out << "}\n";
+        }
+        else if (auto* rf = dynamic_cast<RefDecl*>(s.get())) {
+            out << type_to_str(rf->type) << "& " << rf->name
+                << (rf->init ? " = " + expr_str(*rf->init, true) : "") << ";\n";
+        }
+        else {
+            out << "/* statement */\n";
+        }
+    }
+    std::string block = out.str();
+    out.str("");
+    out << saved;
+    return block;
+}
+
+// Helper: join expression args with commas.
+std::string CodeGen::exprs_csv(std::vector<ExprPtr>& args) {
+    std::string s;
+    for (auto& a : args) { if (!s.empty()) s += ", "; s += expr_str(*a, false); }
+    return s;
+}
+
+// Emit an expression as a string.
+std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
+    if (auto* il = dynamic_cast<IntLit*>(&e)) return std::to_string(il->value);
+    if (auto* fl = dynamic_cast<FloatLit*>(&e)) return std::to_string(fl->value);
+    if (auto* bl = dynamic_cast<BoolLit*>(&e)) return bl->value ? "true" : "false";
+    if (auto* sl = dynamic_cast<StrLit*>(&e)) {
+        if (sl->is_fstring) return "\"" + sl->value + "\" /* fstring */";
+        return "\"" + sl->value + "\"";
+    }
+    if (dynamic_cast<NullLit*>(&e)) return "nullptr";
+    if (dynamic_cast<ErrorLit*>(&e)) return "ijr::error()";
+    if (auto* id = dynamic_cast<IdentExpr*>(&e)) return id->name;
+    if (dynamic_cast<SelfExpr*>(&e)) return "(*this)";
+
+    if (auto* b = dynamic_cast<BinaryExpr*>(&e)) {
+        std::string op;
+        switch (b->op) {
+            case BinOp::Add: op="+"; break; case BinOp::Sub: op="-"; break;
+            case BinOp::Mul: op="*"; break; case BinOp::Div: op="/"; break;
+            case BinOp::IntDiv: op="/"; break; case BinOp::Mod: op="%"; break; case BinOp::Eq: op="=="; break;
+            case BinOp::Ne: op="!="; break; case BinOp::Lt: op="<"; break;
+            case BinOp::Gt: op=">"; break; case BinOp::Le: op="<="; break;
+            case BinOp::Ge: op=">="; break; case BinOp::And: op="&&"; break;
+            case BinOp::Or: op="||"; break;
+        }
+        return "(" + expr_str(*b->l, false) + " " + op + " " + expr_str(*b->r, false) + ")";
+    }
+    if (auto* u = dynamic_cast<UnaryExpr*>(&e)) {
+        std::string op = (u->op == UnOp::Neg) ? "-" : (u->op == UnOp::Not) ? "!" : "&";
+        return op + expr_str(*u->operand, false);
+    }
+    if (auto* t = dynamic_cast<TernaryExpr*>(&e))
+        return "(" + expr_str(*t->cond, false) + " ? " + expr_str(*t->then_e, false) + " : " + expr_str(*t->else_e, false) + ")";
+    if (auto* a = dynamic_cast<AssignExpr*>(&e))
+        return "(" + expr_str(*a->target, false) + " = " + expr_str(*a->value, false) + ")";
+    if (auto* m = dynamic_cast<MemberExpr*>(&e)) {
+        std::string obj = expr_str(*m->obj, false);
+        if (m->through_pointer) return obj + "->" + m->member;
+        return obj + "." + m->member;
+    }
+    if (auto* d = dynamic_cast<DerefExpr*>(&e)) return "*(" + expr_str(*d->operand, false) + ")";
+    if (auto* ix = dynamic_cast<IndexExpr*>(&e))
+        return expr_str(*ix->obj, false) + "[" + expr_str(*ix->index, false) + "]";
+    if (auto* c = dynamic_cast<CallExpr*>(&e)) {
+        // x.bits()  ->  ijr::bits(x)
+        if (auto* m = dynamic_cast<MemberExpr*>(c->callee.get()))
+            if (m->member == "bits" && c->args.empty())
+                return "ijr::bits(" + expr_str(*m->obj, false) + ")";
+        // str(x)  ->  ijr::to_str(x)
+        if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get()))
+            if (id->name == "str" && c->args.size() == 1)
+                return "ijr::to_str(" + expr_str(*c->args[0], false) + ")";
+        return expr_str(*c->callee, false) + "(" + exprs_csv(c->args) + ")";
+    }
+    if (auto* al = dynamic_cast<AllocExpr*>(&e)) return "new " + type_to_str(al->type) + "()";
+    if (auto* n = dynamic_cast<NewExpr*>(&e)) return "new " + type_to_str(n->type) + "(" + exprs_csv(n->args) + ")";
+    if (auto* ar = dynamic_cast<ArrayLit*>(&e)) {
+        std::string s;
+        if (ar->types.empty()) {
+            s = "std::vector{";   // element type deduced by the C++ compiler
+        } else {
+            s = "std::vector<";
+            for (size_t i = 0; i < ar->types.size(); ++i) { if (i) s += ","; s += type_to_str(ar->types[i]); }
+            s += ">{";
+        }
+        for (size_t i = 0; i < ar->items.size(); ++i) { if (i) s += ","; s += expr_str(*ar->items[i], false); }
+        s += "}";
+        return s;
+    }
+    if (auto* ce = dynamic_cast<CallErrExpr*>(&e))
+        return "throw " + type_to_str(ce->type) + "(" + exprs_csv(ce->args) + ")";
+    if (auto* el = dynamic_cast<ElseExpr*>(&e)) {
+        // value else arm -> lambda so it can be an expression
+        std::string v = expr_str(*el->value, false);
+        std::string arm;
+        for (auto& es : el->els.stmts) {
+            if (auto* c = dynamic_cast<CallErrStmt*>(es.get())) arm += "throw " + type_to_str(c->type) + "(" + exprs_csv(c->args) + "); ";
+            else if (auto* rs = dynamic_cast<ReturnStmt*>(es.get())) arm += "return " + (rs->value ? expr_str(*rs->value, false) : "") + "; ";
+            else if (auto* esx = dynamic_cast<ExprStmt*>(es.get())) arm += expr_str(*esx->expr, false) + "; ";
+        }
+        return "([&]() -> decltype(" + v + ") { try { return (" + v + "); } catch (const std::exception& __e) { ijr::set_error(__e.what()); " + arm + " return (decltype(" + v + ")){}; } }())";
+    }
+    return "/* expr */";
+}
+
+// Dynamic value type: Dyn wraps a std::variant so a variable's type can change
+// at runtime while arithmetic/comparison/printing stay type-dispatched.
+void CodeGen::emit_dyn_runtime() {
+    out << R"CPP(
+// ---- Ijr++ dynamic value: Dyn (variant over int/double/string/bool) ----
+namespace ijr {
+struct Dyn {
+    std::variant<int,double,std::string,bool> v;
+    Dyn() : v(0) {}
+    Dyn(const char* s) : v(std::string(s)) {}
+    Dyn(const std::string& s) : v(s) {}
+    template<class T, class = std::enable_if_t<std::is_arithmetic_v<T>>>
+    Dyn(T x) : v(0) {
+        if constexpr (std::is_same_v<T,bool>) v = x;
+        else if constexpr (std::is_floating_point_v<T>) v = (double)x;
+        else v = (int)x;
+    }
+    bool is_str() const { return v.index() == 2; }
+    double num() const {
+        switch (v.index()) {
+            case 0: return std::get<int>(v);
+            case 1: return std::get<double>(v);
+            case 3: return std::get<bool>(v) ? 1 : 0;
+            default: return 0;
+        }
+    }
+    std::string str() const {
+        switch (v.index()) {
+            case 0: return std::to_string(std::get<int>(v));
+            case 1: return std::to_string(std::get<double>(v));
+            case 2: return std::get<std::string>(v);
+            default: return std::get<bool>(v) ? "true" : "false";
+        }
+    }
+    explicit operator bool() const { return is_str() ? !std::get<std::string>(v).empty() : num() != 0; }
+    explicit operator int() const { return (int)num(); }
+    explicit operator double() const { return num(); }
+};
+inline Dyn operator+(Dyn a, Dyn b){ if(a.is_str()||b.is_str()) return Dyn(a.str()+b.str()); return Dyn(a.num()+b.num()); }
+inline Dyn operator-(Dyn a, Dyn b){ return Dyn(a.num()-b.num()); }
+inline Dyn operator*(Dyn a, Dyn b){ return Dyn(a.num()*b.num()); }
+inline Dyn operator/(Dyn a, Dyn b){ return Dyn(a.num()/b.num()); }
+inline Dyn operator%(Dyn a, Dyn b){ return Dyn((long long)a.num()%(long long)b.num()); }
+inline bool operator==(Dyn a, Dyn b){ if(a.is_str()||b.is_str()) return a.str()==b.str(); return a.num()==b.num(); }
+inline bool operator!=(Dyn a, Dyn b){ return !(a==b); }
+inline bool operator<(Dyn a, Dyn b){ if(a.is_str()||b.is_str()) return a.str()<b.str(); return a.num()<b.num(); }
+inline bool operator>(Dyn a, Dyn b){ return b<a; }
+inline bool operator<=(Dyn a, Dyn b){ return !(b<a); }
+inline bool operator>=(Dyn a, Dyn b){ return !(a<b); }
+inline std::ostream& operator<<(std::ostream& o, const Dyn& d){ o << d.str(); return o; }
+inline std::string to_str(const Dyn& d){ return d.str(); }
+inline int bits(const Dyn& d){ if (d.is_str()) return (int)std::get<std::string>(d.v).size()*8; return bitlen((unsigned long long)d.num()); }
+}
+)CPP";
+}
+
+// Dynamic value type: Any wraps std::any, so it can hold literally anything
+// (including user classes and arrays), at the cost of runtime type erasure.
+void CodeGen::emit_any_runtime() {
+    out << R"CPP(
+// ---- Ijr++ dynamic value: Any (std::any: holds anything) ----
+namespace ijr {
+struct Any {
+    std::any v;
+    Any() {}
+    template<class T> Any(T x) : v(x) {}
+    template<class T> bool is() const { return v.type() == typeid(T); }
+    std::string str() const {
+        if (!v.has_value()) return "nil";
+        if (v.type() == typeid(int)) return std::to_string(std::any_cast<int>(v));
+        if (v.type() == typeid(long)) return std::to_string(std::any_cast<long>(v));
+        if (v.type() == typeid(long long)) return std::to_string(std::any_cast<long long>(v));
+        if (v.type() == typeid(double)) return std::to_string(std::any_cast<double>(v));
+        if (v.type() == typeid(float)) return std::to_string(std::any_cast<float>(v));
+        if (v.type() == typeid(bool)) return std::any_cast<bool>(v) ? "true" : "false";
+        if (v.type() == typeid(std::string)) return std::any_cast<std::string>(v);
+        if (v.type() == typeid(const char*)) return std::string(std::any_cast<const char*>(v));
+        return std::string("<any:") + v.type().name() + ">";
+    }
+    double num() const {
+        if (v.type() == typeid(int)) return std::any_cast<int>(v);
+        if (v.type() == typeid(long)) return std::any_cast<long>(v);
+        if (v.type() == typeid(long long)) return std::any_cast<long long>(v);
+        if (v.type() == typeid(double)) return std::any_cast<double>(v);
+        if (v.type() == typeid(float)) return std::any_cast<float>(v);
+        if (v.type() == typeid(bool)) return std::any_cast<bool>(v) ? 1 : 0;
+        return 0;
+    }
+    explicit operator bool() const { return num() != 0; }
+    explicit operator int() const { return (int)num(); }
+    explicit operator double() const { return num(); }
+};
+inline Any operator+(Any a, Any b){ if(a.is<std::string>()||b.is<std::string>()) return Any(a.str()+b.str()); return Any(a.num()+b.num()); }
+inline Any operator-(Any a, Any b){ return Any(a.num()-b.num()); }
+inline Any operator*(Any a, Any b){ return Any(a.num()*b.num()); }
+inline Any operator/(Any a, Any b){ return Any(a.num()/b.num()); }
+inline Any operator%(Any a, Any b){ return Any((long long)a.num()%(long long)b.num()); }
+inline bool operator==(Any a, Any b){ return a.num()==b.num(); }
+inline bool operator!=(Any a, Any b){ return !(a==b); }
+inline bool operator<(Any a, Any b){ return a.num()<b.num(); }
+inline bool operator>(Any a, Any b){ return b<a; }
+inline bool operator<=(Any a, Any b){ return !(b<a); }
+inline bool operator>=(Any a, Any b){ return !(a<b); }
+inline std::ostream& operator<<(std::ostream& o, const Any& a){ o << a.str(); return o; }
+inline std::string to_str(const Any& a){ return a.str(); }
+inline int bits(const Any& a){ return bitlen((unsigned long long)a.num()); }
+}
+)CPP";
+}
+
+// Arbitrary-width integer: IjrBig (base 1e9 limbs + sign). Backs b'IDK / b'128
+// so the width can grow or shrink at runtime, with no fixed ceiling.
+void CodeGen::emit_big_runtime() {
+    out << R"CPP(
+// ---- Ijr++ arbitrary-width integer: IjrBig ----
+namespace ijr {
+struct IjrBig {
+    std::vector<uint32_t> d;   // base 1e9, little-endian
+    bool neg = false;
+    static const uint32_t BASE = 1000000000u;
+    IjrBig() {}
+    IjrBig(long long x) {
+        if (x < 0) { neg = true; x = -x; }
+        while (x) { d.push_back((uint32_t)(x % BASE)); x /= BASE; }
+    }
+    template<class T, class = std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, long long>>>
+    IjrBig(T x) : IjrBig((long long)x) {}
+    bool is_zero() const { return d.empty(); }
+    void trim() { while (!d.empty() && d.back() == 0) d.pop_back(); if (d.empty()) neg = false; }
+    static int cmp_mag(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
+        if (a.size() != b.size()) return a.size() < b.size() ? -1 : 1;
+        for (size_t i = a.size(); i-- > 0;) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+        return 0;
+    }
+    static std::vector<uint32_t> add_mag(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
+        std::vector<uint32_t> r; uint64_t carry = 0;
+        size_t n = a.size() > b.size() ? a.size() : b.size();
+        for (size_t i = 0; i < n || carry; ++i) {
+            uint64_t s = carry;
+            if (i < a.size()) s += a[i];
+            if (i < b.size()) s += b[i];
+            r.push_back((uint32_t)(s % BASE)); carry = s / BASE;
+        }
+        return r;
+    }
+    static std::vector<uint32_t> sub_mag(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
+        std::vector<uint32_t> r; int64_t borrow = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            int64_t s = (int64_t)a[i] - borrow - (i < b.size() ? (int64_t)b[i] : 0);
+            if (s < 0) { s += BASE; borrow = 1; } else borrow = 0;
+            r.push_back((uint32_t)s);
+        }
+        while (!r.empty() && r.back() == 0) r.pop_back();
+        return r;
+    }
+    static std::vector<uint32_t> mul_mag(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
+        if (a.empty() || b.empty()) return {};
+        std::vector<uint64_t> t(a.size() + b.size(), 0);
+        for (size_t i = 0; i < a.size(); ++i) {
+            uint64_t carry = 0;
+            for (size_t j = 0; j < b.size(); ++j) {
+                uint64_t cur = t[i+j] + (uint64_t)a[i] * b[j] + carry;
+                t[i+j] = cur % BASE; carry = cur / BASE;
+            }
+            size_t k = i + b.size();
+            while (carry) { uint64_t cur = t[k] + carry; t[k] = cur % BASE; carry = cur / BASE; ++k; }
+        }
+        std::vector<uint32_t> r; for (auto v : t) r.push_back((uint32_t)v);
+        while (!r.empty() && r.back() == 0) r.pop_back();
+        return r;
+    }
+    std::string str() const {
+        if (d.empty()) return "0";
+        std::string s = std::to_string(d.back());
+        for (size_t i = d.size() - 1; i-- > 0;) { char buf[10]; std::snprintf(buf, sizeof buf, "%09u", d[i]); s += buf; }
+        if (neg) s = "-" + s;
+        return s;
+    }
+    // current width in bits (magnitude) - changes as the value grows/shrinks.
+    int bits() const {
+        if (d.empty()) return 0;
+        std::vector<uint32_t> t = d; int n = 0;
+        while (!t.empty()) {
+            uint64_t rem = 0;
+            for (size_t i = t.size(); i-- > 0;) { uint64_t cur = rem * BASE + t[i]; t[i] = (uint32_t)(cur / 2); rem = cur % 2; }
+            while (!t.empty() && t.back() == 0) t.pop_back();
+            ++n;
+        }
+        return n;
+    }
+    static void divmod_mag(std::vector<uint32_t> a, std::vector<uint32_t> b,
+                           std::vector<uint32_t>& q, std::vector<uint32_t>& r) {
+        q.assign(a.size(), 0);
+        r.clear();
+        if (b.empty()) return;   // division by zero -> q = 0, r = 0
+        for (size_t i = a.size(); i-- > 0;) {
+            r.insert(r.begin(), a[i]);
+            while (!r.empty() && r.back() == 0) r.pop_back();
+            uint32_t lo = 0, hi = BASE - 1;
+            while (lo < hi) {
+                uint32_t mid = lo + (hi - lo + 1) / 2;
+                if (cmp_mag(mul_mag(b, {mid}), r) <= 0) lo = mid; else hi = mid - 1;
+            }
+            q[i] = lo;
+            if (lo) r = sub_mag(r, mul_mag(b, {lo}));
+        }
+        while (!q.empty() && q.back() == 0) q.pop_back();
+        while (!r.empty() && r.back() == 0) r.pop_back();
+    }
+};
+inline int cmp(const IjrBig& a, const IjrBig& b) {
+    if (a.neg != b.neg) { if (a.is_zero() && b.is_zero()) return 0; return a.neg ? -1 : 1; }
+    int m = IjrBig::cmp_mag(a.d, b.d);
+    return a.neg ? -m : m;
+}
+inline IjrBig operator+(const IjrBig& a, const IjrBig& b) {
+    IjrBig r;
+    if (a.neg == b.neg) { r.d = IjrBig::add_mag(a.d, b.d); r.neg = a.neg; }
+    else {
+        int m = IjrBig::cmp_mag(a.d, b.d);
+        if (m >= 0) { r.d = IjrBig::sub_mag(a.d, b.d); r.neg = a.neg; }
+        else        { r.d = IjrBig::sub_mag(b.d, a.d); r.neg = b.neg; }
+    }
+    r.trim(); return r;
+}
+inline IjrBig operator-(const IjrBig& a) { IjrBig r = a; r.neg = !r.neg; r.trim(); return r; }
+inline IjrBig operator-(const IjrBig& a, const IjrBig& b) { return a + (-b); }
+inline IjrBig operator*(const IjrBig& a, const IjrBig& b) {
+    IjrBig r; r.d = IjrBig::mul_mag(a.d, b.d); r.neg = (a.neg != b.neg); r.trim(); return r;
+}
+inline bool operator==(const IjrBig& a, const IjrBig& b) { return cmp(a, b) == 0; }
+inline bool operator!=(const IjrBig& a, const IjrBig& b) { return cmp(a, b) != 0; }
+inline bool operator<(const IjrBig& a, const IjrBig& b)  { return cmp(a, b) < 0; }
+inline bool operator>(const IjrBig& a, const IjrBig& b)  { return cmp(a, b) > 0; }
+inline bool operator<=(const IjrBig& a, const IjrBig& b) { return cmp(a, b) <= 0; }
+inline bool operator>=(const IjrBig& a, const IjrBig& b) { return cmp(a, b) >= 0; }
+inline std::ostream& operator<<(std::ostream& o, const IjrBig& a) { o << a.str(); return o; }
+inline IjrBig operator/(const IjrBig& a, int b) {
+    IjrBig q; q.d.resize(a.d.size()); uint64_t bb = (uint64_t)(b < 0 ? -b : b); uint64_t rem = 0;
+    for (size_t i = a.d.size(); i-- > 0;) { uint64_t cur = rem * IjrBig::BASE + a.d[i]; q.d[i] = (uint32_t)(cur / bb); rem = cur % bb; }
+    q.neg = (a.neg != (b < 0)); q.trim(); return q;
+}
+inline IjrBig operator%(const IjrBig& a, int b) {
+    uint64_t bb = (uint64_t)(b < 0 ? -b : b); uint64_t rem = 0;
+    for (size_t i = a.d.size(); i-- > 0;) { uint64_t cur = rem * IjrBig::BASE + a.d[i]; rem = cur % bb; }
+    IjrBig r((long long)rem); if (a.neg) r.neg = true; r.trim(); return r;
+}
+inline IjrBig operator/(const IjrBig& a, const IjrBig& b) {
+    IjrBig q, r; IjrBig::divmod_mag(a.d, b.d, q.d, r.d);
+    q.neg = (a.neg != b.neg); q.trim(); return q;
+}
+inline IjrBig operator%(const IjrBig& a, const IjrBig& b) {
+    IjrBig q, r; IjrBig::divmod_mag(a.d, b.d, q.d, r.d);
+    r.neg = a.neg; r.trim(); return r;
+}
+inline std::string to_str(const IjrBig& a) { return a.str(); }
+inline int bits(const IjrBig& a) { return a.bits(); }
+}
+)CPP";
+}
+} // namespace Ijr

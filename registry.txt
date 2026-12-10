@@ -1,0 +1,9 @@
+# jip registry DB
+# format:  <root>::<name>   <url>
+# py:: entries are optional (pip resolves them); cpp/c/ijr need a url here.
+#
+# examples (replace with your real repos):
+py::torch        pypi
+cpp::something   https://github.com/bismillah/something.git
+c::vulkan        https://github.com/KhronosGroup/Vulkan-Headers.git
+ijr::superb      https://github.com/bismillah/superb.git

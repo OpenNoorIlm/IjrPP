@@ -1,0 +1,5 @@
+# jip registry - Ijr++ packages
+# format:  ijr::<name>   <url>   # short description
+# use:     jip install ijr::<name> --registry libs/ijr/registry.txt
+#
+# (no published Ijr++ packages yet - add them here as they appear)

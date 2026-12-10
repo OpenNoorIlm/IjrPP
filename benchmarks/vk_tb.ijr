@@ -1,0 +1,62 @@
+` vk_tb.ijr - the same headless Vulkan bring-up testbench as vk_tb.cpp,
+` written in Ijr++. Vulkan is a C API, so we include its C header.
+import cpp::vulkan.vulkan <h>
+import cpp::cstdio
+
+func main() -> int:
+    VkApplicationInfo app = VkApplicationInfo()
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO
+    app.pApplicationName = "ijr-vk-tb"
+    app.applicationVersion = 1
+    app.pEngineName = "ijr"
+    app.engineVersion = 1
+    app.apiVersion = VK_API_VERSION_1_0
+
+    VkInstanceCreateInfo ci = VkInstanceCreateInfo()
+    ci.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
+    ci.pApplicationInfo = &app
+
+    VkInstance inst = VK_NULL_HANDLE
+    VkResult r = vkCreateInstance(&ci, null, &inst)
+    if r != VK_SUCCESS:
+        printf("vkCreateInstance failed %d\n", r)
+        return 1
+
+    uint32_t count = 0
+    vkEnumeratePhysicalDevices(inst, &count, null)
+    if count == 0:
+        printf("no devices\n")
+        vkDestroyInstance(inst, null)
+        return 2
+
+    VkPhysicalDevice dev = VK_NULL_HANDLE
+    vkEnumeratePhysicalDevices(inst, &count, &dev)
+
+    VkPhysicalDeviceProperties props = VkPhysicalDeviceProperties()
+    vkGetPhysicalDeviceProperties(dev, &props)
+    printf("device: %s api %u\n", props.deviceName, props.apiVersion)
+
+    float prio = 1.0
+    VkDeviceQueueCreateInfo qci = VkDeviceQueueCreateInfo()
+    qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO
+    qci.queueFamilyIndex = 0
+    qci.queueCount = 1
+    qci.pQueuePriorities = &prio
+
+    VkDeviceCreateInfo dci = VkDeviceCreateInfo()
+    dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO
+    dci.queueCreateInfoCount = 1
+    dci.pQueueCreateInfos = &qci
+
+    VkDevice device = VK_NULL_HANDLE
+    r = vkCreateDevice(dev, &dci, null, &device)
+    if r != VK_SUCCESS:
+        printf("vkCreateDevice failed %d\n", r)
+        vkDestroyInstance(inst, null)
+        return 3
+    printf("device created OK\n")
+
+    vkDestroyDevice(device, null)
+    vkDestroyInstance(inst, null)
+    printf("VULKAN TB OK\n")
+    return 0

@@ -1,0 +1,2 @@
+func g(int(id), child: self) -> int:
+    return id

@@ -1,0 +1,27 @@
+enum class TokenKind {
+    // literals
+    INT_LIT, FLOAT_LIT, STRING_LIT, FSTRING_LIT, TRUE_KW, FALSE_KW, NULL_KW,
+    // identifiers & keywords
+    IDENT, IMPORT_KW, USING_KW, CLASS_KW, DATA_KW, FUNC_KW, RETURN_KW,
+    FOR_KW, WHILE_KW, IF_KW, ELSE_KW, INHERITS_KW, SELF_KW, SELF_UPPER_KW,
+    PUBLIC_KW, PRIVATE_KW, PROTECTED_KW, CUSTOM_KW, STATIC_KW,
+    SCOPED_KW, REF_KW, ALLOC_KW, NEW_KW, FREE_KW, DELETE_KW,
+    ARRAY_KW, GENERIC_KW, FLOAT_KW, INT_KW, BOOL_KW, ERROR_KW,
+    CALL_KW, RISK_KW, TRY_KW, EXCEPT_KW, NOT_KW, AND_KW, OR_KW,
+    // sigils & specials
+    HASH_ERROR,          // #error
+    BIT_WIDTH,           // $b'  (then a separate INT or IDK token follows)
+    // punctuation
+    LPAREN, RPAREN, LBRACE, RBRACE, LBRACKET, RBRACKET,
+    COLON, SEMICOLON, COMMA, DOT, ARROW, ARROW_AMP, COLON_COLON,
+    AT, DOLLAR_B_TICK,
+    // operators
+    PLUS, MINUS, STAR, SLASH, SLASH_SLASH, BACKSLASH,
+    INC, DEC, POW_STAR,     // ++  --  **
+    EQ, EQ_EQ, NOT_EQ, LT, GT, LE, GE,
+    AMP, PIPE,
+    // indentation
+    NEWLINE, INDENT, DEDENT,
+    // eof
+    EOF_TOK,
+};

@@ -1,0 +1,5 @@
+` leak_main.ijr - the leak as a standalone program (no .rsijr), for --internal-error.
+import ijr::leak
+
+func main() -> int:
+    return leaky()

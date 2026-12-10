@@ -1,0 +1,10 @@
+` clean.ijr - same shape as leak.ijr but the allocation is freed (NO leak).
+INT data Pair(int@(a,b)) $b'4 -> nothing
+
+func safe_sum() -> int:
+    Pair* p = alloc(Pair)
+    p->&a = 1
+    p->&b = 2
+    int r = p->&a + p->&b
+    delete p
+    return r

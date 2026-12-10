@@ -1,0 +1,197 @@
+` brute.ijr - a library that exercises every Ijr++ feature.
+` brute_tb.rsijr imports this and asserts each one.
+
+` ---- data structs: FLOAT/INT/BOOL, grouped fields, bit widths ----
+FLOAT data Vec3(float@(x,y,z)) $b'32 -> nothing
+INT   data Pair(int@(a,b))     $b'4  -> nothing
+BOOL  data Flags(bool@(on,off)) $b'1 -> nothing
+
+` ---- class with params-as-members + single inheritance ----
+Public class Animal(int(legs)):
+    Public str name = "animal"
+    Public func speak(child: self) -> str:
+        return "..."
+
+Public class Dog(inherits: Animal):
+    Public func speak(child: self) -> str:
+        return "woof"
+
+` ---- multiple inheritance ----
+Public class Swimmer():
+    Public func swim(child: self) -> int:
+        return 1
+Public class Flyer():
+    Public func fly(child: self) -> int:
+        return 2
+Public class Duck(inherits: Swimmer, Flyer):
+    Public func both(child: self) -> int:
+        return self.swim() + self.fly()
+
+` ---- generics: class ----
+temp@type[T] class Box(int(value)):
+    Public func get(child: self) -> T:
+        return self.value
+    Public func set(child: self, T(v)) -> nothing:
+        self.value = v
+
+` ---- generics: function ----
+temp@type[T] func identity(x : T) -> T:
+    return x
+
+func use_identity(int(x)) -> int:
+    return identity(x)
+
+` ---- operator overloading, method overloading, default args ----
+Public class Num():
+    Public int v = 0
+    Public func +(child: self, Num(other)) -> Num:
+        Num r
+        r.v = self.v + other.v
+        return r
+    Public func show(child: self) -> str:
+        return "num"
+    Public func show(child: self, int(n)) -> str:
+        return "num-int"
+    Public func scaled(child: self, int(k = 2)) -> int:
+        return self.v * k
+
+` ---- const-correctness ----
+Public class Dotter():
+    Public func dot(child: self, $const Vec3(other)) -> float:
+        return other.x + other.y + other.z
+
+` ---- move semantics ----
+$move class Buffer():
+    Public int size = 0
+
+` ---- RAII / destructor ----
+Public class Res():
+    Public int h = 0
+    Public func Del(child: self) -> nothing:
+        self.h = -1
+
+` ---- static members ----
+Public class Counter():
+    Public static int total = 0
+    Public func bump(child: self) -> nothing:
+        self.total = self.total + 1
+    Public static func add(int(a), int(b)) -> int:
+        return a + b
+
+` ---- allocation control ----
+$balloc class Cfg():
+    Public int v = 7
+$alloc class Reg():
+    Public int n = 0
+
+` ---- error class + @Risk + else/#error ----
+ERROR class Boom(int(code)) -> str:
+    Public func InMySelf(child: self, int(code)) -> str:
+        return f"boom"
+
+@Risk
+Try func risky(int(code)) -> int:
+    if code < 0:
+        call @ERROR Boom(code)
+    return code
+
+func safe(int(code)) -> int:
+    return risky(code) else (return -1)
+
+` ---- control flow: while, if/else, modulo, integer division ----
+func collatz(int(n)) -> int:
+    int steps = 0
+    while n != 1:
+        if n % 2 == 0:
+            n = n // 2
+        else:
+            n = 3 * n + 1
+        steps = steps + 1
+    return steps
+
+` ---- C-style for with ++ ----
+func sum_to(int(n)) -> int:
+    int s = 0
+    for (int i = 0; i <= n; i++):
+        s = s + i
+    return s
+
+` ---- array type + array literal + indexing ----
+func sum_array(xs : array[int]) -> int:
+    int s = 0
+    for (int i = 0; i < xs.size(); i++):
+        s = s + xs[i]
+    return s
+
+` ---- ternary ----
+func maxi(int(a), int(b)) -> int:
+    return (a > b) ? a : b
+
+` ---- pointers: alloc, ->& member access, delete ----
+func pair_sum() -> int:
+    Pair* p = alloc(Pair)
+    p->&a = 5
+    p->&b = 7
+    int r = p->&a + p->&b
+    delete p
+    return r
+
+` ---- scoped declaration ----
+func scoped_val() -> int:
+    scoped int z = 5
+    return z
+
+` ---- static declarations: := / : T = / b'N ----
+func decl_features() -> int:
+    a := 10
+    b : int = 20
+    c := 3 b'64
+    return a + b + (c > 0 ? 1 : 0)
+
+` ---- dynamic type: = (Dyn) / $ANY ----
+func dyn_features() -> int:
+    x = 1
+    x = "two"
+    x = 3
+    y = x + 4
+    $ANY a = 10
+    a = 20
+    return ((y == 7) and (a == 20)) ? 1 : 0
+
+` ---- arbitrary-width integer: b'IDK / b'128 ----
+func big_features() -> int:
+    b := 1 b'IDK
+    for (int i = 0; i < 100; i++):
+        b = b * 2
+    ok := b > 1000000000000000000      ` 2^100 exceeds any native width
+    b = 5
+    b = b * b
+    if not ok:
+        return 0
+    if b != 25:
+        return 0
+    return 1
+
+` ---- conversions + bits(): str()/int()/float()/bool()/x.bits() ----
+func conv_features() -> int:
+    b := 42 b'IDK
+    b = b * b * b                 ` 74088
+    if b.bits() <= 0:
+        return 0
+    if b / 42 != 42 * 42:          ` big / int
+        return 0
+    if b % 42 != 0:               ` big % int
+        return 0
+    if str(7) != "7":
+        return 0
+    if int(3.9) != 3:
+        return 0
+    q := 255
+    if q.bits() != 8:
+        return 0
+    s := "hello"
+    if s.bits() != 40:
+        return 0
+    if bool(0) or not bool(5):
+        return 0
+    return 1

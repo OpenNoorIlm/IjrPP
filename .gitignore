@@ -1,0 +1,22 @@
+# build artifacts
+/ijr-parse
+/ijr-compile
+/jip
+/snake
+/test
+*.o
+*.so
+*.a
+*.out
+*.exe
+
+# caches
+/.ijr-cache/
+/ijr-cache/
+jit_*.cpp
+
+# jip-installed packages
+/vendor/
+
+# local session logs
+/Chats/

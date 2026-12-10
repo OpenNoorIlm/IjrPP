@@ -1,0 +1,15 @@
+import ijr::counter
+
+func main() -> int:
+    Counter c
+    if c.add(2, 3) != 5:
+        return 1
+    if c.add(-1, 1) != 0:
+        return 2
+    if c.add(0, 0) != 0:
+        return 3
+    if c.mul(3, 4) != 12:
+        return 4
+    if c.mul(-2, 3) != -6:
+        return 5
+    return 0

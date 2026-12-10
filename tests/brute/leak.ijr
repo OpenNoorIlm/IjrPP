@@ -1,0 +1,8 @@
+` leak.ijr - INTENTIONALLY leaks memory (alloc without delete).
+INT data Pair(int@(a,b)) $b'4 -> nothing
+
+func leaky() -> int:
+    Pair* p = alloc(Pair)
+    p->&a = 1
+    p->&b = 2
+    return p->&a + p->&b

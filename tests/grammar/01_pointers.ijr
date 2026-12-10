@@ -1,0 +1,6 @@
+class Chunk():
+    Public func get(int@(x,y,z), child: self) -> Block*:
+        Block* b = alloc(Block) else printl(#error)
+        b->&id = 42
+        Block val = *b
+        return b

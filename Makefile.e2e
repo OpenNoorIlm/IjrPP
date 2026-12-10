@@ -1,0 +1,11 @@
+e2e: $(OUT)
+	@set -e; \
+	echo "=== transpile tests/e2e/main.ijr ==="; \
+	./$(OUT) --emit-cpp tests/e2e/main.ijr > /tmp/e2e.cpp; \
+	g++ -std=c++17 -I$(CURDIR) /tmp/e2e.cpp -o /tmp/ijr_e2e; \
+	echo "=== run ==="; \
+	/tmp/ijr_e2e; \
+	rc=$$?; \
+	echo "exit code: $$rc"; \
+	if [ "$$rc" != "7" ]; then echo "FAIL: expected exit 7"; exit 1; fi; \
+	echo "E2E OK"
