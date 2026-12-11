@@ -351,6 +351,7 @@ int main(int argc, char** argv) {
         else if (a == "-v" || a == "--verbose") o.verbose = true;
         else if (a == "--no-cython") o.cythonize = false;
         else if (a == "-h" || a == "--help") { usage(); return 0; }
+        else if (a == "--version" || a == "-V") { std::cout << "jip 0.4.0\n"; return 0; }
         else if (!a.empty() && a[0] == '-') { std::cerr << "error: unknown option " << a << "\n"; return 1; }
         else pos.push_back(a);
     }

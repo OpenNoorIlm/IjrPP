@@ -1,15 +1,33 @@
-` installer.ijr - the Ijr-Installer core, written in Ijr++.
-` The Qt/QML front end (see installer/) calls IjrInstall / IjrCheck.
+` core.ijr - the Ijr-Installer core, written in Ijr++.
+` The Qt front end (installer/app.ijr) calls IjrInstall / IjrCheck.
+` Works on Linux and Windows: file operations use the C++ standard library,
+` only git/make are shelled out to (cmd.exe on Windows).
 ` Every step is logged to a file the GUI tails:
 `   @@STEP|n|total|text   -> progress + current step
 `   @@LOG|text           -> a plain log line
 
 include <cstdio>
 include <cstdlib>
-include <unistd.h>
+include <filesystem>
 
-` Single-quote a string for the shell (' -> '\'').
+func IsWindows() -> bool:
+    char* os = getenv("OS")
+    if os == nullptr:
+        return false
+    return str(os).find("Windows") != std::string::npos
+
+func Sep() -> str:
+    if IsWindows():
+        return "\\"
+    return "/"
+
+func Join(str(a), str(b)) -> str:
+    return a + Sep() + b
+
+` Quote one argument for the shell (sh on Linux, cmd.exe on Windows).
 func Q(str(s)) -> str:
+    if IsWindows():
+        return "\"" + s + "\""
     str r = "'"
     for (int i = 0; i < s.size(); i++):
         if s.substr(i, 1) == "'":
@@ -38,11 +56,33 @@ func Info(str(log), str(msg)) -> nothing:
     Log(log, "@@LOG|" + msg)
 
 func Exists(str(path)) -> bool:
-    return access(path.c_str(), 0) == 0
+    return std::filesystem::exists(path)
+
+func MakeDirs(str(path)) -> nothing:
+    std::filesystem::create_directories(path)
 
 func Run(str(log), str(cmd)) -> int:
     Info(log, "$ " + cmd)
     return system(cmd.c_str())
+
+func CopyFile(str(srcPath), str(dstPath), str(log)) -> nothing:
+    if IsWindows():
+        Run(log, "copy /Y " + Q(srcPath) + " " + Q(dstPath) + " >NUL")
+    else:
+        Run(log, "cp " + Q(srcPath) + " " + Q(dstPath))
+
+func CopyTree(str(srcPath), str(dstPath), str(log)) -> nothing:
+    if IsWindows():
+        Run(log, "xcopy " + Q(srcPath) + " " + Q(dstPath) + " /E /I /Y >NUL")
+    else:
+        Run(log, "cp -r " + Q(srcPath + "/.") + " " + Q(dstPath))
+
+` Build a make target; on Windows fall back to mingw32-make.
+func MakeSrc(str(src), str(log), str(extra)) -> int:
+    int r = Run(log, "make -C " + Q(src) + " " + extra)
+    if r != 0 and IsWindows():
+        r = Run(log, "mingw32-make -C " + Q(src) + " " + extra)
+    return r
 
 ` Truncate the log so the GUI starts from a clean slate.
 func ResetLog(str(log)) -> nothing:
@@ -51,6 +91,15 @@ func ResetLog(str(log)) -> nothing:
         fclose(f)
 
 func WriteEnv(str(prefix), str(log)) -> nothing:
+    if IsWindows():
+        str bat = prefix + "\\env.bat"
+        FILE* bf = fopen(bat.c_str(), "w")
+        if bf != nullptr:
+            fprintf(bf, "set IJR_HOME=%s\n", prefix.c_str())
+            fprintf(bf, "set PATH=%%IJR_HOME%%\\bin;%%PATH%%\n")
+            fclose(bf)
+            Info(log, "wrote " + bat)
+        return
     str path = prefix + "/env.sh"
     FILE* f = fopen(path.c_str(), "w")
     if f == nullptr:
@@ -61,8 +110,11 @@ func WriteEnv(str(prefix), str(log)) -> nothing:
     fclose(f)
     Info(log, "wrote " + path)
 
-` Append the env line to ~/.bashrc once (idempotent).
+` Append the env line to ~/.bashrc once (Linux). On Windows just tell the user.
 func AddToPath(str(prefix), str(log)) -> nothing:
+    if IsWindows():
+        Info(log, "add " + prefix + "\\bin to PATH (or run " + prefix + "\\env.bat)")
+        return
     char* home = getenv("HOME")
     if home == nullptr:
         Info(log, "HOME is not set; skipping PATH setup")
@@ -81,14 +133,22 @@ func AddToPath(str(prefix), str(log)) -> nothing:
 func IjrInstall(str(prefix), int(mode), bool(addPath), str(log), str(source)) -> int:
     ResetLog(log)
     int total = 7
+    str exe = ""
+    if IsWindows():
+        exe = ".exe"
+    str bin = Join(prefix, "bin")
 
     Step(log, 1, total, "Preparing installation folders")
-    Run(log, "mkdir -p " + Q(prefix + "/bin") + " " + Q(prefix + "/libs/registry") + " " + Q(prefix + "/libraries") + " " + Q(prefix + "/stdlib"))
+    MakeDirs(bin)
+    MakeDirs(Join(prefix, "libs"))
+    MakeDirs(Join(Join(prefix, "libs"), "registry"))
+    MakeDirs(Join(prefix, "libraries"))
+    MakeDirs(Join(prefix, "stdlib"))
 
     Step(log, 2, total, "Obtaining the Ijr++ source")
-    str src = prefix + "/src"
+    str src = Join(prefix, "src")
     if mode == 0:
-        if Exists(src + "/.git"):
+        if Exists(Join(src, ".git")):
             Info(log, "updating existing checkout")
             if Run(log, "git -C " + Q(src) + " pull --ff-only") != 0:
                 Info(log, "ERROR: git pull failed")
@@ -99,27 +159,31 @@ func IjrInstall(str(prefix), int(mode), bool(addPath), str(log), str(source)) ->
                 return 1
     else:
         src = source
-        if not Exists(src + "/Makefile"):
+        if not Exists(Join(src, "Makefile")):
             Info(log, "ERROR: not an Ijr++ checkout: " + src)
             return 1
         Info(log, "using local checkout " + src)
 
     Step(log, 3, total, "Building the compiler")
-    if Run(log, "make -C " + Q(src)) != 0:
+    if MakeSrc(src, log, "") != 0:
         Info(log, "ERROR: build failed")
         return 2
-    Run(log, "make -C " + Q(src) + " jip")
+    MakeSrc(src, log, "jip")
 
     Step(log, 4, total, "Installing binaries")
-    Run(log, "cp " + Q(src + "/ijr-parse") + " " + Q(prefix + "/bin/ijr"))
-    Run(log, "ln -sf ijr " + Q(prefix + "/bin/ijr-parse"))
-    Run(log, "ln -sf ijr " + Q(prefix + "/bin/ijr-compile"))
-    if Exists(src + "/jip"):
-        Run(log, "cp " + Q(src + "/jip") + " " + Q(prefix + "/bin/jip"))
+    CopyFile(Join(src, "ijr-parse" + exe), Join(bin, "ijr" + exe), log)
+    if IsWindows():
+        CopyFile(Join(bin, "ijr" + exe), Join(bin, "ijr-parse" + exe), log)
+        CopyFile(Join(bin, "ijr" + exe), Join(bin, "ijr-compile" + exe), log)
+    else:
+        Run(log, "ln -sf ijr " + Q(Join(bin, "ijr-parse")))
+        Run(log, "ln -sf ijr " + Q(Join(bin, "ijr-compile")))
+    if Exists(Join(src, "jip" + exe)):
+        CopyFile(Join(src, "jip" + exe), Join(bin, "jip" + exe), log)
 
     Step(log, 5, total, "Installing libraries and registries")
-    Run(log, "cp -r " + Q(src + "/libraries/.") + " " + Q(prefix + "/libraries/"))
-    Run(log, "cp -r " + Q(src + "/libs/registry/.") + " " + Q(prefix + "/libs/registry/"))
+    CopyTree(Join(src, "libraries"), Join(prefix, "libraries"), log)
+    CopyTree(Join(Join(src, "libs"), "registry"), Join(Join(prefix, "libs"), "registry"), log)
 
     Step(log, 6, total, "Writing the environment")
     WriteEnv(prefix, log)
@@ -127,16 +191,22 @@ func IjrInstall(str(prefix), int(mode), bool(addPath), str(log), str(source)) ->
         AddToPath(prefix, log)
 
     Step(log, 7, total, "Verifying the installation")
-    if not Exists(prefix + "/bin/ijr"):
-        Info(log, "ERROR: " + prefix + "/bin/ijr is missing")
+    if not Exists(Join(bin, "ijr" + exe)):
+        Info(log, "ERROR: " + Join(bin, "ijr" + exe) + " is missing")
         return 3
     Info(log, "DONE: Ijr++ installed into " + prefix)
-    Info(log, "Run: source " + prefix + "/env.sh")
+    if IsWindows():
+        Info(log, "Run: " + prefix + "\\env.bat")
+    else:
+        Info(log, "Run: source " + prefix + "/env.sh")
     return 0
 
 ` Short status string for the GUI.
 func IjrCheck(str(prefix)) -> str:
-    if Exists(prefix + "/bin/ijr"):
+    str exe = ""
+    if IsWindows():
+        exe = ".exe"
+    if Exists(Join(Join(prefix, "bin"), "ijr" + exe)):
         return "Ijr++ is installed here"
     if Exists(prefix):
         return "folder exists, no Ijr++ yet"

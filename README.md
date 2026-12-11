@@ -207,7 +207,9 @@ Build and run it:
 The GUI lets you pick the install folder, choose clone/update vs. the current
 checkout, and optionally add Ijr++ to `PATH`. `IJR_INSTALLER_AUTORUN=<prefix>`
 runs it headless, and `make installer-test` exercises the core and the GUI end
-to end.
+to end. The installer targets Linux and Windows: file operations use the C++
+standard library, and Windows uses `env.bat`, `xcopy` and a `mingw32-make`
+fallback (Linux writes `env.sh`, uses `cp` and configures `~/.bashrc`).
 
 ## Layout
 

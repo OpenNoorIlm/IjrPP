@@ -319,6 +319,11 @@ int main(int argc, char** argv) {
     bool compile_tool = (invoked == "ijr-compile");
 
     std::vector<std::string> args(argv + 1, argv + argc);
+    for (auto& a : args)
+        if (a == "--version" || a == "-V") {
+            std::cout << "ijr++ 0.4.0 (ijr-parse / ijr-compile)\n";
+            return 0;
+        }
 
     Action action = compile_tool ? Action::Compile : Action::Parse;
     bool want_internal = false, want_external = false;
