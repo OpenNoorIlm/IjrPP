@@ -101,6 +101,29 @@ void CallErrExpr::dump(int d) const {
     for (auto& a : args) a->dump(d + 1);
     indent(d); std::cout << ")\n";
 }
+
+void LambdaExpr::dump(int d) const {
+    indent(d); std::cout << "(lambda |";
+    for (size_t i = 0; i < params.size(); ++i) { if (i) std::cout << ", "; std::cout << params[i]; }
+    std::cout << "|\n";
+    for (auto& s : body) s->dump(d + 1);
+    indent(d); std::cout << ")\n";
+}
+
+void TupleExpr::dump(int d) const {
+    indent(d); std::cout << "(tuple\n";
+    for (auto& it : items) it->dump(d + 1);
+    indent(d); std::cout << ")\n";
+}
+
+void BindDecl::dump(int d) const {
+    indent(d); std::cout << "(bind [";
+    for (size_t i = 0; i < names.size(); ++i) { if (i) std::cout << " "; std::cout << names[i]; }
+    std::cout << "]\n";
+    if (init) init->dump(d + 1);
+    indent(d); std::cout << ")\n";
+}
+
 void ElseExpr::dump(int d) const {
     indent(d); std::cout << "(else\n";
     if (value) value->dump(d + 1);
@@ -151,6 +174,8 @@ void DeleteStmt::dump(int d) const {
     if (operand) operand->dump(d + 1);
     indent(d); std::cout << ")\n";
 }
+void BreakStmt::dump(int d) const { indent(d); std::cout << "(break)\n"; }
+void ContinueStmt::dump(int d) const { indent(d); std::cout << "(continue)\n"; }
 void IfStmt::dump(int d) const {
     indent(d); std::cout << "(if\n";
     if (cond) cond->dump(d + 1);
@@ -162,6 +187,12 @@ void IfStmt::dump(int d) const {
         for (auto& s : else_body) s->dump(d + 1);
         indent(d); std::cout << ")\n";
     }
+    indent(d); std::cout << ")\n";
+}
+void ForEachStmt::dump(int d) const {
+    indent(d); std::cout << "(foreach " << name << "\n";
+    if (iterable) iterable->dump(d + 1);
+    for (auto& s : body) s->dump(d + 1);
     indent(d); std::cout << ")\n";
 }
 void WhileStmt::dump(int d) const {
@@ -280,7 +311,15 @@ void ImportDecl::dump(int d) const {
     if (!extension.empty()) std::cout << " <" << extension << ">";
     std::cout << ")\n";
 }
-void UsingDecl::dump(int d) const { indent(d); std::cout << "(using @" << ns << ")\n"; }
+void UsingDecl::dump(int d) const {
+    indent(d);
+    std::cout << "(using @" << ns << "\n";
+}
+
+void IncludeDecl::dump(int d) const {
+    indent(d); std::cout << "(include " << (system ? "<" : "\"") << path << (system ? ">" : "\"") << "\n";
+}
+
 void Program::dump() const {
     for (auto& im : imports) im.dump(0);
     for (auto& us : usings) us.dump(0);

@@ -166,6 +166,16 @@ jip-test: jip $(OUT)
 	./jip remove ijr::p --target /tmp/jiptest/proj; \
 	./jip list --target /tmp/jiptest/proj | grep -q "no packages" && echo "JIP OK"
 
+# Compile and run every package's *_test.ijr in the Ijr++ standard library catalog.
+libraries-test: ijr-compile
+	@set -e; \
+	for f in libraries/*/*_test.ijr; do \
+	  echo "=== $$f"; \
+	  ./ijr-compile "$$f" -o /tmp/ijr_libtest >/dev/null; \
+	  /tmp/ijr_libtest; \
+	done; \
+	echo "LIBRARIES OK"
+
 vulkan: ijr-compile
 	@set -e; \
 	echo "=== build C++ Vulkan testbench ==="; \
@@ -181,4 +191,4 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test

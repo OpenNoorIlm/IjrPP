@@ -1,6 +1,6 @@
 # jip registry - most-used C++ libraries on GitHub
 # format:  cpp::<name>   <github url>   # short description
-# use:     jip install cpp::fmt --registry libs/cpp/registry.txt
+# use:     jip install cpp::fmt --registry libs/registry/cpp.txt
 # after install, compile with:  -Xcc -I<dest>/include
 
 cpp::fmt            https://github.com/fmtlib/fmt.git                    # modern formatting

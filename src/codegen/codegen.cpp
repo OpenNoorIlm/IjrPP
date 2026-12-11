@@ -11,15 +11,30 @@ void CodeGen::set_preamble_includes(const std::vector<std::string>& includes) {
     preamble_includes = includes;
 }
 
+void CodeGen::set_simd_sdk(const std::string& sdk) {
+    simd_sdk = sdk;
+}
+
 // Map an Ijr++ TypeNode to a C++ type string.
 std::string CodeGen::type_to_str(const TypeNode& t) {
     if (t.names.empty()) return "void";
-    std::string base = t.names[0];
-    if (base == "array") {
+    if (t.type_union) return "ijr::Dyn";   // int|str|bool -> dynamic value
+    if (t.names[0] == "SIMD") {
+        // SIMD::T -> portable ijr::SIMD<T> lane vector. The --simd-sdk target
+        // picks the lane width and the native header that ships alongside it.
+        std::string simd_type = "int";
+        if (!t.generics.empty()) {
+            simd_type = type_to_str(*t.generics[0]);
+            if (simd_type == "IDK") simd_type = "ijr::Dyn";  // dynamic element
+        }
+        return "ijr::SIMD<" + simd_type + ">";
+    }
+    if (t.names[0] == "array") {
         // array[T] -> std::vector<T> (growable, indexable).
         std::string elem = t.generics.empty() ? "int" : type_to_str(*t.generics[0]);
         return "std::vector<" + elem + ">" + (t.pointer ? "*" : "");
     }
+    std::string base = t.names[0];
     if (base == "int") base = "int";
     else if (base == "float") base = "float";
     else if (base == "str") base = "std::string";
@@ -42,14 +57,49 @@ std::string CodeGen::type_to_str(const TypeNode& t) {
     return base;
 }
 
+// C++ template header for Ijr++ generic parameters (types and values).
+std::string CodeGen::template_str(const std::vector<TemplateParam>& tps) {
+    std::string s = "template<";
+    for (size_t i = 0; i < tps.size(); ++i) {
+        if (i) s += ", ";
+        const auto& t = tps[i];
+        if (t.kind == "type") s += "typename " + t.name;
+        else if (t.kind == "value") s += "auto " + t.name;
+        else s += t.kind + " " + t.name;
+    }
+    return s + ">";
+}
+
 // The main entry: emit the whole program.
 std::string CodeGen::emit(Program& prog) {
     out.str("");
+    // Index variadic functions so call sites can pack their tail arguments.
+    variadic_params_.clear();
+    auto reg_variadic = [&](FuncDecl& f) {
+        size_t fixed = 0;
+        for (auto& p : f.params) {
+            if (p.kind == ParamKind::Self) continue;
+            if (p.is_variadic) { variadic_params_[f.name] = {fixed, &p}; break; }
+            ++fixed;
+        }
+    };
+    for (auto& f : prog.free_funcs) reg_variadic(*f);
+    for (auto& c : prog.classes)
+        for (auto& m : c->funcs) reg_variadic(*m);
+    template_funcs_.clear();
+    for (auto& f : prog.free_funcs)
+        if (!f->template_params.empty()) template_funcs_.insert(f->name);
     // Preamble: forward declarations so fragments compile standalone.
     out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n";
     if (prog.uses_dyn) out << "#include <variant>\n#include <type_traits>\n";
     if (prog.uses_any) out << "#include <any>\n#include <typeinfo>\n";
     if (prog.uses_big) out << "#include <type_traits>\n";
+    bool has_signal = false;
+    for (auto& c : prog.classes) for (auto& f : c->fields) if (f->is_signal) has_signal = true;
+    if (has_signal) out << "#include <functional>\n";
+    bool has_prop = false;
+    for (auto& c : prog.classes) if (!c->props.empty()) has_prop = true;
+    if (has_prop) out << "#include <cstddef>\n";
     for (auto& inc : preamble_includes)
         out << "#include <" << inc << ">\n";
     out << "// auto-generated from Ijr++\n\n";
@@ -91,6 +141,8 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
     if (prog.uses_dyn) emit_dyn_runtime();
     if (prog.uses_any) emit_any_runtime();
     if (prog.uses_big) emit_big_runtime();
+    if (has_signal) emit_signal_runtime();
+    if (prog.uses_simd) emit_simd_runtime();
 
     // Collect every user type name referenced anywhere (params, returns,
     // fields, var decls, alloc/new) and forward-declare them as structs so
@@ -99,7 +151,7 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
     auto collect_type = [&](const TypeNode& t) {
         if (t.names.empty()) return;
         const std::string& n = t.names[0];
-        static const std::set<std::string> prim = {"int","float","str","bool","void","nothing"};
+        static const std::set<std::string> prim = {"int","float","str","bool","void","nothing","auto","SIMD"};
         if (prim.count(n) == 0) usertypes.insert(n);
     };
     auto collect_param = [&](const ParamNode& p) {
@@ -131,13 +183,11 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
     out << "// forward declarations\n";
     for (auto& n : usertypes) {
         // Generic classes must be forward-declared as templates.
-        const std::vector<std::string>* tp = nullptr;
+        const std::vector<TemplateParam>* tp = nullptr;
         for (auto& c : prog.classes)
-            if (!c->type_params.empty() && c->name == n) { tp = &c->type_params; break; }
+            if (!c->template_params.empty() && c->name == n) { tp = &c->template_params; break; }
         if (tp) {
-            out << "template<";
-            for (size_t i = 0; i < tp->size(); ++i) { if (i) out << ", "; out << "typename " << (*tp)[i]; }
-            out << "> struct " << n << ";\n";
+            out << template_str(*tp) << " struct " << n << ";\n";
         } else {
             out << "struct " << n << ";\n";
         }
@@ -149,8 +199,11 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
     // was merged in afterwards) still compiles. Default args are omitted here
     // and kept on the definition, so they aren't declared twice.
     for (auto& f : prog.free_funcs) {
-        if (!f->type_params.empty()) continue; // templates are defined before use
         if (f->name == "main") continue;
+        std::string ret = type_to_str(f->ret);
+        if (ret == "auto") continue;  // can't forward-declare with auto return type
+        if (!f->template_params.empty())
+            out << template_str(f->template_params) << "\n";
         out << type_to_str(f->ret) << " " << func_cname(*f)
             << "(" << param_list(*f, false) << ");\n";
     }
@@ -238,23 +291,43 @@ void CodeGen::emit_data(DataDecl& d) {
 }
 
 void CodeGen::emit_class(ClassDecl& c) {
+    for (auto& d : c.decorators)
+        if (d == "simd") out << "// $SIMD: SIMD-oriented class\n";
     std::string inherit;
     if (!c.inherits.empty()) {
         inherit = " : public " + c.inherits[0];
         for (size_t i = 1; i < c.inherits.size(); ++i) inherit += ", public " + c.inherits[i];
     }
-    if (!c.type_params.empty()) {
-        out << "template<";
-        for (size_t i = 0; i < c.type_params.size(); ++i) {
-            if (i) out << ", ";
-            out << "typename " << c.type_params[i];
-        }
-        out << ">\n";
-    }
+    if (!c.template_params.empty())
+        out << template_str(c.template_params) << "\n";
     out << "struct " << c.name << inherit << " {\n";
     indent = 1;
     for (auto& f : c.fields) {
+        if (f->is_signal) {
+            std::string t = f->type.names.empty() ? std::string() : type_to_str(f->type);
+            line("ijr::Signal<" + t + "> " + f->name + ";");
+            continue;
+        }
         line((f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, true) : "") + ";");
+    }
+    // properties: getter + setter + a transparent proxy member.
+    for (auto& pr : c.props) {
+        std::string ty = type_to_str(pr->type);
+        std::string nm = pr->name;
+        line(ty + " " + nm + "_get_() const {");
+        indent++; line(stmts_str(pr->get_body)); indent--;
+        line("}");
+        line("void " + nm + "_set_(" + ty + " " + pr->set_param + ") {");
+        indent++; line(stmts_str(pr->set_body)); indent--;
+        line("}");
+        std::string owner = "((" + c.name + "*)((char*)this - offsetof(" + c.name + ", " + nm + ")))";
+        line("struct " + nm + "_prop_t {");
+        indent++;
+        line("operator " + ty + "() const { return " + owner + "->" + nm + "_get_(); }");
+        line(nm + "_prop_t& operator=(" + ty + " v) { " + owner + "->" + nm + "_set_(v); return *this; }");
+        indent--;
+        line("};");
+        line(nm + "_prop_t " + nm + ";");
     }
     // members from params (so methods can reference self.<param>).
     for (auto& p : c.params) {
@@ -340,9 +413,16 @@ std::string CodeGen::param_list(FuncDecl& f, bool with_defaults) {
     for (auto& p : f.params) {
         if (p.kind == ParamKind::Self) continue;
         if (!params.empty()) params += ", ";
-        // $const param -> const T& (const reference: no copy, immutable).
+        // $const param -> const T&  ;  ref/out param -> T&
         std::string constref = p.is_const ? "const " : "";
-        std::string ref = p.is_const ? "&" : "";
+        std::string ref = (p.is_const || p.is_ref) ? "&" : "";
+        if (p.is_variadic) {
+            // Variadic tail: collect into array[T] (std::vector<T>).
+            params += "std::vector<" + type_to_str(p.type) + "> " + p.name;
+            if (p.name.empty() && p.kind == ParamKind::Grouped && p.group.size() == 1)
+                params += p.group[0];
+            continue;
+        }
         if (p.kind == ParamKind::Grouped) {
             std::string pt = type_to_str(p.type);
             for (size_t i = 0; i < p.group.size(); ++i) {
@@ -352,6 +432,11 @@ std::string CodeGen::param_list(FuncDecl& f, bool with_defaults) {
                     params += " = " + expr_str(*p.default_value, false);
             }
         } else {
+            if (p.is_variadic) {
+                // Variadic tail: collect into array[T] (std::vector<T>).
+                params += "std::vector<" + type_to_str(p.type) + "> " + p.name;
+                continue;
+            }
             params += constref + type_to_str(p.type) + ref + " " + p.name +
                 ((with_defaults && p.default_value) ? " = " + expr_str(*p.default_value, false) : "");
         }
@@ -360,10 +445,35 @@ std::string CodeGen::param_list(FuncDecl& f, bool with_defaults) {
 }
 
 void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
+    for (auto& d : f.decorators)
+        if (d == "simd") out << "// $SIMD: SIMD-oriented function\n";
     std::string ret = type_to_str(f.ret);
+    if (!f.named_rets.empty()) {
+        if (f.named_rets.size() == 1) {
+            ret = type_to_str(f.named_rets[0].type);
+        } else {
+            ret = "std::tuple<";
+            for (size_t i = 0; i < f.named_rets.size(); ++i) {
+                if (i) ret += ", ";
+                ret += type_to_str(f.named_rets[i].type);
+            }
+            ret += ">";
+        }
+    }
     if (ret == "void" && f.name == "InMySelf") ret = "void";
 
     std::string params = param_list(f, true);   // skip the self param -> implicit this
+
+    // Named returns become locals; a bare `return` yields them.
+    const std::vector<ParamNode>* saved_named = named_rets_;
+    named_rets_ = f.named_rets.empty() ? nullptr : &f.named_rets;
+    bool saved_simd = simd_func_;
+    simd_func_ = false;
+    for (auto& d : f.decorators) if (d == "simd") simd_func_ = true;
+    auto emit_named_decls = [&]() {
+        for (auto& nr : f.named_rets)
+            line(type_to_str(nr.type) + " " + nr.name + "{};");
+    };
 
     std::string cname = func_cname(f);
     // RAII destructor: `func Del(child: self)` -> `~ClassName()`.
@@ -372,28 +482,25 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
         head = "~" + classname + "()";
     else
         head = (f.is_static ? "static " : std::string()) + ret + " " + cname + "(" + params + ")";
-    if (!f.type_params.empty()) {
-        std::string tp = "template<";
-        for (size_t i = 0; i < f.type_params.size(); ++i) {
-            if (i) tp += ", ";
-            tp += "typename " + f.type_params[i];
-        }
-        tp += ">";
-        line(tp);
-    }
+    if (!f.template_params.empty())
+        line(template_str(f.template_params));
     if (f.risk_try) {
         // @Risk Try: the guarded region. The risk (exception) PROPAGATES to
         // the caller so an `else` fallback can catch it; we do not swallow it.
         line(head + " {");
         indent++;
+        emit_named_decls();
         line(stmts_str(f.body));
         indent--;
         line("}");
+        named_rets_ = saved_named;
+        simd_func_ = saved_simd;
         return;
     }
     if (f.risk_except) {
         line(head + " {");
         indent++;
+        emit_named_decls();
         line("try {");
         indent++;
         line(stmts_str(f.body));
@@ -401,15 +508,20 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
         line("} catch (const std::exception& __e) { ijr::set_error(__e.what()); /* Risk::except */ }");
         indent--;
         line("}");
+        named_rets_ = saved_named;
+        simd_func_ = saved_simd;
         return;
     }
 
     // normal
     line(head + " {");
     indent++;
+    emit_named_decls();
     line(stmts_str(f.body));
     indent--;
     line("}");
+    named_rets_ = saved_named;
+    simd_func_ = saved_simd;
 }
 
 // Emit a list of statements as a single indented block (already delimited).
@@ -433,8 +545,31 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
                 }
                 out << "}\n";
             } else {
-                out << "return " << (r->value ? expr_str(*r->value, true) : "") << ";\n";
+                if (!r->value && named_rets_ && !named_rets_->empty()) {
+                    // Named returns: bare `return` yields the declared results.
+                    if (named_rets_->size() == 1) {
+                        out << "return " << (*named_rets_)[0].name << ";\n";
+                    } else {
+                        out << "return std::make_tuple(";
+                        for (size_t i = 0; i < named_rets_->size(); ++i) {
+                            if (i) out << ", ";
+                            out << (*named_rets_)[i].name;
+                        }
+                        out << ");\n";
+                    }
+                } else {
+                    out << "return " << (r->value ? expr_str(*r->value, true) : "") << ";\n";
+                }
             }
+        }
+        else if (auto* rf = dynamic_cast<RefDecl*>(s.get())) {
+            out << type_to_str(rf->type) << "& " << rf->name
+                << (rf->init ? " = " + expr_str(*rf->init, true) : "") << ";\n";
+        }
+        else if (auto* bd = dynamic_cast<BindDecl*>(s.get())) {
+            out << "auto [";
+            for (size_t i = 0; i < bd->names.size(); ++i) { if (i) out << ", "; out << bd->names[i]; }
+            out << "] = " << expr_str(*bd->init, true) << ";\n";
         }
         else if (auto* v = dynamic_cast<VarDecl*>(s.get())) {
             bool has_type = !v->type.names.empty();
@@ -462,12 +597,21 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
                 tn = base;
             }
             bool plain = !dynamic_cast<ScopedDecl*>(s.get()) && !dynamic_cast<RefDecl*>(s.get());
+            std::string init = v->init ? expr_str(*v->init, true) : "";
+            if (v->init) {
+                // Empty array literal: let the declared vector type drive it.
+                auto* al = dynamic_cast<ArrayLit*>(v->init.get());
+                if (al && al->items.empty() && al->types.empty() && has_type)
+                    init = "{}";
+            }
+            if (v->is_simd && !has_type && v->init)
+                init = "ijr::SIMD(" + init + ")";   // broadcast scalar / keep vector
             if (plain && !v->init && !v->inferred && v->bit_width == 0 && has_type && singletons_.count(tn)) {
                 // $balloc / $alloc type: bind to the shared singleton instance.
                 out << tn << "& " << v->name << " = " << tn << "_get();\n";
             } else {
                 out << tn << " " << v->name
-                    << (v->init ? " = " + expr_str(*v->init, true) : "") << ";\n";
+                    << (v->init ? " = " + init : "") << ";\n";
             }
         }
         else if (auto* e = dynamic_cast<ExprStmt*>(s.get())) {
@@ -475,6 +619,12 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
         }
         else if (auto* del = dynamic_cast<DeleteStmt*>(s.get())) {
             out << "delete (" << expr_str(*del->operand, true) << ");\n";
+        }
+        else if (dynamic_cast<BreakStmt*>(s.get())) {
+            out << "break;\n";
+        }
+        else if (dynamic_cast<ContinueStmt*>(s.get())) {
+            out << "continue;\n";
         }
         else if (auto* i = dynamic_cast<IfStmt*>(s.get())) {
             out << "if (" << expr_str(*i->cond, true) << ") {\n";
@@ -489,6 +639,8 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
             pad(); out << "}\n";
         }
         else if (auto* fo = dynamic_cast<ForStmt*>(s.get())) {
+            if (simd_func_) out << "#pragma GCC ivdep\n";
+            pad();
             out << "for (" << type_to_str(fo->init->type) << " " << fo->init->name
                 << (fo->init->init ? " = " + expr_str(*fo->init->init, true) : "") << "; "
                 << expr_str(*fo->cond, true) << "; ";
@@ -504,6 +656,13 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
             }
             out << ") {\n";
             indent++; out << stmts_str(fo->body); indent--;
+            pad(); out << "}\n";
+        }
+        else if (auto* fe = dynamic_cast<ForEachStmt*>(s.get())) {
+            if (simd_func_) out << "#pragma GCC ivdep\n";
+            pad();
+            out << "for (auto&& " << fe->name << " : " << expr_str(*fe->iterable, true) << ") {\n";
+            indent++; out << stmts_str(fe->body); indent--;
             pad(); out << "}\n";
         }
         else if (auto* ce = dynamic_cast<CallErrStmt*>(s.get())) {
@@ -588,10 +747,59 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get()))
             if (id->name == "str" && c->args.size() == 1)
                 return "ijr::to_str(" + expr_str(*c->args[0], false) + ")";
-        return expr_str(*c->callee, false) + "(" + exprs_csv(c->args) + ")";
+        // Template function with explicit args: f[int](x) -> f<int>(x).
+        if (auto* ix = dynamic_cast<IndexExpr*>(c->callee.get()))
+            if (auto* id = dynamic_cast<IdentExpr*>(ix->obj.get()))
+                if (template_funcs_.count(id->name))
+                    return id->name + "<" + expr_str(*ix->index, false) + ">(" + exprs_csv(c->args) + ")";
+        std::string callee = expr_str(*c->callee, false);
+        // Variadic call: pack the tail args into a std::vector<T>.
+        std::string cname;
+        if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get())) cname = id->name;
+        else if (auto* m = dynamic_cast<MemberExpr*>(c->callee.get())) cname = m->member;
+        auto vit = cname.empty() ? variadic_params_.end() : variadic_params_.find(cname);
+        if (vit != variadic_params_.end() && c->args.size() >= vit->second.first) {
+            size_t fixed = vit->second.first;
+            std::string packed;
+            for (size_t i = 0; i < fixed; ++i) {
+                if (i) packed += ", ";
+                packed += expr_str(*c->args[i], false);
+            }
+            if (!packed.empty()) packed += ", ";
+            packed += "std::vector<" + type_to_str(vit->second.second->type) + ">{";
+            for (size_t i = fixed; i < c->args.size(); ++i) {
+                if (i > fixed) packed += ", ";
+                packed += expr_str(*c->args[i], false);
+            }
+            packed += "}";
+            return callee + "(" + packed + ")";
+        }
+        return callee + "(" + exprs_csv(c->args) + ")";
     }
     if (auto* al = dynamic_cast<AllocExpr*>(&e)) return "new " + type_to_str(al->type) + "()";
     if (auto* n = dynamic_cast<NewExpr*>(&e)) return "new " + type_to_str(n->type) + "(" + exprs_csv(n->args) + ")";
+    if (auto* lam = dynamic_cast<LambdaExpr*>(&e)) {
+        // Generate a C++ generic lambda: [&](auto p1, auto p2) { ... }
+        std::string params;
+        for (size_t i = 0; i < lam->params.size(); ++i) {
+            if (i) params += ", ";
+            params += "auto " + lam->params[i];
+        }
+        std::string body;
+        for (auto& st : lam->body) {
+            if (auto* rs = dynamic_cast<ReturnStmt*>(st.get())) {
+                if (rs->value) body += "return " + expr_str(*rs->value, false) + "; ";
+            } else if (auto* es = dynamic_cast<ExprStmt*>(st.get())) {
+                body += expr_str(*es->expr, false) + "; ";
+            }
+        }
+        return "[&](" + params + ") { " + body + " }";
+    }
+    if (auto* tp = dynamic_cast<TupleExpr*>(&e)) {
+        std::string s = "std::make_tuple(";
+        for (size_t i = 0; i < tp->items.size(); ++i) { if (i) s += ", "; s += expr_str(*tp->items[i], true); }
+        return s + ")";
+    }
     if (auto* ar = dynamic_cast<ArrayLit*>(&e)) {
         std::string s;
         if (ar->types.empty()) {
@@ -731,8 +939,83 @@ inline int bits(const Any& a){ return bitlen((unsigned long long)a.num()); }
 )CPP";
 }
 
-// Arbitrary-width integer: IjrBig (base 1e9 limbs + sign). Backs b'IDK / b'128
-// so the width can grow or shrink at runtime, with no fixed ceiling.
+// SIMD lane vector: portable ijr::SIMD<T> (broadcast, elementwise arithmetic,
+// lane access). --simd-sdk selects the lane width and pulls in the matching
+// native intrinsic header so user `include <...>` code can mix in intrinsics.
+void CodeGen::emit_simd_runtime() {
+    out << "// ---- Ijr++ SIMD runtime";
+    if (!simd_sdk.empty()) out << " (target: " << simd_sdk << ")";
+    out << " ----\n";
+    if (simd_sdk == "intel" || simd_sdk == "amd") {
+        out << "#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64)\n#include <immintrin.h>\n#endif\n";
+    } else if (simd_sdk == "arm") {
+        out << "#if defined(__aarch64__) || defined(__arm__)\n#include <arm_neon.h>\n#endif\n";
+    } else if (simd_sdk == "riscv") {
+        out << "#if defined(__riscv)\n#include <riscv_vector.h>\n#endif\n";
+    }
+    int lanes = (simd_sdk == "intel" || simd_sdk == "amd") ? 8 : 4;
+    out << "#include <type_traits>\n";
+    out << "#ifndef IJR_SIMD_LANES\n#define IJR_SIMD_LANES " << lanes << "\n#endif\n";
+    out << R"CPP(namespace ijr {
+template<typename T> struct SIMD {
+    static constexpr int N = IJR_SIMD_LANES;
+    std::array<T, N> data{};
+    SIMD() = default;
+    template<typename U, typename = std::enable_if_t<std::is_constructible_v<T, const U&> &&
+                                                    !std::is_same_v<std::decay_t<U>, SIMD>>>
+    SIMD(const U& v) { data.fill(T(v)); }
+    SIMD& operator=(const T& v) { data.fill(v); return *this; }
+    T& operator[](int i) { return data[((i % N) + N) % N]; }
+    const T& operator[](int i) const { return data[((i % N) + N) % N]; }
+    T first() const { return data[0]; }
+    T sum() const { T s{}; for (int i = 0; i < N; ++i) s = s + data[i]; return s; }
+    explicit operator T() const { return data[0]; }
+    SIMD& operator+=(const SIMD& o) { for (int i = 0; i < N; ++i) data[i] = data[i] + o.data[i]; return *this; }
+    SIMD& operator-=(const SIMD& o) { for (int i = 0; i < N; ++i) data[i] = data[i] - o.data[i]; return *this; }
+    SIMD& operator*=(const SIMD& o) { for (int i = 0; i < N; ++i) data[i] = data[i] * o.data[i]; return *this; }
+    SIMD& operator/=(const SIMD& o) { for (int i = 0; i < N; ++i) data[i] = data[i] / o.data[i]; return *this; }
+    SIMD& operator+=(const T& v) { for (int i = 0; i < N; ++i) data[i] = data[i] + v; return *this; }
+    SIMD& operator-=(const T& v) { for (int i = 0; i < N; ++i) data[i] = data[i] - v; return *this; }
+    SIMD& operator*=(const T& v) { for (int i = 0; i < N; ++i) data[i] = data[i] * v; return *this; }
+    SIMD& operator/=(const T& v) { for (int i = 0; i < N; ++i) data[i] = data[i] / v; return *this; }
+    bool operator==(const SIMD& o) const { return data == o.data; }
+    bool operator!=(const SIMD& o) const { return data != o.data; }
+};
+template<typename T> SIMD(T) -> SIMD<T>;
+SIMD(const char*) -> SIMD<std::string>;
+template<typename T> SIMD<T> operator+(SIMD<T> a, const SIMD<T>& b) { a += b; return a; }
+template<typename T> SIMD<T> operator-(SIMD<T> a, const SIMD<T>& b) { a -= b; return a; }
+template<typename T> SIMD<T> operator*(SIMD<T> a, const SIMD<T>& b) { a *= b; return a; }
+template<typename T> SIMD<T> operator/(SIMD<T> a, const SIMD<T>& b) { a /= b; return a; }
+template<typename T> SIMD<T> operator+(SIMD<T> a, const T& b) { a += b; return a; }
+template<typename T> SIMD<T> operator-(SIMD<T> a, const T& b) { a -= b; return a; }
+template<typename T> SIMD<T> operator*(SIMD<T> a, const T& b) { a *= b; return a; }
+template<typename T> SIMD<T> operator/(SIMD<T> a, const T& b) { a /= b; return a; }
+template<typename T> std::ostream& operator<<(std::ostream& o, const SIMD<T>& s) {
+    o << '[';
+    for (int i = 0; i < SIMD<T>::N; ++i) { if (i) o << ", "; o << s.data[i]; }
+    return o << ']';
+}
+template<typename T> std::string to_str(const SIMD<T>& s) {
+    std::string r = "[";
+    for (int i = 0; i < SIMD<T>::N; ++i) { if (i) r += ", "; r += to_str(s.data[i]); }
+    return r + "]";
+}
+}
+)CPP";
+}
+
+void CodeGen::emit_signal_runtime() {
+    out << "namespace ijr {\n";
+    out << "template<class... Args>\n";
+    out << "struct Signal {\n";
+    out << "    std::vector<std::function<void(Args...)>> slots;\n";
+    out << "    int connect(std::function<void(Args...)> f){ slots.push_back(std::move(f)); return (int)slots.size()-1; }\n";
+    out << "    void emit(Args... a) const { for (auto& s : slots) s(a...); }\n";
+    out << "    void operator+=(std::function<void(Args...)> f){ connect(std::move(f)); }\n";
+    out << "    void operator()(Args... a) const { emit(a...); }\n";
+    out << "};\n}\n";
+}
 void CodeGen::emit_big_runtime() {
     out << R"CPP(
 // ---- Ijr++ arbitrary-width integer: IjrBig ----

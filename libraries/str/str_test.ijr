@@ -1,0 +1,18 @@
+import ijr::str
+
+func main() -> int:
+    if repeat("ab", 3) != "ababab": return 1
+    if not starts_with("hello", "he") or starts_with("he", "hello"): return 2
+    if not ends_with("hello", "lo") or ends_with("lo", "hello"): return 3
+    if trim("  hi \t\n") != "hi": return 4
+    if trim_left("  x") != "x" or trim_right("x  ") != "x": return 5
+    if pad_left("7", 3, "0") != "007": return 6
+    if pad_right("ab", 4, ".") != "ab..": return 7
+    if count_char("banana", "a") != 3: return 8
+    array[str] parts = split("a,b,,c", ",")
+    if parts.size() != 4 or parts[2] != "": return 9
+    if join(parts, "-") != "a-b--c": return 10
+    if replace("one two one", "one", "1") != "1 two 1": return 11
+    if to_upper("aBc1") != "ABC1": return 12
+    if to_lower("AbC1") != "abc1": return 13
+    return 0

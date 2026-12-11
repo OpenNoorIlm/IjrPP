@@ -1,19 +1,170 @@
-# Ijr++ — Phase 2 scaffold
+# Ijr++
+
+Ijr++ is a small, statically typed language that transpiles to C++17.
+`ijr-parse` (also installed as the `ijr-compile` symlink) lexes and parses
+`.ijr` sources, resolves imports, runs semantic checks, emits C++, and hands
+that to `g++`.
 
 ## Build
-    make
 
-## Test (parses the three grammar samples)
-    make test
+    make          # builds ./ijr-parse and the ./ijr-compile symlink
+    make jip      # builds the jip package manager
 
-## Run manually
-    ./ijr-parse tests/grammar/01_pointers.ijr
+## Test
 
-## What works
-- Full lexer: keywords, sigils (`@`, `$b'`, `#error`), indentation (INDENT/DEDENT), backtick comments, f-strings.
-- Minimal parser: verifies top-level structure of imports, usings, classes, data, error classes, decorated funcs, funcs. Skips bodies/params/returns.
+    make test sema codegen module importmerge e2e internal-error external-error \
+         compile testbench fromimport brute leak-check leak-check-internal \
+         clean-check jip-test
+    make libraries-test   # the Ijr++ standard library catalog
 
-## What is next
-- Parser should build a real AST (new file `src/parser/ast.hpp`).
-- Then Phase 3 semantic analysis (`$b'` validation, `child: self` binding, access checks).
-- Then Phase 4 module system.
+`brute` is the feature-coverage suite: `tests/brute/brute.ijr` exercises every
+language feature and `tests/brute/brute_tb.rsijr` asserts each one.
+
+## Compile and run
+
+    ./ijr-compile hello.ijr            # -> ./hello
+    ./ijr-compile hello.ijr -o hi      # explicit output name
+    ./ijr-compile hello.ijr --fast     # -O3 + -march=native
+    ./ijr-compile lib.ijr tb.rsijr     # run a .rsijr testbench against a library
+
+Useful flags: `-O0..-O3`, `--debug`, `--native`, `--no-cache`, `--keep-cpp`,
+`-Xcc <g++ flag>`, `--link <linker flag>`, `--simd-sdk amd|intel|riscv|arm|none`,
+`--internal-error`, `--external-error` (run under ASan/UBSan/leak detection).
+
+The front end can also be used on its own:
+
+    ./ijr-parse --dump-ast file.ijr
+    ./ijr-parse --check file.ijr
+    ./ijr-parse --emit-cpp file.ijr
+    ./ijr-parse --resolve file.ijr
+
+## A taste of the language
+
+See `docs/Ijr++.md` for the full reference. Indentation-based blocks,
+backtick comments (`#` is not a comment):
+
+```
+` fizzbuzz
+func main() -> int:
+    for (int i = 1; i <= 15; i++):
+        if i % 15 == 0:
+            printl("FizzBuzz")
+        else if i % 3 == 0:
+            printl("Fizz")
+        else if i % 5 == 0:
+            printl("Buzz")
+        else:
+            printl(i)
+    return 0
+```
+
+Functions and types use either `Type(name)` or `name : Type`:
+
+```
+func add(int(a), int(b)) -> int:
+    return a + b
+
+func sum(xs : array[int]) -> int:
+    int s = 0
+    for (int i = 0; i < xs.size(); i++):
+        s = s + xs[i]
+    return s
+```
+
+Classes, generics, properties, signals, error classes:
+
+```
+Public class Animal(int(legs)):
+    Public str name = "animal"
+    Public func speak(child: self) -> str:
+        return "..."
+
+temp@type[T] class Box(int(value)):
+    Public func get(child: self) -> T:
+        return self.value
+
+class Pt:
+    int _x
+    property x: int get: return _x set(v): _x = v
+
+class Btn:
+    signal clicked: int
+    func press(child: self, int(x)) -> nothing:
+        emit clicked(x)
+
+ERROR class Boom(int(code)) -> str:
+    Public func InMySelf(child: self, int(code)) -> str:
+        return f"boom"
+```
+
+`@Risk Try` marks a function body as guarded; `expr else (arm)` supplies a
+fallback. `Dyn` / `Any` hold dynamic values, `IjrBig` (`b'IDK`) is an
+arbitrary-width integer.
+
+Loops come in C-style (`for (int i = 0; i < n; i++):`), range-based
+(`for x in xs:` or `for (x in xs):`), and `while` forms, with `break` and
+`continue` available inside any loop.
+
+More recent features:
+
+```
+` variadic tail: collected into array[T]
+func total(int(xs)...) -> int:
+    int s = 0
+    for (int i = 0; i < xs.size(); i++):
+        s = s + xs[i]
+    return s
+
+` named returns: bare `return` yields them
+func divmod(int(a), int(b)) -> (int(q), int(r)):
+    q = a / b
+    r = a - q * b
+    return
+
+` value generics
+temp@int[N] class Fixed():
+    Public func val(child: self) -> int:
+        return N
+
+` SIMD lane vectors ($SIMD marks SIMD-oriented decls)
+func vec() -> int:
+    a : SIMD::int = 2
+    b : SIMD::int = 3
+    c := a + b
+    $SIMD d := 7
+    return c[0] + d[0]
+```
+
+`SIMD::T` is a lane vector of `T` (also `SIMD::IDK` for a dynamic element type):
+it broadcasts scalars, supports elementwise `+ - * /`, and indexes lanes with
+`x[i]`. `$SIMD x := e` declares a SIMD binding; `$SIMD` can also qualify a class
+or function. `--simd-sdk` picks the target: `intel`/`amd` (8 lanes, x86
+intrinsics header), `arm` (4 lanes, NEON header), `riscv` (4 lanes, vector
+header), or `none` (4 portable lanes, the default).
+
+## Standard library
+
+`libraries/` is the Ijr++ standard library catalog (see
+`libraries/catalog.txt`): `math`, `str`, and `collections`. Each package is a
+directory of `.ijr` modules with a `<name>_test.ijr`; `make libraries-test`
+compiles and runs all of them.
+
+## Packages
+
+`jip` installs packages by root: `ijr` (Ijr++ sources into `libs/ijr/`), `cpp`
+and `c` (headers/sources into `vendor/`), and `py` (pip). Registries live in
+`libs/registry/`.
+
+    ./jip init
+    ./jip install ijr::math
+    ./jip list
+    ./jip search json
+    ./jip remove ijr::math
+
+## Layout
+
+    src/lexer  src/parser  src/sema  src/codegen  src/module  src/jip  src/main.cpp
+    tests/     unit / grammar / sema / codegen / module / e2e / brute / tb
+    libraries/ the Ijr++ standard library catalog
+    libs/      package registries
+    benchmarks examples Programs

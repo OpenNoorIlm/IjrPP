@@ -8,6 +8,7 @@
 #include <sstream>
 #include <vector>
 #include <set>
+#include <map>
 
 namespace Ijr {
 
@@ -19,16 +20,27 @@ public:
     // Add extra #include <...> lines to the generated preamble
     // (used for cpp:: imports). Each entry is e.g. "vector".
     void set_preamble_includes(const std::vector<std::string>& includes);
+
+    // Set the SIMD SDK target (amd, intel, riscv, arm, none)
+    void set_simd_sdk(const std::string& simd_sdk);
 private:
     std::ostringstream out;
+    std::string simd_sdk;  // --simd-sdk target (amd, intel, riscv, arm, none)
     int indent = 0;
     std::vector<std::string> preamble_includes;
     std::set<std::string> singletons_; // classes with $balloc / $alloc
+    // Variadic functions: callee name -> (fixed param count, variadic param).
+    std::map<std::string, std::pair<size_t, const ParamNode*>> variadic_params_;
+    std::set<std::string> template_funcs_;   // funcs callable as f[Args...](...)
+    // Named returns of the function currently being emitted (bare `return`).
+    const std::vector<ParamNode>* named_rets_ = nullptr;
+    bool simd_func_ = false;   // current function is $SIMD (hint loop vectorization)
 
     void pad();
     void line(const std::string& s);
 
     std::string type_to_str(const TypeNode& t);
+    std::string template_str(const std::vector<TemplateParam>& tps);
     std::string expr_str(Expr& e, bool as_stmt_position);
     std::string stmts_str(std::vector<StmtPtr>& stmts);
     std::string exprs_csv(std::vector<ExprPtr>& args);
@@ -42,6 +54,8 @@ private:
     void emit_dyn_runtime();
     void emit_any_runtime();
     void emit_big_runtime();
+    void emit_signal_runtime();
+    void emit_simd_runtime();
 };
 
 } // namespace Ijr

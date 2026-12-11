@@ -14,7 +14,7 @@ static const std::unordered_map<std::string, TokenKind> KEYWORDS = {
     {"Public",TokenKind::PUBLIC_KW},{"Private",TokenKind::PRIVATE_KW},
     {"Protected",TokenKind::PROTECTED_KW},{"Custom",TokenKind::CUSTOM_KW},
     {"static",TokenKind::STATIC_KW},
-    {"scoped",TokenKind::SCOPED_KW},{"ref",TokenKind::REF_KW},
+    {"scoped",TokenKind::SCOPED_KW},{"ref",TokenKind::REF_KW},{"out",TokenKind::OUT_KW},{"signal",TokenKind::SIGNAL_KW},{"emit",TokenKind::EMIT_KW},{"property",TokenKind::PROPERTY_KW},{"include",TokenKind::INCLUDE_KW},{"simd",TokenKind::SIMD_KW},
     {"from",TokenKind::FROM_KW},{"as",TokenKind::AS_KW},
     {"alloc",TokenKind::ALLOC_KW},{"new",TokenKind::NEW_KW},
     {"free",TokenKind::FREE_KW},{"delete",TokenKind::DELETE_KW},
@@ -23,6 +23,7 @@ static const std::unordered_map<std::string, TokenKind> KEYWORDS = {
     {"ERROR",TokenKind::ERROR_KW},{"call",TokenKind::CALL_KW},
     {"Risk",TokenKind::RISK_KW},{"Try",TokenKind::TRY_KW},{"Except",TokenKind::EXCEPT_KW},
     {"not",TokenKind::NOT_KW},{"and",TokenKind::AND_KW},{"or",TokenKind::OR_KW},
+    {"break",TokenKind::BREAK_KW},{"continue",TokenKind::CONTINUE_KW},
     {"super",TokenKind::SUPER_KW},
     {"true",TokenKind::TRUE_KW},{"false",TokenKind::FALSE_KW},{"null",TokenKind::NULL_KW},
 };
@@ -117,7 +118,11 @@ Token Lexer::lex_op() {
         case ',': return make(TokenKind::COMMA,",",ln,cl);
         case ';': return make(TokenKind::SEMICOLON,";",ln,cl);
         case '.':
-            if (n == '.') { advance(); return make(TokenKind::DOT_DOT,"..",ln,cl); }
+            if (n == '.') {
+                advance();
+                if (peek() == '.') { advance(); return make(TokenKind::ELLIPSIS,"...",ln,cl); }
+                return make(TokenKind::DOT_DOT,"..",ln,cl);
+            }
             return make(TokenKind::DOT,".",ln,cl);
         case '@': return make(TokenKind::AT,"@",ln,cl);
         case '$':

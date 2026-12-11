@@ -1,0 +1,105 @@
+` ijr::str - string helpers for Ijr++ (std::string backed).
+
+include <cctype>
+
+func repeat(str(s), int(n)) -> str:
+    str r = ""
+    for (int i = 0; i < n; i++):
+        r = r + s
+    return r
+
+func starts_with(str(s), str(pre)) -> bool:
+    if pre.size() > s.size():
+        return false
+    return s.substr(0, pre.size()) == pre
+
+func ends_with(str(s), str(suf)) -> bool:
+    if suf.size() > s.size():
+        return false
+    return s.substr(s.size() - suf.size()) == suf
+
+func is_space(str(c)) -> bool:
+    return c == " " or c == "\t" or c == "\n" or c == "\r"
+
+func trim_left(str(s)) -> str:
+    int i = 0
+    while i < s.size() and is_space(s.substr(i, 1)):
+        i = i + 1
+    return s.substr(i)
+
+func trim_right(str(s)) -> str:
+    int n = s.size()
+    while n > 0 and is_space(s.substr(n - 1, 1)):
+        n = n - 1
+    return s.substr(0, n)
+
+func trim(str(s)) -> str:
+    return trim_right(trim_left(s))
+
+func pad_left(str(s), int(width), str(fill)) -> str:
+    str r = ""
+    for (int i = s.size(); i < width; i++):
+        r = r + fill
+    return r + s
+
+func pad_right(str(s), int(width), str(fill)) -> str:
+    str r = s
+    for (int i = s.size(); i < width; i++):
+        r = r + fill
+    return r
+
+func count_char(str(s), str(c)) -> int:
+    int n = 0
+    for (int i = 0; i < s.size(); i++):
+        if s.substr(i, 1) == c:
+            n = n + 1
+    return n
+
+` Split on a separator; "" keeps each character.
+func split(str(s), str(sep)) -> array[str]:
+    array[str] parts = []
+    if sep.size() == 0:
+        for (int i = 0; i < s.size(); i++):
+            parts.push_back(s.substr(i, 1))
+        return parts
+    int start = 0
+    int at = s.find(sep, start)
+    while at != -1:
+        parts.push_back(s.substr(start, at - start))
+        start = at + sep.size()
+        at = s.find(sep, start)
+    parts.push_back(s.substr(start))
+    return parts
+
+func join(parts : array[str], str(sep)) -> str:
+    str r = ""
+    for (int i = 0; i < parts.size(); i++):
+        if i > 0:
+            r = r + sep
+        r = r + parts[i]
+    return r
+
+func replace(str(s), str(needle), str(repl)) -> str:
+    if needle.size() == 0:
+        return s
+    str r = ""
+    int start = 0
+    int at = s.find(needle, start)
+    while at != -1:
+        r = r + s.substr(start, at - start) + repl
+        start = at + needle.size()
+        at = s.find(needle, start)
+    r = r + s.substr(start)
+    return r
+
+func to_upper(str(s)) -> str:
+    str r = s
+    for (int i = 0; i < r.size(); i++):
+        r[i] = toupper(r[i])
+    return r
+
+func to_lower(str(s)) -> str:
+    str r = s
+    for (int i = 0; i < r.size(); i++):
+        r[i] = tolower(r[i])
+    return r

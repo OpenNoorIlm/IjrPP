@@ -34,12 +34,15 @@ struct Opts {
     std::string command;
     std::string spec;
     std::string index_url;
-    std::string registry = "registry.txt";
+    std::string registry;          // explicit --registry (single file); empty -> libs DB
     std::string target;            // project dir (default ".")
     bool dry_run = false;
     bool verbose = false;
     bool cythonize = true;
 };
+
+// Where the libs registry lives. Prefer a local checkout, else the GitHub copy.
+static const char* LIBS_REMOTE = "https://raw.githubusercontent.com/OpenNoorIlm/IjrPP/main/libs";
 
 static bool starts_with(const std::string& s, const std::string& p) { return s.rfind(p, 0) == 0; }
 
@@ -97,6 +100,21 @@ static std::map<std::string, std::string> load_registry(const std::string& src) 
     return db;
 }
 
+// Load the whole registry DB. With --registry, read that one file; otherwise
+// read cpp/c/ijr registry.txt from the libs base (local checkout or GitHub).
+static std::map<std::string, std::string> load_db(const Opts& o) {
+    std::map<std::string, std::string> db;
+    auto merge = [&](const std::map<std::string, std::string>& m) { for (auto& kv : m) db[kv.first] = kv.second; };
+
+    if (!o.registry.empty()) { merge(load_registry(o.registry)); return db; }
+
+    std::string base = fs::exists("libs") ? std::string("libs") : std::string(LIBS_REMOTE);
+    if (o.verbose) std::cerr << "registry source: " << base << "/registry\n";
+    for (const char* root : { "cpp", "c", "ijr" })
+        merge(load_registry(base + "/registry/" + root + ".txt"));
+    return db;
+}
+
 static Spec parse_spec(const std::string& s) {
     size_t p = s.find("::");
     if (p == std::string::npos) {
@@ -129,8 +147,8 @@ static void write_lock(const std::string& path, const std::vector<Pkg>& v) {
 }
 
 static std::string default_dest(const Spec& sp, const std::string& target) {
-    if (sp.root == "ijr") return target + "/stdlib/" + sp.name;
-    return target + "/vendor/" + sp.root + "/" + sp.name;
+    // everything external lives under libs/<root>/<name>
+    return target + "/libs/" + sp.root + "/" + sp.name;
 }
 
 // ----- the Cython pass for py:: packages (best effort) -----
@@ -179,7 +197,12 @@ static void cythonize_py(const std::string& pkgdir, bool dry, bool verbose) {
 static int install(Opts& o) {
     Spec sp = parse_spec(o.spec);
     std::string target = o.target.empty() ? "." : o.target;
-    std::string dest = default_dest(sp, target);
+    std::string dest;
+    if (sp.root == "ijr") {
+        dest = target + "/libs/ijr";
+    } else {
+        dest = default_dest(sp, target);
+    }
     fs::create_directories(target);
     fs::create_directories(fs::path(dest).parent_path());
 
@@ -194,17 +217,26 @@ static int install(Opts& o) {
         if (o.cythonize) cythonize_py(dest, o.dry_run, o.verbose);
         source = "pip:" + sp.name;
     } else {
-        auto db = load_registry(o.registry);
+        auto db = load_db(o);
         auto it = db.find(spec);
         if (it == db.end()) {
-            std::cerr << "error: '" << spec << "' not found in registry (" << o.registry << ")\n";
+            std::cerr << "error: '" << spec << "' not found in registry"
+                      << (o.registry.empty() ? " (libs/registry)" : " (" + o.registry + ")") << "\n";
             return 1;
         }
         const std::string& url = it->second;
         source = url;
         if (!starts_with(url, "http") && fs::is_directory(url)) {
             // local directory (handy for testing / vendoring a checkout)
-            run("mkdir -p " + shell_quote(dest) + " && cp -r " + shell_quote(url) + "/. " + shell_quote(dest), o.dry_run, o.verbose);
+            if (sp.root == "ijr") {
+                // For ijr packages, flatten: copy library *.ijr files (not *_test.ijr)
+                // directly to dest (which is libs/ijr/).
+                run("mkdir -p " + shell_quote(dest) + " && find " + shell_quote(url) +
+                    " -maxdepth 1 -name '*.ijr' ! -name '*_test.ijr' -exec cp {} " +
+                    shell_quote(dest) + " \\;", o.dry_run, o.verbose);
+            } else {
+                run("mkdir -p " + shell_quote(dest) + " && cp -r " + shell_quote(url) + "/. " + shell_quote(dest), o.dry_run, o.verbose);
+            }
         } else if (starts_with(url, "http") && (url.size() > 4 && (url.substr(url.size()-4) == ".git" ||
             url.find("github.com") != std::string::npos))) {
             run("git clone --depth 1 " + shell_quote(url) + " " + shell_quote(dest), o.dry_run, o.verbose);
@@ -219,8 +251,8 @@ static int install(Opts& o) {
                 " -o " + shell_quote(dest + "/download"), o.dry_run, o.verbose);
         }
         if (sp.root == "ijr")
-            std::cout << "  installed into " << target
-                      << "/stdlib (use `import ijr::" << sp.name << "`)\n";
+            std::cout << "  installed into " << dest
+                      << " (use `import ijr::" << sp.name << "`)\n";
         else
             std::cout << "  installed into " << dest
                       << " (add -Xcc -I" << dest << "/include to ijr-compile if needed)\n";
@@ -267,7 +299,7 @@ static int list_pkgs(Opts& o) {
 }
 
 static int search(Opts& o) {
-    auto db = load_registry(o.registry);
+    auto db = load_db(o);
     int hits = 0;
     for (auto& kv : db)
         if (kv.first.find(o.spec) != std::string::npos) { std::cout << kv.first << "  " << kv.second << "\n"; ++hits; }
@@ -294,6 +326,8 @@ static void usage() {
         "  jip search  <term> [--registry SRC]\n"
         "  jip init    [--target DIR]\n\n"
         "roots: py (pip + cython) | cpp | c | ijr\n"
+        "registry: --registry SRC overrides; default reads libs/registry/{cpp,c,ijr}.txt\n"
+        "          (local ./libs if present, else https://github.com/OpenNoorIlm/IjrPP/tree/main/libs)\n"
         "examples:\n"
         "  jip install py::torch --index-url https://pypi.org/simple\n"
         "  jip install cpp::something\n"

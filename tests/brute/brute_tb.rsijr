@@ -130,4 +130,69 @@ func main() -> int:
     if conv_features() != 1:
         return 29
 
+    ` lambdas
+    if lambda_features() != 21:
+        return 30
+
+    ` ref / scoped
+    if ref_features() != 26:
+        return 31
+
+    ` multiple returns
+    if tuple_features() != 38:
+        return 32
+
+    ` expression bodies
+    if expr_features() != 49:
+        return 33
+
+    ` union return type
+    if union_features() != 10:
+        return 34
+
+    ` out params
+    if out_features() != 0:
+        return 35
+
+    ` signals/slots
+    if signal_features() != 12:
+        return 36
+
+    ` meta annotations
+    if ann_features() != 64:
+        return 37
+
+    ` properties
+    if prop_features() != 17:
+        return 38
+
+    ` C++ includes
+    if inc_features() != 42:
+        return 39
+
+    ` lambdas
+        return 30
+    ` tuples
+        return 31
+    ` SIMD lane vectors + $SIMD qualifiers
+    if simd_features() != 8:
+        return 40
+    ` variadic params + named returns
+    if variadic_features() != 42:
+        return 41
+    ` value generics
+    if value_generic_features() != 42:
+        return 42
+    ` else-if chains
+    if elseif_features() != 2099:
+        return 43
+    ` break / continue
+    if loop_features() != 7:
+        return 44
+    ` for-in range loops
+    if foreach_features() != 17:
+        return 45
+    ` union types in every position
+    if union_pos_features() != 45:
+        return 46
     return 0

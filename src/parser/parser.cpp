@@ -44,11 +44,35 @@ void Parser::skip_newlines() { while (match(TokenKind::NEWLINE)) {} }
 
 TypeNode Parser::parse_type_ref(bool allow_union) {
     TypeNode t;
+    // Compile-time value argument in a generic list: Fixed[3], Flag[true].
+    if (check(TokenKind::INT_LIT) || check(TokenKind::TRUE_KW) || check(TokenKind::FALSE_KW)) {
+        t.names.push_back(advance().text);
+        return t;
+    }
+    // `SIMD` (uppercase form) is a plain identifier, `simd` a keyword: both
+    // introduce a SIMD type: SIMD::int, SIMD::IDK, ...
+    if (check(TokenKind::SIMD_KW) || (check(TokenKind::IDENT) && peek(0).text == "SIMD")) {
+        advance();
+        // SIMD type: SIMD::int, SIMD::IDK, etc.
+        t.names.push_back("SIMD");
+        if (prog) prog->uses_simd = true;
+        if (match(TokenKind::COLON_COLON)) {
+            if (check(TokenKind::IDENT)) {
+                t.generics.push_back(std::make_unique<TypeNode>(parse_type_ref()));
+                // SIMD::IDK -> element type is dynamic (ijr::Dyn).
+                if (!t.generics.empty() && !t.generics[0]->names.empty() &&
+                    t.generics[0]->names[0] == "IDK" && prog)
+                    prog->uses_dyn = true;
+            }
+        }
+        if (match(TokenKind::STAR)) t.pointer = true;
+        return t;
+    }
     if (match(TokenKind::ARRAY_KW)) {
         // array[T] -> a growable array (maps to std::vector<T> in codegen).
         t.names.push_back("array");
         if (match(TokenKind::LBRACKET)) {
-            do { t.generics.push_back(std::make_unique<TypeNode>(parse_type_ref())); }
+            do { t.generics.push_back(std::make_unique<TypeNode>(parse_type_ref(allow_union))); }
             while (match(TokenKind::COMMA));
             expect(TokenKind::RBRACKET, "]");
         }
@@ -62,13 +86,14 @@ TypeNode Parser::parse_type_ref(bool allow_union) {
         if (t.names[0] == "IjrBig" && prog) prog->uses_big = true;
         while (match(TokenKind::COLON_COLON)) t.names.push_back(expect_ident("module component").text);
         if (match(TokenKind::LBRACKET)) {
-            do { t.generics.push_back(std::make_unique<TypeNode>(parse_type_ref())); }
+            do { t.generics.push_back(std::make_unique<TypeNode>(parse_type_ref(allow_union))); }
             while (match(TokenKind::COMMA));
             expect(TokenKind::RBRACKET, "]");
         }
         if (allow_union && match(TokenKind::PIPE)) {
             t.type_union = true;
-            while (check(TokenKind::IDENT)) { parse_type_ref(); if (!match(TokenKind::PIPE)) break; }
+            if (prog) prog->uses_dyn = true;   // type unions use Dyn runtime
+            while (check(TokenKind::IDENT)) { parse_type_ref(allow_union); if (!match(TokenKind::PIPE)) break; }
         }
     }
     if (match(TokenKind::STAR)) t.pointer = true;
@@ -76,20 +101,29 @@ TypeNode Parser::parse_type_ref(bool allow_union) {
 }
 
 ParamNode Parser::parse_param() {
+    ParamNode p = parse_param_base();
+    p.is_variadic = match(TokenKind::ELLIPSIS);   // trailing ... (variadic)
+    return p;
+}
+
+ParamNode Parser::parse_param_base() {
     ParamNode p;
     if (match(TokenKind::DOLLAR_CONST)) p.is_const = true; // $const param
+    if (match(TokenKind::REF_KW)) p.is_ref = true;         // ref param -> T&
+    if (match(TokenKind::OUT_KW)) p.is_ref = true;         // out param -> T&
     if (check(TokenKind::IDENT) && check(TokenKind::COLON, 1)) {
         p.name = advance().text;
         expect(TokenKind::COLON, ":");
         if (match(TokenKind::SELF_KW)) { p.kind = ParamKind::Self; return p; }
-        p.type = parse_type_ref();
+        p.type = parse_type_ref(true);   // allow type unions (int|str)
         p.kind = (p.type.pointer) ? ParamKind::Pointer : ParamKind::Simple;
         if (match(TokenKind::EQ)) p.default_value = parse_expr(); // default arg
         return p;
     }
     if (check(TokenKind::IDENT)) {
-        if (check(TokenKind::AT, 1) || check(TokenKind::LPAREN, 1)) {
-            p.type = parse_type_ref();
+        if (check(TokenKind::AT, 1) || check(TokenKind::LPAREN, 1) ||
+            check(TokenKind::COLON_COLON, 1)) {   // Type@(group) / Type(x) / Mod::Type(x)
+            p.type = parse_type_ref(true);
             p.simd = match(TokenKind::AT);
             expect(TokenKind::LPAREN, "(");
             while (!check(TokenKind::RPAREN) && !check(TokenKind::EOF_TOK)) {
@@ -101,6 +135,20 @@ ParamNode Parser::parse_param() {
             p.kind = ParamKind::Grouped;
             return p;
         }
+    }
+    // General type-first form: int|str(v), Foo[int](x), ...
+    {
+        size_t save = pos;
+        TypeNode ty = parse_type_ref(true);
+        if (!ty.names.empty() && match(TokenKind::LPAREN)) {
+            p.type = std::move(ty);
+            p.name = expect_ident("param name").text;
+            expect(TokenKind::RPAREN, ")");
+            p.kind = (p.type.pointer) ? ParamKind::Pointer : ParamKind::Simple;
+            if (match(TokenKind::EQ)) p.default_value = parse_expr();
+            return p;
+        }
+        pos = save;
     }
     throw std::runtime_error("bad parameter at line " + std::to_string(peek().line));
 }
@@ -114,6 +162,7 @@ std::unique_ptr<Program> Parser::parse_program() {
         if (check(TokenKind::EOF_TOK)) break;
         if (check(TokenKind::IMPORT_KW) || check(TokenKind::FROM_KW)) parse_import();
         else if (match(TokenKind::USING_KW)) parse_using();
+        else if (match(TokenKind::INCLUDE_KW)) prog->includes.push_back(std::move(parse_include()));
         else parse_top_decl();
     }
     return std::move(prog);
@@ -198,6 +247,12 @@ void Parser::parse_top_decl() {
         } else if (match(TokenKind::DOLLAR_MOVE)) {
             // $move : class is movable (C++ move semantics).
             decors.push_back("move");
+        } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
+                   peek(1).text == "SIMD") {
+            // $SIMD : declaration is SIMD-oriented (vectorized codegen hints).
+            advance(); advance();
+            if (prog) prog->uses_simd = true;
+            decors.push_back("simd");
         } else break;
         skip_newlines();
     }
@@ -214,27 +269,34 @@ void Parser::parse_top_decl() {
         size_t ahead = 0;
         if (check(TokenKind::PUBLIC_KW, 0) || check(TokenKind::PRIVATE_KW, 0) ||
             check(TokenKind::PROTECTED_KW, 0) || check(TokenKind::CUSTOM_KW, 0)) ahead = 1;
-        // Generic prefix: temp@type[T] class Name(...) -> a generic class.
-        std::vector<std::string> type_params;
+        // Generic prefix: temp@type[T] (type params) or temp@int[N] /
+        // temp@bool[B] / temp@value[V] (compile-time value params).
+        std::vector<TemplateParam> tparams;
         if (check(TokenKind::IDENT, 0) && peek(0).text == "temp" &&
-            check(TokenKind::AT, 1) && check(TokenKind::IDENT, 2) && peek(2).text == "type") {
-            advance(); advance(); advance(); // temp @ type
+            check(TokenKind::AT, 1) && check(TokenKind::IDENT, 2) &&
+            (peek(2).text == "type" || peek(2).text == "int" ||
+             peek(2).text == "bool" || peek(2).text == "value")) {
+            std::string kind = peek(2).text;
+            advance(); advance(); advance(); // temp @ kind
             expect(TokenKind::LBRACKET, "[");
             while (!check(TokenKind::RBRACKET) && !check(TokenKind::EOF_TOK)) {
-                type_params.push_back(expect_ident("type param").text);
+                TemplateParam tp;
+                tp.kind = kind;
+                tp.name = expect_ident("generic param").text;
+                tparams.push_back(std::move(tp));
                 if (!match(TokenKind::COMMA)) break;
             }
             expect(TokenKind::RBRACKET, "]");
         }
         if (check(TokenKind::CLASS_KW, ahead)) {
-            prog->classes.push_back(parse_class(std::move(decors), std::move(type_params)));
+            prog->classes.push_back(parse_class(std::move(decors), std::move(tparams)));
         } else if (check(TokenKind::FUNC_KW, ahead)) {
             Access acc = Access::None;
             if (match(TokenKind::PUBLIC_KW)) acc = Access::Public;
             else if (match(TokenKind::PRIVATE_KW)) acc = Access::Private;
             else if (match(TokenKind::PROTECTED_KW)) acc = Access::Protected;
             auto fn = parse_func(acc, std::move(decors), risk_try, risk_except);
-            fn->type_params = std::move(type_params); // temp@type[T] func -> template
+            fn->template_params = std::move(tparams); // temp@... func -> template
             prog->free_funcs.push_back(std::move(fn));
         } else {
             throw std::runtime_error("unexpected '" + peek().text + "' at line " + std::to_string(peek().line));
@@ -245,10 +307,10 @@ void Parser::parse_top_decl() {
 // ---------------- class / error class / data ----------------
 
 std::unique_ptr<ClassDecl> Parser::parse_class(std::vector<std::string> decors,
-                                                std::vector<std::string> type_params) {
+                                                std::vector<TemplateParam> template_params) {
     auto cls = std::make_unique<ClassDecl>();
     cls->decorators = std::move(decors);
-    cls->type_params = std::move(type_params);
+    cls->template_params = std::move(template_params);
     if (match(TokenKind::PUBLIC_KW)) cls->kind = "Public";
     else if (match(TokenKind::PRIVATE_KW)) cls->kind = "Private";
     else if (match(TokenKind::CUSTOM_KW)) cls->kind = "Custom";
@@ -291,6 +353,8 @@ void Parser::parse_class_body(ClassDecl& cls) {
             cls.funcs.push_back(std::move(fn));
         } else if (check(TokenKind::CLASS_KW)) {
             cls.funcs.push_back(parse_func(acc, {}, false, false)); // nested class placeholder
+        } else if (match(TokenKind::PROPERTY_KW)) {
+            cls.props.push_back(parse_property(cls));
         } else {
             auto fd = parse_field(acc);
             fd->is_static = is_static;
@@ -354,10 +418,61 @@ void Parser::parse_error_body(ErrorClassDecl& cls) {
 std::unique_ptr<FieldDecl> Parser::parse_field(Access acc) {
     auto f = std::make_unique<FieldDecl>();
     f->access = acc;
-    f->type = parse_type_ref();
+    if (match(TokenKind::SIGNAL_KW)) {          // signal name: Type
+        f->is_signal = true;
+        f->name = expect_ident("signal name").text;
+        if (match(TokenKind::COLON)) f->type = parse_type_ref(true);
+        return f;
+    }
+    f->type = parse_type_ref(true);
     f->name = expect_ident("field name").text;
     if (match(TokenKind::EQ)) f->init = parse_expr();
     return f;
+}
+
+std::unique_ptr<PropertyDecl> Parser::parse_property(ClassDecl& cls) {
+    auto pr = std::make_unique<PropertyDecl>();
+    pr->name = expect_ident("property name").text;
+    expect(TokenKind::COLON, ":");
+    pr->type = parse_type_ref(true);
+    if (!(check(TokenKind::IDENT) && peek().text == "get"))
+        throw std::runtime_error("property needs a getter at line " + std::to_string(peek().line));
+    advance(); // get
+    expect(TokenKind::COLON, ":");
+    push_scope();
+    // Make class fields visible in getter/setter
+    for (auto& f : cls.fields) declare(f->name);
+    pr->get_body.push_back(parse_statement());
+    if (!(check(TokenKind::IDENT) && peek().text == "set"))
+        throw std::runtime_error("property needs a setter at line " + std::to_string(peek().line));
+    advance(); // set
+    expect(TokenKind::LPAREN, "(");
+    pr->set_param = expect_ident("setter parameter").text;
+    declare(pr->set_param);
+    expect(TokenKind::RPAREN, ")");
+    expect(TokenKind::COLON, ":");
+    pr->set_body.push_back(parse_statement());
+    pop_scope();
+    return pr;
+}
+
+std::unique_ptr<IncludeDecl> Parser::parse_include() {
+    auto inc = std::make_unique<IncludeDecl>();
+    if (match(TokenKind::LT)) {           // include <foo.h>
+        inc->system = true;
+        std::string p;
+        while (!check(TokenKind::GT) && !check(TokenKind::NEWLINE) && !check(TokenKind::EOF_TOK)) {
+            p += advance().text;
+        }
+        expect(TokenKind::GT, ">");
+        inc->path = p;
+    } else if (check(TokenKind::STRING_LIT)) {
+        inc->system = false;
+        inc->path = advance().text;
+    } else {
+        throw std::runtime_error("expected <header> or \"header\" after include at line " + std::to_string(peek().line));
+    }
+    return inc;
 }
 
 std::unique_ptr<DataDecl> Parser::parse_data() {
@@ -424,9 +539,41 @@ std::unique_ptr<FuncDecl> Parser::parse_func(Access acc, std::vector<std::string
         if (p.kind == ParamKind::Grouped) { for (auto& g : p.group) declare(g); }
         else if (p.kind != ParamKind::Self) declare(p.name);
     }
-    if (match(TokenKind::ARROW)) f->ret = parse_type_ref();
+    if (match(TokenKind::ARROW)) {
+        if (check(TokenKind::LPAREN)) {
+            // Named returns: -> (int(q), int(r))  or  -> (q: int, r: int)
+            advance();
+            while (!check(TokenKind::RPAREN) && !check(TokenKind::EOF_TOK)) {
+                ParamNode p = parse_param();
+                if (p.name.empty() && p.kind == ParamKind::Grouped && p.group.size() == 1)
+                    p.name = p.group[0];
+                if (p.name.empty())
+                    throw std::runtime_error("named return needs a name at line " + std::to_string(peek().line));
+                f->named_rets.push_back(std::move(p));
+                if (!match(TokenKind::COMMA)) break;
+            }
+            expect(TokenKind::RPAREN, ")");
+            f->ret.names = {"auto"};   // codegen derives the real type from named_rets
+            for (auto& p : f->named_rets) declare(p.name);
+        } else {
+            f->ret = parse_type_ref(true);
+            if (f->ret.type_union) prog->uses_dyn = true;
+        }
+    }
     expect(TokenKind::COLON, ":");
-    f->body = parse_block_or_inline();
+    skip_newlines();
+    bool inline_body = !check(TokenKind::INDENT);
+    f->body = inline_body ? parse_inline_list() : parse_block();
+    bool nonvoid = !f->ret.names.empty() && f->ret.names[0] != "void" && f->ret.names[0] != "nothing";
+    if (inline_body && nonvoid && f->body.size() == 1) {
+        if (auto* es = dynamic_cast<ExprStmt*>(f->body[0].get())) {
+            if (!es->els.has) {
+                auto r = std::make_unique<ReturnStmt>();
+                r->value = std::move(es->expr);
+                f->body[0] = std::move(r);
+            }
+        }
+    }
     pop_scope();
     return f;
 }
@@ -480,6 +627,26 @@ void Parser::parse_else_arm(ElseExpr& el) {
 }
 
 StmtPtr Parser::parse_statement() {
+    // $SIMD x := e   (SIMD vector bind; scalar initializers broadcast)
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "SIMD") {
+        advance(); advance();             // $ SIMD
+        prog->uses_simd = true;
+        auto v = std::make_unique<VarDecl>();
+        v->is_simd = true;
+        v->name = expect_ident("variable name").text;
+        if (check(TokenKind::COLON) && !check(TokenKind::EQ, 1)) {
+            advance();                    // :
+            v->type = parse_type_ref();
+            expect(TokenKind::EQ, "=");
+        } else {
+            if (match(TokenKind::COLON)) expect(TokenKind::EQ, ":=");
+            else expect(TokenKind::EQ, "=");
+            v->inferred = true;
+        }
+        v->init = parse_expr();
+        declare(v->name);
+        return v;
+    }
     // $DYN x = e  /  $ANY x = e   (explicit dynamic flavor)
     if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
         (peek(1).text == "DYN" || peek(1).text == "ANY")) {
@@ -494,14 +661,61 @@ StmtPtr Parser::parse_statement() {
         declare(v->name);
         return v;
     }
+    // Destructuring bind: (a, b) := expr
+    if (check(TokenKind::LPAREN)) {
+        size_t save = pos;
+        advance(); // (
+        std::vector<std::string> names;
+        bool good = check(TokenKind::IDENT);
+        if (good) {
+            names.push_back(advance().text);
+            while (match(TokenKind::COMMA)) {
+                if (!check(TokenKind::IDENT)) { good = false; break; }
+                names.push_back(advance().text);
+            }
+        }
+        if (good && match(TokenKind::RPAREN) &&
+            check(TokenKind::COLON) && check(TokenKind::EQ, 1)) {
+            advance(); advance(); // :=
+            auto v = std::make_unique<BindDecl>();
+            v->names = names;
+            v->init = parse_expr();
+            for (auto& nm : names) declare(nm);
+            return v;
+        }
+        pos = save;
+    }
+    if (match(TokenKind::EMIT_KW)) {              // emit sig(args) -> sig.emit(args)
+        auto e = parse_expr();
+        auto* call = dynamic_cast<CallExpr*>(e.get());
+        if (!call) throw std::runtime_error("emit needs a signal call at line " + std::to_string(peek().line));
+        auto member = std::make_unique<MemberExpr>();
+        member->obj = std::move(call->callee);
+        member->member = "emit";
+        auto nc = std::make_unique<CallExpr>();
+        nc->callee = std::move(member);
+        nc->args = std::move(call->args);
+        auto st = std::make_unique<ExprStmt>();
+        st->expr = std::move(nc);
+        return st;
+    }
     if (match(TokenKind::RETURN_KW)) {
         auto r = std::make_unique<ReturnStmt>();
         if (!check(TokenKind::NEWLINE) && !check(TokenKind::DEDENT) &&
             !check(TokenKind::SEMICOLON) && !check(TokenKind::RPAREN) &&
-            !check(TokenKind::EOF_TOK))
+            !check(TokenKind::EOF_TOK)) {
             r->value = parse_expr();
+            if (match(TokenKind::COMMA)) {          // return a, b, ... -> tuple
+                auto tup = std::make_unique<TupleExpr>();
+                tup->items.push_back(std::move(r->value));
+                do { tup->items.push_back(parse_expr()); } while (match(TokenKind::COMMA));
+                r->value = std::move(tup);
+            }
+        }
         return r;
     }
+    if (match(TokenKind::BREAK_KW)) return std::make_unique<BreakStmt>();
+    if (match(TokenKind::CONTINUE_KW)) return std::make_unique<ContinueStmt>();
     if (check(TokenKind::IF_KW)) {
         advance();
         auto s = std::make_unique<IfStmt>();
@@ -509,8 +723,13 @@ StmtPtr Parser::parse_statement() {
         expect(TokenKind::COLON, ":");
         s->then_body = parse_block_or_inline();
         if (match(TokenKind::ELSE_KW)) {
-            expect(TokenKind::COLON, ":");
-            s->else_body = parse_block_or_inline();
+            if (check(TokenKind::IF_KW)) {
+                // `else if` -> nested if in the else branch
+                s->else_body.push_back(parse_statement());
+            } else {
+                expect(TokenKind::COLON, ":");
+                s->else_body = parse_block_or_inline();
+            }
         }
         return s;
     }
@@ -524,8 +743,21 @@ StmtPtr Parser::parse_statement() {
     }
     if (check(TokenKind::FOR_KW)) {
         advance();
+        bool paren = match(TokenKind::LPAREN);
+        // for x in xs:  /  for (x in xs):   -> range-based loop
+        if (check(TokenKind::IDENT) && check(TokenKind::IDENT, 1) && peek(1).text == "in") {
+            auto fe = std::make_unique<ForEachStmt>();
+            fe->name = advance().text;
+            advance(); // in
+            fe->iterable = parse_expr();
+            if (paren) expect(TokenKind::RPAREN, ")");
+            expect(TokenKind::COLON, ":");
+            declare(fe->name);
+            fe->body = parse_block_or_inline();
+            return fe;
+        }
         auto s = std::make_unique<ForStmt>();
-        expect(TokenKind::LPAREN, "(");
+        if (!paren) expect(TokenKind::LPAREN, "(");
         s->init = std::make_unique<VarDecl>();
         s->init->type = parse_type_ref();
         s->init->name = expect_ident("loop variable").text;
@@ -556,6 +788,7 @@ StmtPtr Parser::parse_statement() {
         v->type = parse_type_ref();
         v->name = expect_ident("variable name").text;
         if (match(TokenKind::EQ)) v->init = parse_expr();
+        declare(v->name);
         return v;
     }
     if (match(TokenKind::REF_KW)) {
@@ -563,6 +796,7 @@ StmtPtr Parser::parse_statement() {
         v->type = parse_type_ref();
         v->name = expect_ident("variable name").text;
         if (match(TokenKind::EQ)) v->init = parse_expr();
+        declare(v->name);
         return v;
     }
     if (match(TokenKind::DELETE_KW) || match(TokenKind::FREE_KW)) {
@@ -610,7 +844,7 @@ StmtPtr Parser::parse_statement() {
             auto v = std::make_unique<VarDecl>();
             v->name = advance().text;
             advance(); // :
-            v->type = parse_type_ref();
+            v->type = parse_type_ref(true);  // allow type unions
             if (match(TokenKind::EQ)) v->init = parse_expr();
             parse_bit_suffix(*v);
             declare(v->name);
@@ -618,8 +852,11 @@ StmtPtr Parser::parse_statement() {
         }
         size_t save = pos;
         try {
-            TypeNode t = parse_type_ref();
-            if (!t.names.empty() && check(TokenKind::IDENT)) {
+            TypeNode t = parse_type_ref(true);  // allow type unions
+            // `x * x` is ambiguous with a pointer declaration `x* x`; if the base
+            // name is a known value, prefer the multiplication interpretation.
+            bool ambiguous_mul = t.pointer && !t.names.empty() && is_declared(t.names[0]);
+            if (!t.names.empty() && !ambiguous_mul && check(TokenKind::IDENT)) {
                 auto v = std::make_unique<VarDecl>();
                 v->type = std::move(t);
                 v->name = advance().text;
@@ -875,9 +1112,34 @@ ExprPtr Parser::parse_primary() {
         return e;
     }
     if (match(TokenKind::LPAREN)) {
-        auto e = parse_expr();
+        auto first = parse_expr();
+        if (match(TokenKind::COMMA)) {              // (a, b, ...) -> tuple
+            auto tup = std::make_unique<TupleExpr>();
+            tup->items.push_back(std::move(first));
+            do { tup->items.push_back(parse_expr()); } while (match(TokenKind::COMMA));
+            expect(TokenKind::RPAREN, ")");
+            return tup;
+        }
         expect(TokenKind::RPAREN, ")");
-        return e;
+        return first;
+    }
+    if (match(TokenKind::PIPE)) {
+        // lambda: |x, y| expr   or   |x|: <block>
+        auto lam = std::make_unique<LambdaExpr>();
+        // parse parameters
+        while (check(TokenKind::IDENT)) {
+            lam->params.push_back(expect_ident("lambda parameter").text);
+            if (!match(TokenKind::COMMA)) break;
+        }
+        expect(TokenKind::PIPE, "|");
+        if (match(TokenKind::COLON)) {
+            lam->body = parse_block_or_inline();
+        } else {
+            auto r = std::make_unique<ReturnStmt>();
+            r->value = parse_expr();
+            lam->body.push_back(std::move(r));
+        }
+        return lam;
     }
     if (match(TokenKind::LBRACKET)) {
         // array literal: [a, b, c] (element types inferred by the C++ compiler).

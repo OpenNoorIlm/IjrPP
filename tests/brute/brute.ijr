@@ -195,3 +195,243 @@ func conv_features() -> int:
     if bool(0) or not bool(5):
         return 0
     return 1
+
+` ---- lambdas / closures ----
+func lambda_features() -> int:
+    dbl := |n| n * 2
+    add := |a, b| a + b
+    int base = 3
+    bump := |v| v + base       ` captures `base` by reference
+    return dbl(5) + add(3, 4) + bump(1)   ` 10 + 7 + 4 = 21
+
+` ---- ref / scoped / ref param ----
+func inc_ref(ref int(x)) -> nothing:
+    x = x + 1
+
+func ref_features() -> int:
+    int a = 10
+    ref int b = a
+    b = 20
+    scoped int c = 5
+    inc_ref(a)
+    return a + c
+
+` ---- multiple returns / destructuring ----
+func divmod(int(a), int(b)) -> auto:
+    int q = a / b
+    int r = a - q * b
+    return q, r
+
+func tuple_features() -> int:
+    (q, r) := divmod(17, 5)
+    (s, n) := ("ab", 4)
+    return q * 10 + r * 2 + n
+
+` ---- expression bodies ----
+func sq_expr(int(x)) -> int: x * x
+
+func expr_features() -> int:
+    return sq_expr(7)
+
+` ---- union return type ----
+func pick_val(bool(f)) -> int|str:
+    if f:
+        return 7
+    return "abc"
+
+func union_features() -> int:
+    Dyn a = pick_val(true)
+    Dyn b = pick_val(false)
+    return int(a.num()) + int(b.str().length())
+
+` ---- out params ----
+func zero(out int(x)) -> nothing:
+    x = 0
+
+func out_features() -> int:
+    int a = 9
+    zero(a)
+    return a
+
+` ---- signals / slots ----
+class Btn:
+    signal clicked: int
+    func press(child: self, int(x)) -> nothing:
+        emit clicked(x)
+
+func signal_features() -> int:
+    Btn b = Btn()
+    int total = 0
+    b.clicked.connect(|v| total = total + v)
+    b.press(5)
+    b.press(7)
+    return total
+
+` ---- meta annotations ----
+@inline
+@nodiscard
+func sq_ann(int(x)) -> int: x * x
+
+func ann_features() -> int:
+    return sq_ann(8)
+
+` ---- properties ----
+class Pt:
+    int _x
+    property x: int get: return _x set(v): _x = v
+
+func prop_features() -> int:
+    Pt p = Pt()
+    p.x = 17
+    return p.x
+
+` ---- C++ include pass-through ----
+include <vector>
+include "stdio.h"
+
+func inc_features() -> int:
+    return 42
+
+` ---- lambdas / closures ----
+
+` ---- SIMD: lane vectors, broadcast, $SIMD bindings/qualifiers ----
+$SIMD class SimdBox():
+    Public func lane0(child: self, SIMD::int(v)) -> int:
+        return v[0]
+
+$SIMD func simd_twice(int(x)) -> int: x * 2
+
+$SIMD func simd_sum(int(n)) -> int:
+    int s = 0
+    for (int i = 0; i < n; i++):
+        s = s + i
+    return s
+
+func simd_features() -> int:
+    a : SIMD::int = 2
+    b : SIMD::int = 3
+    c := a + b
+    if c[0] != 5 or c[1] != 5:
+        return 0
+    c[0] = 10
+    if c[0] != 10 or c[1] != 5:
+        return 0
+    if c != c or c == a:
+        return 0
+    $SIMD d := 7
+    $SIMD e := d * 2
+    if e[0] != 14:
+        return 0
+    s : SIMD::IDK = "hi"
+    if str(s[0]) != "hi":
+        return 0
+    f : SIMD::float = 1.5
+    g := f + f
+    if g[0] != 3.0:
+        return 0
+    bx := SimdBox()
+    if bx.lane0(c) != 10:
+        return 0
+    if simd_sum(10) != 45:
+        return 0
+    return simd_twice(4)
+
+` ---- variadic params + named returns ----
+func vsum(int(xs)...) -> int:
+    int s = 0
+    for (int i = 0; i < xs.size(); i++):
+        s = s + xs[i]
+    return s
+
+func nret(int(a), int(b)) -> (int(q), int(r)):
+    q = a / b
+    r = a - q * b
+    return
+
+func variadic_features() -> int:
+    (q, r) := nret(17, 5)
+    return vsum(1, 2, 3, 4) + q * 10 + r
+
+` ---- value generics: temp@int[N] / temp@value[V] ----
+temp@int[N] class Fixed():
+    Public func val(child: self) -> int:
+        return N
+
+temp@value[V] func vget() -> int:
+    return V
+
+func value_generic_features() -> int:
+    Fixed[40] f
+    return f.val() + vget[2]()
+
+` ---- else-if chains ----
+func classify(int(n)) -> int:
+    if n < 0:
+        return -1
+    else if n == 0:
+        return 0
+    else if n < 10:
+        return 1
+    else:
+        return 2
+
+func elseif_features() -> int:
+    return classify(-5) + classify(0) * 10 + classify(5) * 100 + classify(50) * 1000
+
+` ---- break / continue ----
+func loop_features() -> int:
+    int s = 0
+    for (int i = 0; i < 10; i++):
+        if i == 5:
+            break
+        if i % 2 == 0:
+            continue
+        s = s + i
+    int w = 0
+    while true:
+        w = w + 1
+        if w >= 3:
+            break
+    return s + w
+
+` ---- for-in range loops ----
+func foreach_features() -> int:
+    array[int] xs = [1, 2, 3, 4]
+    int s = 0
+    for x in xs:
+        s = s + x
+    for (y in xs):
+        if y % 2 == 0:
+            continue
+        s = s + y
+    for (z in xs):
+        if z > 2:
+            break
+        s = s + z
+    return s
+
+` ---- union types in params / fields / properties / generic args ----
+class UHolder:
+    int|str val
+    property u: int|str get: return self.val set(v): self.val = v
+
+func union_take(int|str(v)) -> int:
+    if v == 1:
+        return 10
+    return 20
+
+func union_take2(v : int|str) -> int:
+    return union_take(v)
+
+func union_pos_features() -> int:
+    UHolder h
+    h.u = 5
+    a := union_take(1)
+    b := union_take("x")
+    c := union_take2(1)
+    array[int|str] mixed
+    mixed.push_back(1)
+    mixed.push_back("two")
+    int m1 = int(mixed[1])
+    Dyn hv = h.u
+    return a + b + int(hv) + c + m1

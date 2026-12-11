@@ -1,0 +1,65 @@
+` ijr::collections - generic containers and array helpers.
+
+` LIFO stack backed by a growable array.
+temp@type[T] class Stack():
+    Private array[T] items
+
+    Public func push(child: self, T(v)) -> nothing:
+        self.items.push_back(v)
+
+    Public func pop(child: self) -> T:
+        T v = self.items[self.items.size() - 1]
+        self.items.pop_back()
+        return v
+
+    Public func peek(child: self) -> T:
+        return self.items[self.items.size() - 1]
+
+    Public func size(child: self) -> int:
+        return self.items.size()
+
+    Public func empty(child: self) -> bool:
+        return self.items.size() == 0
+
+` FIFO queue backed by a growable array + head index (no erase cost).
+temp@type[T] class Queue():
+    Private array[T] items
+    Private int head = 0
+
+    Public func push(child: self, T(v)) -> nothing:
+        self.items.push_back(v)
+
+    Public func pop(child: self) -> T:
+        T v = self.items[self.head]
+        self.head = self.head + 1
+        return v
+
+    Public func peek(child: self) -> T:
+        return self.items[self.head]
+
+    Public func size(child: self) -> int:
+        return self.items.size() - self.head
+
+    Public func empty(child: self) -> bool:
+        return self.size() == 0
+
+` Does the array contain v?
+temp@type[T] func contains(xs : array[T], T(v)) -> bool:
+    for (int i = 0; i < xs.size(); i++):
+        if xs[i] == v:
+            return true
+    return false
+
+` Index of the first occurrence of v, or -1.
+temp@type[T] func index_of(xs : array[T], T(v)) -> int:
+    for (int i = 0; i < xs.size(); i++):
+        if xs[i] == v:
+            return i
+    return -1
+
+` A reversed copy.
+temp@type[T] func reverse(xs : array[T]) -> array[T]:
+    array[T] r = []
+    for (int i = xs.size() - 1; i >= 0; i--):
+        r.push_back(xs[i])
+    return r

@@ -3,6 +3,7 @@
 #include "sema/sema.hpp"
 #include "codegen/codegen.hpp"
 #include "module/module.hpp"
+#include "diag.hpp"
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -68,7 +69,7 @@ std::string cache_root() {
     return "/tmp/ijr-cache";
 }
 
-std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir) {
+std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const std::string& simd_sdk) {
     Ijr::ModuleResolver mr;
     mr.resolve(prog, source_dir);
     std::vector<std::string> includes;
@@ -83,13 +84,14 @@ std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir) {
         }
     Ijr::CodeGen cg;
     cg.set_preamble_includes(includes);
+    cg.set_simd_sdk(simd_sdk);
     return cg.emit(prog);
 }
 
 // Transpile already-merged prog to C++, compile with ASan+UBSan, run it, and
 // report. Returns the run's exit code (0 on success).
 int run_sanitized(Ijr::Program& prog, const std::string& tag, const std::string& source_dir) {
-    std::string cpp = emit_cpp(prog, source_dir);
+    std::string cpp = emit_cpp(prog, source_dir, "");
 
     std::string src = "/tmp/ijr_" + tag + ".cpp";
     std::string bin = "/tmp/ijr_" + tag + "_bin";
@@ -119,6 +121,7 @@ struct CompileOpts {
     bool debug     = false;
     bool no_cache  = false;
     bool keep_cpp  = false;
+    std::string simd_sdk;  // --simd-sdk target (amd, intel, riscv, arm, none)
     std::vector<std::string> extra_cc; // raw flags forwarded to g++ (-Xcc <flag>)
     std::vector<std::string> link_flags; // flags appended after the source (--link <flag>, e.g. -lvulkan)
 };
@@ -129,7 +132,7 @@ int do_compile(const std::string& fname, const std::string& source_dir,
     using clock = std::chrono::steady_clock;
     auto t0 = clock::now();
 
-    std::string cpp = emit_cpp(prog, source_dir);
+    std::string cpp = emit_cpp(prog, source_dir, o.simd_sdk);
     std::string out = o.output.empty() ? strip_ext(base_name(fname)) : o.output;
 
     std::string flags = "g++ -std=c++17 -pipe";
@@ -210,6 +213,34 @@ std::unique_ptr<Ijr::Program> parse_file(const std::string& fname) {
     return p.parse_program();
 }
 
+// Print a structured error: message, location, the offending source line with
+// a caret, and a hint. Beginner-friendly message + precise detail for experts.
+void print_diagnostic(const std::string& fname, const Ijr::Diagnostic& e) {
+    std::cerr << "error: " << e.what() << "\n";
+    if (e.line > 0) {
+        std::cerr << "  --> " << (fname.empty() ? "<input>" : fname)
+                  << ":" << e.line << ":" << e.col << "\n";
+        std::ifstream in(fname);
+        std::string ln; int n = 1;
+        while (in && std::getline(in, ln)) {
+            if (n == e.line) {
+                std::string shown;
+                for (char ch : ln) shown += (ch == '\t' ? ' ' : ch);
+                int caret = 0, col = 0;
+                for (char ch : ln) { if (col >= e.col - 1) break; caret += (ch == '\t' ? 4 : 1); ++col; }
+                std::string num = std::to_string(n);
+                std::string pad(num.size(), ' ');
+                std::cerr << pad << " |\n";
+                std::cerr << num << " | " << shown << "\n";
+                std::cerr << pad << " | " << std::string(caret, ' ') << "^\n";
+                break;
+            }
+            ++n;
+        }
+    }
+    if (!e.hint.empty()) std::cerr << "  = hint: " << e.hint << "\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -264,17 +295,27 @@ int main(int argc, char** argv) {
             if (i + 1 >= args.size()) { std::cerr << "--link needs an argument\n"; return 1; }
             copts.link_flags.push_back(args[++i]);
         }
+        else if (a == "--simd-sdk") {
+            if (i + 1 >= args.size()) { std::cerr << "--simd-sdk needs an argument\n"; return 1; }
+            std::string v = args[++i];
+            if (v != "amd" && v != "intel" && v != "riscv" && v != "arm" && v != "none") {
+                std::cerr << "unknown SIMD SDK '" << v << "' (expected amd, intel, riscv, arm or none)\n";
+                return 1;
+            }
+            copts.simd_sdk = v;
+        }
         else if (!a.empty() && a[0] == '-') { std::cerr << "unknown option " << a << "\n"; return 1; }
         else files.push_back(a);
     }
 
     if (files.empty()) {
         std::cerr << "usage: ijr-parse  [--dump-ast|--check|--emit-cpp|--resolve|--internal-error|--external-error] <file.ijr>\n"
-                     "       ijr-compile compile <input.ijr> [--internal-error] [-o out] [-O0..-O3] [--native] [--debug] [--fast] [--no-cache] [--keep-cpp] [-Xcc <g++ flag>] [--link <linker flag>]\n"
+                     "       ijr-compile compile <input.ijr> [--internal-error] [-o out] [-O0..-O3] [--native] [--debug] [--fast] [--no-cache] [--keep-cpp] [-Xcc <g++ flag>] [--link <linker flag>] [--simd-sdk <amd|intel|riscv|arm|none>]\n"
                      "       ijr-compile test    <input.ijr> <test.rsijr> [--internal-error] [--external-error]\n";
         return 1;
     }
 
+    std::string primary_file = files.empty() ? "" : files[0];
     try {
         // ---- ijr-compile test : run a .rsijr testbench against a .ijr ----
         if (action == Action::Test) {
@@ -286,9 +327,11 @@ int main(int argc, char** argv) {
             const std::string& tb  = files[1];
 
             // Validate the DUT parses/merges (it is pulled into the tb via import).
+            primary_file = dut;
             auto dutProg = parse_file(dut);
             Ijr::ModuleLoader().load(*dutProg, dir_of(dut));
 
+            primary_file = tb;
             auto tbProg = parse_file(tb);
             Ijr::ModuleLoader().load(*tbProg, dir_of(tb));
             Ijr::SemanticChecker().check(*tbProg);
@@ -311,6 +354,7 @@ int main(int argc, char** argv) {
                 std::cerr << "--external-error is only valid with `ijr-compile test`\n";
                 return 1;
             }
+            primary_file = files[0];
             auto prog = parse_file(files[0]);
             Ijr::ModuleLoader().load(*prog, dir_of(files[0]));
             Ijr::SemanticChecker().check(*prog);
@@ -320,6 +364,7 @@ int main(int argc, char** argv) {
 
         // ---- single-file actions (ijr-parse family) ----
         const std::string& fname = files[0];
+        primary_file = fname;
         auto prog = parse_file(fname);
 
         if (action == Action::DumpAst) {
@@ -344,7 +389,7 @@ int main(int argc, char** argv) {
                           << (prog->classes.size() + prog->error_classes.size() + prog->datas.size()
                               + prog->free_funcs.size()) << " top-level decls)\n";
             } else if (action == Action::EmitCpp) {
-                std::cout << emit_cpp(*prog, dir_of(fname));
+                std::cout << emit_cpp(*prog, dir_of(fname), copts.simd_sdk);
             } else if (want_internal || want_external) {
                 Ijr::SemanticChecker sema;
                 sema.check(*prog);
@@ -354,8 +399,11 @@ int main(int argc, char** argv) {
             }
         }
         return 0;
+    } catch (const Ijr::Diagnostic& e) {
+        print_diagnostic(primary_file, e);
+        return 1;
     } catch (const std::exception& e) {
-        std::cerr << e.what() << "\n";
+        std::cerr << "error: " << e.what() << "\n";
         return 1;
     }
 }

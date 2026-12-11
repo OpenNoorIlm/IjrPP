@@ -1,0 +1,9 @@
+# Ijr++ standard library catalog
+# format:  <name>   <path>   # description
+# each package is a directory of .ijr modules plus a <name>_test.ijr
+# (run all of them with `make libraries-test`)
+# use:     import ijr::<name>   (the module resolver finds the package in libs/ijr/)
+
+math         libraries/math         # integer/float helpers: gcd, isqrt, ipow, primes...
+str          libraries/str          # string helpers: trim, split, join, replace, case...
+collections  libraries/collections  # generic Stack/Queue + array helpers

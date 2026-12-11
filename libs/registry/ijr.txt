@@ -1,0 +1,9 @@
+# jip registry - Ijr++ packages
+# format:  ijr::<name>   <url or local dir>   # short description
+# use:     jip install ijr::<name> --registry libs/registry/ijr.txt
+#
+# The standard library lives in libraries/ (see libraries/catalog.txt).
+# Local catalog entries are paths relative to the repo root:
+ijr::math           libraries/math           # integer/float helpers
+ijr::str            libraries/str            # string helpers
+ijr::collections    libraries/collections    # generic containers + array helpers

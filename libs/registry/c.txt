@@ -1,6 +1,6 @@
 # jip registry - most-used C libraries on GitHub
 # format:  c::<name>   <github url>   # short description
-# use:     jip install c::curl --registry libs/c/registry.txt
+# use:     jip install c::curl --registry libs/registry/c.txt
 # after install, compile with:  -Xcc -I<dest>/include  --link -l<lib>
 
 c::curl            https://github.com/curl/curl.git                   # HTTP/S client

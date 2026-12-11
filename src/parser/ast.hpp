@@ -31,12 +31,16 @@ struct ParamNode {
     std::vector<std::string> group; // Grouped: extra field names
     bool simd = false;             // Grouped with @ packing
     bool is_const = false;           // $const param -> const T&
+    bool is_ref = false;             // ref/out param -> T&
+    bool is_variadic = false;         // trailing ... -> collects into array[T]
     std::unique_ptr<Expr> default_value; // = expr default arg
 };
 
 // ---------- Expressions ----------
 struct Expr;
+struct Stmt;
 using ExprPtr = std::unique_ptr<Expr>;
+using StmtPtr = std::unique_ptr<Stmt>;
 
 enum class BinOp { Add, Sub, Mul, Div, IntDiv, Mod, Eq, Ne, Lt, Gt, Le, Ge, And, Or };
 enum class UnOp  { Neg, Not, AddrOf };
@@ -71,6 +75,9 @@ struct NewExpr    : Expr { TypeNode type; std::vector<ExprPtr> args; void dump(i
 struct ArrayLit   : Expr { std::vector<TypeNode> types; std::vector<ExprPtr> items; void dump(int d) const override; };
 struct CallErrExpr: Expr { bool warning = false; TypeNode type; std::vector<ExprPtr> args; void dump(int d) const override; }; // call @ERROR/@WARNING
 
+struct TupleExpr  : Expr { std::vector<ExprPtr> items; void dump(int d) const override; };  // (a, b, ...) -> std::make_tuple
+struct LambdaExpr : Expr { std::vector<std::string> params; std::vector<StmtPtr> body; void dump(int d) const override; };  // |x, y| expr or |x|: block
+
 // ---------- Statements ----------
 struct Stmt;
 using StmtPtr = std::unique_ptr<Stmt>;
@@ -98,20 +105,30 @@ struct ElseExpr : Expr {
 struct ReturnStmt : Stmt { ExprPtr value; ElseArm els;  void dump(int d) const override; };
 struct ExprStmt   : Stmt { ExprPtr expr; ElseArm els;   void dump(int d) const override; };
 struct CommentStmt: Stmt { std::string text;            void dump(int d) const override; };
-
+struct BindDecl   : Stmt { std::vector<std::string> names; ExprPtr init; void dump(int d) const override; };  // (a, b) := e
 struct VarDecl : Stmt { TypeNode type; std::string name; ExprPtr init;
                         bool inferred = false;   // x := e  (type from initializer)
+                        bool is_simd = false;    // $SIMD x := e (broadcast/vector bind)
                         int  bit_width = 0;      // 0 none, -1 b'IDK, N b'N
                         void dump(int d) const override; };
 struct ScopedDecl : VarDecl { void dump(int d) const override; };
 struct RefDecl    : VarDecl { void dump(int d) const override; };
 struct CallErrStmt: Stmt { bool warning = false; TypeNode type; std::vector<ExprPtr> args; void dump(int d) const override; };
 struct DeleteStmt : Stmt { ExprPtr operand;                 void dump(int d) const override; };
+struct BreakStmt    : Stmt {                                   void dump(int d) const override; };
+struct ContinueStmt : Stmt {                                   void dump(int d) const override; };
 
 struct IfStmt : Stmt {
     ExprPtr cond;
     std::vector<StmtPtr> then_body;
     std::vector<StmtPtr> else_body;
+    void dump(int d) const override;
+};
+
+struct ForEachStmt : Stmt {
+    std::string name;
+    ExprPtr iterable;
+    std::vector<StmtPtr> body;
     void dump(int d) const override;
 };
 
@@ -135,17 +152,25 @@ struct ForStmt : Stmt {
 // ---------- Functions ----------
 enum class Access { None, Public, Private, Protected };
 
+// Generic parameter: a type (`temp@type[T]`) or a compile-time value
+// (`temp@int[N]`, `temp@bool[B]`, `temp@value[V]` -> auto).
+struct TemplateParam {
+    std::string kind = "type";   // type | int | bool | value
+    std::string name;
+};
+
 struct FuncDecl {
     Access access = Access::None;
     std::vector<std::string> decorators;
     bool risk_try = false;
     bool risk_except = false;
     bool is_static = false;          // static func -> C++ static method
-    std::vector<std::string> type_params; // temp@type[T] generic function params
+    std::vector<TemplateParam> template_params; // temp@type[T] / temp@int[N]
     std::string name;
     bool is_constructor = false;     // name == "InMySelf"
     std::vector<ParamNode> params;
     TypeNode ret;
+    std::vector<ParamNode> named_rets;  // -> (int(q), int(r)): named result vars
     std::vector<StmtPtr> body;
     void dump(int d) const;
 };
@@ -156,10 +181,19 @@ struct FieldDecl {
     TypeNode type;
     std::string name;
     ExprPtr init;
+    bool is_signal = false;         // signal field -> ijr::Signal<T>
     void dump(int d) const;
 };
 
-// ---------- Top-level ----------
+struct PropertyDecl {
+    TypeNode type;
+    std::string name;
+    std::vector<StmtPtr> get_body;
+    std::string set_param;
+    std::vector<StmtPtr> set_body;
+    void dump(int d) const;
+};
+
 struct ClassDecl {
     std::string kind;                 // Public | Private | Custom | ERROR | ""
     std::string name;
@@ -167,9 +201,10 @@ struct ClassDecl {
     std::vector<std::string> inherits; // inherits: A, B (multiple base types)
     TypeNode output;                  // -> type (optional)
     std::vector<std::string> decorators; // $alloc / $balloc / $ (from $$)
-    std::vector<std::string> type_params; // temp@type[T] generic params
+    std::vector<TemplateParam> template_params; // temp@type[T] / temp@int[N]
     std::vector<std::unique_ptr<FuncDecl>> funcs;
     std::vector<std::unique_ptr<FieldDecl>> fields;
+    std::vector<std::unique_ptr<PropertyDecl>> props;
     void dump(int d) const;
 };
 
@@ -208,10 +243,17 @@ struct UsingDecl {
     void dump(int d) const;
 };
 
+struct IncludeDecl {
+    std::string path;                 // include <foo.h>  or  include "foo.h"
+    bool system = false;              // true = <...>, false = "..."
+    void dump(int d) const;
+};
+
 // ---------- Program ----------
 struct Program {
     std::vector<ImportDecl> imports;
     std::vector<UsingDecl> usings;
+    std::vector<std::unique_ptr<IncludeDecl>> includes;
     std::vector<std::unique_ptr<ClassDecl>> classes;
     std::vector<std::unique_ptr<ErrorClassDecl>> error_classes;
     std::vector<std::unique_ptr<DataDecl>> datas;
@@ -219,6 +261,7 @@ struct Program {
     bool uses_dyn = false;   // any Dyn (variant) dynamic value in the program
     bool uses_any = false;   // any Any (std::any) dynamic value in the program
     bool uses_big = false;   // any IjrBig (arbitrary-width integer)
+    bool uses_simd = false;  // any SIMD type / $SIMD declaration
     void dump() const;
 };
 

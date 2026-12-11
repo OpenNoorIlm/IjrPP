@@ -26,6 +26,8 @@ private:
     void check_for(ForStmt& f);                   // Rule 7
     void check_else(ElseArm& els);                // Rule 5
 
+    int loop_depth_ = 0;   // break/continue must be inside a loop
+
     // ---- helpers ----
     static std::string line_msg(int line);                // "(line N)" when known
     static std::string func_signature(const FuncDecl& f); // name + param types (for overloading)

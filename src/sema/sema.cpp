@@ -107,6 +107,23 @@ void SemanticChecker::check_func(FuncDecl& f, bool in_class) {
             throw std::runtime_error("free function cannot have a self param");
     }
 
+    // Variadic tail parameter: must be last and passed by value.
+    for (size_t i = 0; i < f.params.size(); ++i) {
+        auto& p = f.params[i];
+        if (!p.is_variadic) continue;
+        if (i + 1 != f.params.size())
+            throw std::runtime_error("variadic parameter must be last in '" + f.name + "'");
+        if (p.kind == ParamKind::Self)
+            throw std::runtime_error("self cannot be variadic");
+        if (p.is_ref || p.is_const)
+            throw std::runtime_error("variadic parameter cannot be ref/$const");
+        if (p.type.names.empty())
+            throw std::runtime_error("variadic parameter needs a type");
+    }
+    for (auto& p : f.named_rets)
+        if (p.is_variadic)
+            throw std::runtime_error("named return cannot be variadic");
+
     // Walk the body for nested Rules 5 & 7.
     for (auto& s : f.body)
         check_stmt(*s);
@@ -123,7 +140,7 @@ void SemanticChecker::check_class(ClassDecl& c) {
     for (auto& d : c.decorators) {
         if (d == "balloc") has_balloc = true;
         else if (d == "alloc" || d.rfind("alloc(", 0) == 0) has_alloc = true;
-        else if (d != "$" && d != "move") throw std::runtime_error("unknown $-decorator on class '" + c.name + "'");
+        else if (d != "$" && d != "move" && d != "simd") throw std::runtime_error("unknown $-decorator on class '" + c.name + "'");
     }
     if (has_balloc && has_alloc)
         throw std::runtime_error("$balloc and $alloc are mutually exclusive on class '" + c.name + "'");
@@ -155,7 +172,21 @@ void SemanticChecker::check_error_class(ErrorClassDecl& c) {
 
 // ---------------- statement walker ----------------
 void SemanticChecker::check_stmt(Stmt& s) {
-    if (auto* f = dynamic_cast<ForStmt*>(&s)) { check_for(*f); return; }
+    if (auto* f = dynamic_cast<ForStmt*>(&s)) { loop_depth_++; check_for(*f); loop_depth_--; return; }
+    if (auto* fe = dynamic_cast<ForEachStmt*>(&s)) {
+        if (fe->iterable) check_expr(*fe->iterable);
+        loop_depth_++;
+        for (auto& st : fe->body) check_stmt(*st);
+        loop_depth_--;
+        return;
+    }
+
+    if (dynamic_cast<BreakStmt*>(&s) || dynamic_cast<ContinueStmt*>(&s)) {
+        if (loop_depth_ == 0)
+            throw std::runtime_error(std::string(dynamic_cast<BreakStmt*>(&s) ? "break" : "continue") +
+                                     " outside loop" + line_msg(s.line));
+        return;
+    }
 
     if (auto* r = dynamic_cast<ReturnStmt*>(&s)) {
         if (r->value) check_expr(*r->value);
@@ -165,6 +196,14 @@ void SemanticChecker::check_stmt(Stmt& s) {
     if (auto* e = dynamic_cast<ExprStmt*>(&s)) {
         if (e->expr) check_expr(*e->expr);
         if (e->els.has) check_else(e->els);
+        return;
+    }
+    if (auto* bd = dynamic_cast<BindDecl*>(&s)) {
+        if (bd->init) check_expr(*bd->init);
+        return;
+    }
+    if (auto* bd = dynamic_cast<BindDecl*>(&s)) {
+        if (bd->init) check_expr(*bd->init);
         return;
     }
     if (auto* v = dynamic_cast<VarDecl*>(&s)) {  // covers ScopedDecl & RefDecl
@@ -179,7 +218,9 @@ void SemanticChecker::check_stmt(Stmt& s) {
     }
     if (auto* w = dynamic_cast<WhileStmt*>(&s)) {
         if (w->cond) check_expr(*w->cond);
+        loop_depth_++;
         for (auto& st : w->body) check_stmt(*st);
+        loop_depth_--;
         return;
     }
     if (auto* ce = dynamic_cast<CallErrStmt*>(&s)) {
@@ -227,6 +268,14 @@ void SemanticChecker::check_expr(Expr& e) {
     }
     if (auto* n = dynamic_cast<NewExpr*>(&e)) {
         for (auto& a : n->args) check_expr(*a);
+        return;
+    }
+    if (auto* tp = dynamic_cast<TupleExpr*>(&e)) {
+        for (auto& it : tp->items) check_expr(*it);
+        return;
+    }
+    if (auto* tp = dynamic_cast<TupleExpr*>(&e)) {
+        for (auto& it : tp->items) check_expr(*it);
         return;
     }
     if (auto* ar = dynamic_cast<ArrayLit*>(&e)) {

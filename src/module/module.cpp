@@ -88,9 +88,11 @@ void ModuleResolver::resolve_ijr(const ImportDecl& im) {
     std::vector<std::string> bases;
     bases.push_back("stdlib/" + rel);
     bases.push_back("stdlib/" + low + "/" + rel);
+    bases.push_back("libs/ijr/" + rel);  // packages installed by jip
     if (!source_dir_.empty()) {
         bases.push_back(source_dir_ + "/stdlib/" + rel);
         bases.push_back(source_dir_ + "/stdlib/" + low + "/" + rel);
+        bases.push_back(source_dir_ + "/libs/ijr/" + rel);  // packages installed by jip
         bases.push_back(source_dir_ + "/" + rel);
     }
     for (auto& b : bases) {
@@ -221,6 +223,7 @@ void ModuleLoader::merge_program(Program& dst, Program& src) {
     dst.uses_dyn = dst.uses_dyn || src.uses_dyn;
     dst.uses_any = dst.uses_any || src.uses_any;
     dst.uses_big = dst.uses_big || src.uses_big;
+    dst.uses_simd = dst.uses_simd || src.uses_simd;
     for (auto& c : src.classes) dst.classes.push_back(std::move(c));
     for (auto& c : src.error_classes) dst.error_classes.push_back(std::move(c));
     for (auto& d : src.datas) dst.datas.push_back(std::move(d));

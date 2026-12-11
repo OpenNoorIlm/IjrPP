@@ -1,0 +1,17 @@
+import ijr::math
+
+func main() -> int:
+    if absi(-7) != 7 or absi(3) != 3: return 1
+    if absf(-2.5) != 2.5: return 2
+    if mini(3, 5) != 3 or maxi(3, 5) != 5: return 3
+    if minf(1.5, 0.5) != 0.5 or maxf(1.5, 0.5) != 1.5: return 4
+    if clampi(12, 0, 10) != 10 or clampi(-3, 0, 10) != 0 or clampi(4, 0, 10) != 4: return 5
+    if signi(-9) != -1 or signi(0) != 0 or signi(9) != 1: return 6
+    if gcd(12, 18) != 6 or gcd(0, 5) != 5: return 7
+    if lcm(4, 6) != 12 or lcm(0, 5) != 0: return 8
+    if isqrt(17) != 4 or isqrt(0) != 0 or isqrt(-1) != -1: return 9
+    if ipow(2, 10) != 1024 or ipow(5, 0) != 1: return 10
+    if not is_prime(97) or is_prime(91) or is_prime(1): return 11
+    array[int] xs = [12, 18, 24]
+    if gcd_all(xs) != 6: return 12
+    return 0

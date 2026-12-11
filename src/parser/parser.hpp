@@ -35,13 +35,15 @@ private:
     // ---- types / params ----
     Ijr::TypeNode parse_type_ref(bool allow_union = false);
     Ijr::ParamNode parse_param();
+    Ijr::ParamNode parse_param_base();
 
     // ---- top level ----
     void parse_import();
     void parse_using();
+    std::unique_ptr<Ijr::IncludeDecl> parse_include();
     void parse_top_decl();
     std::unique_ptr<Ijr::ClassDecl> parse_class(std::vector<std::string> decors = {},
-                                            std::vector<std::string> type_params = {});
+                                            std::vector<Ijr::TemplateParam> template_params = {});
     std::unique_ptr<Ijr::ErrorClassDecl> parse_error_class();
     std::unique_ptr<Ijr::DataDecl> parse_data();
     std::unique_ptr<Ijr::FuncDecl> parse_func(Ijr::Access acc,
@@ -52,6 +54,7 @@ private:
     void parse_class_body(Ijr::ClassDecl& cls);
     void parse_error_body(Ijr::ErrorClassDecl& cls);
     std::unique_ptr<Ijr::FieldDecl> parse_field(Ijr::Access acc);
+    std::unique_ptr<Ijr::PropertyDecl> parse_property(Ijr::ClassDecl& cls);
     std::vector<Ijr::StmtPtr> parse_block();          // INDENT .. DEDENT
     std::vector<Ijr::StmtPtr> parse_block_or_inline();// indented OR same-line `;` list
     Ijr::StmtPtr parse_statement();
