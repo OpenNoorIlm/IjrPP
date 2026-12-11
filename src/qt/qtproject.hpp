@@ -17,6 +17,7 @@ struct QtProjectOpts {
     std::string qt_version;   // "5", "6" or "" (auto)
     bool debug = false;       // --debug vs --release
     bool console = false;     // QCoreApplication instead of QApplication
+    bool qml = false;         // Qt Quick (QML) application instead of widgets
 };
 
 // Writes CMakeLists.txt, include/ and src/ into project_dir.

@@ -158,9 +158,13 @@ Native Qt support turns an Ijr++ program into a Qt application:
 - `--qt-project` picks inbuilt when `--qt-folder` is given, outbuild otherwise.
 
 Extra flags: `--qt-version 5|6`, `--qt-name <name>`, `--qt-console`
-(`QCoreApplication` instead of `QApplication`), and `--release` (default) /
+(`QCoreApplication` instead of `QApplication`), `--qt-qml` (Qt Quick
+application with a QML window instead of widgets), and `--release` (default) /
 `--debug`. The generated Qt `main()` calls the Ijr++ entry point as
 `ijr_main()`.
+
+Outside Qt mode, `--cmake` writes a plain CMake project (`CMakeLists.txt`,
+`main.cpp`, `README.md`) to the output directory instead of compiling.
 
 ## Standard library
 

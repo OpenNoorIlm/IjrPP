@@ -72,7 +72,7 @@ static std::string cmake_qt_find(const QtProjectOpts& o, const std::string& comp
 void write_qt_project(const QtProjectOpts& o) {
     const std::string name = ident(o.name.empty() ? "IjrApp" : o.name);
     const std::string win  = name + "Window";
-    const std::string components = o.console ? "Core" : "Widgets";
+    const std::string components = o.qml ? "Quick" : (o.console ? "Core" : "Widgets");
     fs::create_directories(o.project_dir);
 
     // ---- the transpiled program ----
@@ -84,7 +84,42 @@ void write_qt_project(const QtProjectOpts& o) {
         "#include \"generated.hpp\"\n\n" + rename_entry(o.cpp));
 
     // ---- Qt bootstrap ----
-    if (o.console) {
+    if (o.qml) {
+        write_file(o.project_dir + "/qml/main.qml",
+            "import QtQuick\n"
+            "import QtQuick.Window\n\n"
+            "Window {\n"
+            "    visible: true\n"
+            "    width: 640\n"
+            "    height: 400\n"
+            "    title: \"" + name + "\"\n\n"
+            "    Text {\n"
+            "        anchors.centerIn: parent\n"
+            "        text: \"Hello from Ijr++\"\n"
+            "        font.pointSize: 18\n"
+            "    }\n"
+            "}\n");
+        write_file(o.project_dir + "/resources.qrc",
+            "<RCC>\n"
+            "  <qresource prefix=\"/\">\n"
+            "    <file>qml/main.qml</file>\n"
+            "  </qresource>\n"
+            "</RCC>\n");
+        write_file(o.project_dir + "/src/main.cpp",
+            "#include <QGuiApplication>\n"
+            "#include <QQmlApplicationEngine>\n"
+            "#include <QUrl>\n"
+            "#include \"generated.hpp\"\n\n"
+            "int main(int argc, char** argv) {\n"
+            "    QGuiApplication app(argc, argv);\n"
+            "    int rc = ijr_main();          // the Ijr++ entry point\n"
+            "    if (rc != 0) return rc;\n"
+            "    QQmlApplicationEngine engine;\n"
+            "    engine.load(QUrl(QStringLiteral(\"qrc:/qml/main.qml\")));\n"
+            "    if (engine.rootObjects().isEmpty()) return 1;\n"
+            "    return app.exec();\n"
+            "}\n");
+    } else if (o.console) {
         write_file(o.project_dir + "/src/main.cpp",
             "#include <QCoreApplication>\n"
             "#include \"generated.hpp\"\n\n"
@@ -94,25 +129,55 @@ void write_qt_project(const QtProjectOpts& o) {
             "    return ijr_main();\n"
             "}\n");
     } else {
+        // Qt Designer form: mainwindow.ui -> ui_mainwindow.h (AUTOUIC).
         write_file(o.project_dir + "/include/mainwindow.hpp",
             "#pragma once\n"
             "#include <QMainWindow>\n\n"
+            "namespace Ui { class MainWindow; }\n\n"
             "class " + win + " : public QMainWindow {\n"
             "public:\n"
             "    explicit " + win + "(QWidget* parent = nullptr);\n"
+            "    ~" + win + "();\n"
+            "private:\n"
+            "    Ui::MainWindow* ui;\n"
             "};\n");
         write_file(o.project_dir + "/src/mainwindow.cpp",
             "#include \"mainwindow.hpp\"\n"
-            "#include <QLabel>\n"
-            "#include <QStatusBar>\n\n"
-            + win + "::" + win + "(QWidget* parent) : QMainWindow(parent) {\n"
-            "    setWindowTitle(\"" + name + "\");\n"
-            "    auto* label = new QLabel(\"Hello from Ijr++\", this);\n"
-            "    label->setAlignment(Qt::AlignCenter);\n"
-            "    setCentralWidget(label);\n"
-            "    statusBar()->showMessage(\"Ready\");\n"
-            "    resize(640, 400);\n"
-            "}\n");
+            "#include \"ui_mainwindow.h\"\n\n"
+            + win + "::" + win + "(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWindow) {\n"
+            "    ui->setupUi(this);\n"
+            "}\n\n"
+            + win + "::~" + win + "() { delete ui; }\n");
+        write_file(o.project_dir + "/ui/mainwindow.ui",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            "<ui version=\"4.0\">\n"
+            " <class>MainWindow</class>\n"
+            " <widget class=\"QMainWindow\" name=\"MainWindow\">\n"
+            "  <property name=\"geometry\">\n"
+            "   <rect><x>0</x><y>0</y><width>640</width><height>400</height></rect>\n"
+            "  </property>\n"
+            "  <property name=\"windowTitle\">\n"
+            "   <string>" + name + "</string>\n"
+            "  </property>\n"
+            "  <widget class=\"QWidget\" name=\"centralwidget\">\n"
+            "   <layout class=\"QVBoxLayout\" name=\"verticalLayout\">\n"
+            "    <item>\n"
+            "     <widget class=\"QLabel\" name=\"label\">\n"
+            "      <property name=\"text\">\n"
+            "       <string>Hello from Ijr++</string>\n"
+            "      </property>\n"
+            "      <property name=\"alignment\">\n"
+            "       <set>Qt::AlignCenter</set>\n"
+            "      </property>\n"
+            "     </widget>\n"
+            "    </item>\n"
+            "   </layout>\n"
+            "  </widget>\n"
+            "  <widget class=\"QStatusBar\" name=\"statusbar\"/>\n"
+            " </widget>\n"
+            " <resources/>\n"
+            " <connections/>\n"
+            "</ui>\n");
         write_file(o.project_dir + "/src/main.cpp",
             "#include <QApplication>\n"
             "#include \"generated.hpp\"\n"
@@ -129,13 +194,15 @@ void write_qt_project(const QtProjectOpts& o) {
 
     // ---- CMakeLists.txt ----
     std::string exe_srcs = "    src/main.cpp\n    src/generated.cpp\n";
-    if (!o.console) exe_srcs += "    src/mainwindow.cpp\n";
+    if (o.qml) exe_srcs += "    resources.qrc\n";
+    else if (!o.console) exe_srcs += "    src/mainwindow.cpp\n    ui/mainwindow.ui\n";
     std::string cmake;
     cmake += "cmake_minimum_required(VERSION 3.16)\n";
     cmake += "project(" + name + " LANGUAGES CXX)\n\n";
     cmake += "set(CMAKE_CXX_STANDARD 17)\n";
     cmake += "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n";
-    if (!o.console) cmake += "set(CMAKE_AUTOMOC ON)\n";
+    if (o.qml) cmake += "set(CMAKE_AUTORCC ON)\n";
+    else if (!o.console) cmake += "set(CMAKE_AUTOMOC ON)\nset(CMAKE_AUTOUIC ON)\nset(CMAKE_AUTOUIC_SEARCH_PATHS ${CMAKE_CURRENT_SOURCE_DIR}/ui)\n";
     cmake += "\n# Qt installation hint (from --qt-folder)\n";
     cmake += cmake_qt_find(o, components) + "\n";
     cmake += "add_executable(" + name + "\n" + exe_srcs + ")\n";
@@ -153,10 +220,16 @@ void write_qt_project(const QtProjectOpts& o) {
     readme += "# " + name + " - Qt project generated by Ijr++\n\n";
     readme += "Layout:\n\n";
     readme += "    include/generated.hpp   entry point of the Ijr++ program\n";
-    if (!o.console) readme += "    include/mainwindow.hpp  starter QMainWindow\n";
+    if (o.qml) {
+        readme += "    qml/main.qml            starter QML window\n";
+        readme += "    resources.qrc           QML resources\n";
+    } else if (!o.console) {
+        readme += "    include/mainwindow.hpp  starter QMainWindow\n";
+        readme += "    ui/mainwindow.ui        Qt Designer form\n";
+    }
     readme += "    src/generated.cpp       transpiled Ijr++ code (main -> ijr_main)\n";
     readme += "    src/main.cpp            Qt bootstrap\n";
-    if (!o.console) readme += "    src/mainwindow.cpp      starter window\n";
+    if (!o.console && !o.qml) readme += "    src/mainwindow.cpp      starter window\n";
     readme += "\nBuild:\n\n";
     readme += "    cmake -S . -B build" +
               (o.qt_folder.empty() ? std::string() : " -DCMAKE_PREFIX_PATH=" + o.qt_folder) + "\n";

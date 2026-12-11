@@ -278,7 +278,15 @@ otherwise. Additional flags:
 | `--qt-version 5\|6` | force a Qt major version (default: auto) |
 | `--qt-name <name>` | project/executable name (default: source stem) |
 | `--qt-console` | `QCoreApplication` instead of `QApplication` |
+| `--qt-qml` | Qt Quick application (QML window) instead of widgets |
 | `--release` / `--debug` | CMake build type (Release by default) |
+
+With `--qt-qml` the project uses Qt Quick: `qml/main.qml` and
+`resources.qrc` are generated and the bootstrap uses `QGuiApplication` +
+`QQmlApplicationEngine` (requires the Qt Quick development package).
+
+Outside Qt mode, `--cmake` emits a plain CMake project (`CMakeLists.txt`,
+`main.cpp`, `README.md`) into the output directory instead of building.
 
 The generated bootstrap owns `main()` and calls the Ijr++ `main` as
 `ijr_main()` declared in `generated.hpp`.

@@ -191,6 +191,16 @@ qt-test: ijr-compile
 	echo "=== inbuilt: build with Qt (QT_FOLDER or /usr)"; \
 	./ijr-compile /tmp/ijr_qt_test/app.ijr --inbuilt-qt --qt-console --qt-folder "$${QT_FOLDER:-/usr}" -o /tmp/ijr_qt_test/app >/dev/null; \
 	/tmp/ijr_qt_test/app | grep -q "qt ok"; \
+	echo "=== qml outbuild: Qt Quick project"; \
+	./ijr-compile /tmp/ijr_qt_test/app.ijr --outbuild-qt --qt-qml -o /tmp/ijr_qt_test/qmlproj >/dev/null; \
+	test -f /tmp/ijr_qt_test/qmlproj/qml/main.qml; \
+	test -f /tmp/ijr_qt_test/qmlproj/resources.qrc; \
+	grep -q "Quick" /tmp/ijr_qt_test/qmlproj/CMakeLists.txt; \
+	echo "=== generic --cmake project"; \
+	./ijr-compile /tmp/ijr_qt_test/app.ijr --cmake -o /tmp/ijr_qt_test/cmakeproj >/dev/null; \
+	test -f /tmp/ijr_qt_test/cmakeproj/CMakeLists.txt; \
+	cmake -S /tmp/ijr_qt_test/cmakeproj -B /tmp/ijr_qt_test/cmakeproj/build >/dev/null; \
+	cmake --build /tmp/ijr_qt_test/cmakeproj/build -j >/dev/null; \
 	echo "QT OK"
 
 vulkan: ijr-compile
