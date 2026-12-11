@@ -1,7 +1,8 @@
 CXX      = g++
 CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -Isrc
 SRC      = src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp \
-           src/sema/sema.cpp src/codegen/codegen.cpp src/module/module.cpp src/main.cpp
+           src/sema/sema.cpp src/codegen/codegen.cpp src/module/module.cpp \
+           src/qt/qtproject.cpp src/main.cpp
 OUT      = ijr-parse
 
 .DEFAULT_GOAL := all
@@ -176,6 +177,22 @@ libraries-test: ijr-compile
 	done; \
 	echo "LIBRARIES OK"
 
+# Native Qt support: outbuild emits a CMake project, inbuilt compiles with Qt.
+qt-test: ijr-compile
+	@set -e; \
+	rm -rf /tmp/ijr_qt_test; mkdir -p /tmp/ijr_qt_test; \
+	printf 'func main() -> int:\n    printl("qt ok")\n    return 0\n' > /tmp/ijr_qt_test/app.ijr; \
+	echo "=== outbuild: emit a Qt Creator project"; \
+	./ijr-compile /tmp/ijr_qt_test/app.ijr --outbuild-qt -o /tmp/ijr_qt_test/proj >/dev/null; \
+	test -f /tmp/ijr_qt_test/proj/CMakeLists.txt; \
+	test -f /tmp/ijr_qt_test/proj/src/generated.cpp; \
+	test -f /tmp/ijr_qt_test/proj/include/generated.hpp; \
+	grep -q "find_package" /tmp/ijr_qt_test/proj/CMakeLists.txt; \
+	echo "=== inbuilt: build with Qt (QT_FOLDER or /usr)"; \
+	./ijr-compile /tmp/ijr_qt_test/app.ijr --inbuilt-qt --qt-console --qt-folder "$${QT_FOLDER:-/usr}" -o /tmp/ijr_qt_test/app >/dev/null; \
+	/tmp/ijr_qt_test/app | grep -q "qt ok"; \
+	echo "QT OK"
+
 vulkan: ijr-compile
 	@set -e; \
 	echo "=== build C++ Vulkan testbench ==="; \
@@ -191,4 +208,4 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test

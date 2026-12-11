@@ -142,6 +142,26 @@ or function. `--simd-sdk` picks the target: `intel`/`amd` (8 lanes, x86
 intrinsics header), `arm` (4 lanes, NEON header), `riscv` (4 lanes, vector
 header), or `none` (4 portable lanes, the default).
 
+## Qt projects
+
+Native Qt support turns an Ijr++ program into a Qt application:
+
+    ./ijr-compile app.ijr --qt-project -o MyApp        # emit a Qt Creator project
+    ./ijr-compile app.ijr --outbuild-qt -o MyApp       # same, explicit
+    ./ijr-compile app.ijr --inbuilt-qt --qt-folder /opt/Qt/6.7.0/gcc_64
+
+- `--outbuild-qt` writes C++ sources, headers, `CMakeLists.txt` and a starter
+  `MainWindow` into the output directory; open it in Qt Creator.
+- `--inbuilt-qt` writes the same project into the cache, configures and builds
+  it with CMake against the Qt installation given by `--qt-folder`, then copies
+  the binary to the output path.
+- `--qt-project` picks inbuilt when `--qt-folder` is given, outbuild otherwise.
+
+Extra flags: `--qt-version 5|6`, `--qt-name <name>`, `--qt-console`
+(`QCoreApplication` instead of `QApplication`), and `--release` (default) /
+`--debug`. The generated Qt `main()` calls the Ijr++ entry point as
+`ijr_main()`.
+
 ## Standard library
 
 `libraries/` is the Ijr++ standard library catalog (see

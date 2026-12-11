@@ -3,6 +3,7 @@
 #include "sema/sema.hpp"
 #include "codegen/codegen.hpp"
 #include "module/module.hpp"
+#include "qt/qtproject.hpp"
 #include "diag.hpp"
 #include <fstream>
 #include <iostream>
@@ -124,6 +125,15 @@ struct CompileOpts {
     std::string simd_sdk;  // --simd-sdk target (amd, intel, riscv, arm, none)
     std::vector<std::string> extra_cc; // raw flags forwarded to g++ (-Xcc <flag>)
     std::vector<std::string> link_flags; // flags appended after the source (--link <flag>, e.g. -lvulkan)
+    // ---- native Qt support ----
+    bool qt_project = false;   // --qt-project (any Qt project mode)
+    bool qt_inbuilt = false;   // --inbuilt-qt: build with an installed Qt
+    bool qt_outbuild = false;  // --outbuild-qt: only emit the project
+    bool qt_debug = false;     // --debug (Debug) vs --release
+    bool qt_console = false;   // QCoreApplication instead of QApplication
+    std::string qt_folder;     // --qt-folder <Qt installation root>
+    std::string qt_version;    // --qt-version 5|6 (default: auto)
+    std::string qt_name;       // --qt-name <project name> (default: output stem)
 };
 
 // Native code generation: emit C++, invoke g++ (with caching), leave a binary.
@@ -134,6 +144,42 @@ int do_compile(const std::string& fname, const std::string& source_dir,
 
     std::string cpp = emit_cpp(prog, source_dir, o.simd_sdk);
     std::string out = o.output.empty() ? strip_ext(base_name(fname)) : o.output;
+
+    // ---- native Qt project modes ----
+    if (o.qt_project) {
+        Ijr::QtProjectOpts qo;
+        qo.name       = o.qt_name.empty() ? strip_ext(base_name(fname)) : o.qt_name;
+        qo.cpp        = cpp;
+        qo.qt_folder  = o.qt_folder;
+        qo.qt_version = o.qt_version;
+        qo.debug      = o.qt_debug;
+        qo.console    = o.qt_console;
+
+        if (o.qt_outbuild) {
+            // Emit the project only: C++/headers/CMakeLists for Qt Creator.
+            qo.project_dir = o.output.empty() ? out + "_qt" : o.output;
+            Ijr::write_qt_project(qo);
+            std::cout << "[ijr-compile] Qt project written to " << qo.project_dir
+                      << "  (open CMakeLists.txt in Qt Creator)\n";
+            return 0;
+        }
+
+        // Inbuilt: write into the cache, configure + build with the installed
+        // Qt (--qt-folder), then copy the binary to the output path.
+        std::string cacheDir = cache_root();
+        qo.project_dir = cacheDir + "/qt_" + qo.name + "_" + hex64(fnv1a(cpp)).substr(0, 8);
+        Ijr::write_qt_project(qo);
+        std::string bin = Ijr::build_qt_project(qo, qo.project_dir + "/build");
+        if (bin.empty()) return 2;
+        if (std::system(("cp -p " + shell_quote(bin) + " " + shell_quote(out)).c_str()) != 0) {
+            std::cerr << "[ijr-compile] cannot copy the Qt binary to " << out << "\n";
+            return 2;
+        }
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - t0).count();
+        std::cout << "[ijr-compile] " << fname << " -> " << out
+                  << "  (Qt inbuilt " << (o.qt_debug ? "Debug" : "Release") << ", " << ms << " ms)\n";
+        return 0;
+    }
 
     std::string flags = "g++ -std=c++17 -pipe";
     if (o.debug) flags += " -O0 -g";
@@ -283,7 +329,8 @@ int main(int argc, char** argv) {
         } else if (a.size() == 3 && a[0] == '-' && a[1] == 'O' && a[2] >= '0' && a[2] <= '3') {
             copts.opt = a[2] - '0';
         } else if (a == "--native")   copts.native = true;
-        else if (a == "--debug")     copts.debug = true;
+        else if (a == "--debug")    { copts.debug = true; copts.qt_debug = true; }
+        else if (a == "--release")  copts.qt_debug = false;
         else if (a == "--no-cache")  copts.no_cache = true;
         else if (a == "--keep-cpp")  copts.keep_cpp = true;
         else if (a == "--fast")      { copts.opt = 3; copts.native = true; }
@@ -304,6 +351,24 @@ int main(int argc, char** argv) {
             }
             copts.simd_sdk = v;
         }
+        else if (a == "--qt-project")  copts.qt_project = true;
+        else if (a == "--inbuilt-qt")  { copts.qt_project = true; copts.qt_inbuilt = true; }
+        else if (a == "--outbuild-qt") { copts.qt_project = true; copts.qt_outbuild = true; }
+        else if (a == "--qt-console")  copts.qt_console = true;
+        else if (a == "--qt-folder") {
+            if (i + 1 >= args.size()) { std::cerr << "--qt-folder needs an argument\n"; return 1; }
+            copts.qt_folder = args[++i];
+        }
+        else if (a == "--qt-version") {
+            if (i + 1 >= args.size()) { std::cerr << "--qt-version needs an argument\n"; return 1; }
+            std::string v = args[++i];
+            if (v != "5" && v != "6") { std::cerr << "--qt-version must be 5 or 6\n"; return 1; }
+            copts.qt_version = v;
+        }
+        else if (a == "--qt-name") {
+            if (i + 1 >= args.size()) { std::cerr << "--qt-name needs an argument\n"; return 1; }
+            copts.qt_name = args[++i];
+        }
         else if (!a.empty() && a[0] == '-') { std::cerr << "unknown option " << a << "\n"; return 1; }
         else files.push_back(a);
     }
@@ -311,6 +376,7 @@ int main(int argc, char** argv) {
     if (files.empty()) {
         std::cerr << "usage: ijr-parse  [--dump-ast|--check|--emit-cpp|--resolve|--internal-error|--external-error] <file.ijr>\n"
                      "       ijr-compile compile <input.ijr> [--internal-error] [-o out] [-O0..-O3] [--native] [--debug] [--fast] [--no-cache] [--keep-cpp] [-Xcc <g++ flag>] [--link <linker flag>] [--simd-sdk <amd|intel|riscv|arm|none>]\n"
+                     "       ijr-compile compile <input.ijr> --qt-project [--inbuilt-qt|--outbuild-qt] [--qt-folder <Qt dir>] [--qt-version 5|6] [--qt-name <name>] [--qt-console] [--release|--debug] [-o out]\n"
                      "       ijr-compile test    <input.ijr> <test.rsijr> [--internal-error] [--external-error]\n";
         return 1;
     }
@@ -359,6 +425,22 @@ int main(int argc, char** argv) {
             Ijr::ModuleLoader().load(*prog, dir_of(files[0]));
             Ijr::SemanticChecker().check(*prog);
             if (want_internal) run_sanitized(*prog, "internal", dir_of(files[0]));
+            // Qt modes: --qt-project defaults to inbuilt when a Qt folder was
+            // given (it can build), otherwise to outbuild (it only writes files).
+            if (copts.qt_project) {
+                if (copts.qt_inbuilt && copts.qt_outbuild) {
+                    std::cerr << "--inbuilt-qt and --outbuild-qt are mutually exclusive\n";
+                    return 1;
+                }
+                if (!copts.qt_inbuilt && !copts.qt_outbuild) {
+                    if (copts.qt_folder.empty()) copts.qt_outbuild = true;
+                    else                        copts.qt_inbuilt = true;
+                }
+                if (copts.qt_inbuilt && copts.qt_folder.empty()) {
+                    std::cerr << "--inbuilt-qt needs --qt-folder <Qt installation>\n";
+                    return 1;
+                }
+            }
             return do_compile(files[0], dir_of(files[0]), *prog, copts);
         }
 

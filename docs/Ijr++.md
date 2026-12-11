@@ -248,6 +248,41 @@ header), `arm` (4 lanes, NEON header), `riscv` (4 lanes, RISC-V vector
 header), `none` (4 portable lanes, the default). Native headers are only
 included when compiling for the matching architecture.
 
+## Qt projects
+
+`ijr-compile` can package a program as a Qt application. Two modes:
+
+- **outbuild** (`--outbuild-qt`): write a complete CMake project so you can
+  keep working in Qt Creator. The output directory (from `-o`, or
+  `<source>_qt`) contains:
+
+      CMakeLists.txt
+      README.md
+      include/generated.hpp    entry point of the Ijr++ program
+      include/mainwindow.hpp   starter QMainWindow (widgets mode)
+      src/generated.cpp        the transpiled program (main -> ijr_main)
+      src/main.cpp             Qt bootstrap (QApplication)
+      src/mainwindow.cpp
+
+- **inbuilt** (`--inbuilt-qt`): write the same project into the cache,
+  configure and build it with CMake against an installed Qt, and copy the
+  resulting binary to the output path. Requires `--qt-folder <Qt root>`
+  (the value is passed as `CMAKE_PREFIX_PATH`).
+
+`--qt-project` chooses inbuilt when `--qt-folder` is given, outbuild
+otherwise. Additional flags:
+
+| flag | meaning |
+|------|---------|
+| `--qt-folder <dir>` | Qt installation root (e.g. `/opt/Qt/6.7.0/gcc_64`) |
+| `--qt-version 5\|6` | force a Qt major version (default: auto) |
+| `--qt-name <name>` | project/executable name (default: source stem) |
+| `--qt-console` | `QCoreApplication` instead of `QApplication` |
+| `--release` / `--debug` | CMake build type (Release by default) |
+
+The generated bootstrap owns `main()` and calls the Ijr++ `main` as
+`ijr_main()` declared in `generated.hpp`.
+
 ## Runtime mapping notes
 
 - Signals map to `ijr::Signal<Args...>` (a list of `std::function` slots).
