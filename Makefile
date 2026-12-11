@@ -177,8 +177,7 @@ libraries-test: ijr-compile
 	done; \
 	echo "LIBRARIES OK"
 
-# Native Qt support: outbuild emits a CMake project, inbuilt compiles with Qt.
-qt-test: ijr-compile
+# Native Qt support: outbuild emits a CMake project, inbuilt compiles with Qt.qt-test: ijr-compile
 	@set -e; \
 	rm -rf /tmp/ijr_qt_test; mkdir -p /tmp/ijr_qt_test; \
 	printf 'func main() -> int:\n    printl("qt ok")\n    return 0\n' > /tmp/ijr_qt_test/app.ijr; \
@@ -203,6 +202,26 @@ qt-test: ijr-compile
 	cmake --build /tmp/ijr_qt_test/cmakeproj/build -j >/dev/null; \
 	echo "QT OK"
 
+# Ijr-Installer: the GUI app (written in Ijr++, Qt Widgets) and its core test.
+installer: ijr-compile
+	./ijr-compile installer/app.ijr --inbuilt-qt --qt-folder "$${QT_FOLDER:-/usr}" --qt-name IjrInstaller -o ijr-installer
+	@echo "INSTALLER OK (./ijr-installer)"
+
+installer-test: installer
+	@set -e; rm -rf /tmp/ijr_installer_home; \
+	./ijr-compile installer/core_test.ijr -o /tmp/ijr_installer_test >/dev/null; \
+	IJR_TEST_SRC="$(CURDIR)" /tmp/ijr_installer_test; \
+	test -x /tmp/ijr_installer_home/bin/ijr; \
+	test -f /tmp/ijr_installer_home/libs/registry/ijr.txt; \
+	test -d /tmp/ijr_installer_home/libraries/math; \
+	/tmp/ijr_installer_home/bin/ijr --check installer/core_test.ijr; \
+	echo "=== GUI installer (headless autorun)"; \
+	rm -rf /tmp/ijr_gui_home; \
+	IJR_INSTALLER_AUTORUN=/tmp/ijr_gui_home QT_QPA_PLATFORM=offscreen ./ijr-installer >/dev/null 2>&1; \
+	test -x /tmp/ijr_gui_home/bin/ijr; \
+	test -f /tmp/ijr_gui_home/env.sh; \
+	echo "INSTALLER TEST OK"
+
 vulkan: ijr-compile
 	@set -e; \
 	echo "=== build C++ Vulkan testbench ==="; \
@@ -218,4 +237,4 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test

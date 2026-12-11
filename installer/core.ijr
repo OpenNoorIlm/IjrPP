@@ -1,0 +1,143 @@
+` installer.ijr - the Ijr-Installer core, written in Ijr++.
+` The Qt/QML front end (see installer/) calls IjrInstall / IjrCheck.
+` Every step is logged to a file the GUI tails:
+`   @@STEP|n|total|text   -> progress + current step
+`   @@LOG|text           -> a plain log line
+
+include <cstdio>
+include <cstdlib>
+include <unistd.h>
+
+` Single-quote a string for the shell (' -> '\'').
+func Q(str(s)) -> str:
+    str r = "'"
+    for (int i = 0; i < s.size(); i++):
+        if s.substr(i, 1) == "'":
+            r = r + "'\\''"
+        else:
+            r = r + s.substr(i, 1)
+    return r + "'"
+
+func Log(str(log), str(msg)) -> nothing:
+    FILE* f = fopen(log.c_str(), "a")
+    if f == nullptr:
+        return
+    fprintf(f, "%s\n", msg.c_str())
+    fclose(f)
+
+func Step(str(log), int(n), int(total), str(msg)) -> nothing:
+    Log(log, "@@STEP|" + str(n) + "|" + str(total) + "|" + msg)
+    Log(log, "[step " + str(n) + "/" + str(total) + "] " + msg)
+    ` progress side-channel read by the GUI (install.log.progress)
+    FILE* pf = fopen((log + ".progress").c_str(), "w")
+    if pf != nullptr:
+        fprintf(pf, "%d", n * 100 / total)
+        fclose(pf)
+
+func Info(str(log), str(msg)) -> nothing:
+    Log(log, "@@LOG|" + msg)
+
+func Exists(str(path)) -> bool:
+    return access(path.c_str(), 0) == 0
+
+func Run(str(log), str(cmd)) -> int:
+    Info(log, "$ " + cmd)
+    return system(cmd.c_str())
+
+` Truncate the log so the GUI starts from a clean slate.
+func ResetLog(str(log)) -> nothing:
+    FILE* f = fopen(log.c_str(), "w")
+    if f != nullptr:
+        fclose(f)
+
+func WriteEnv(str(prefix), str(log)) -> nothing:
+    str path = prefix + "/env.sh"
+    FILE* f = fopen(path.c_str(), "w")
+    if f == nullptr:
+        Info(log, "cannot write " + path)
+        return
+    fprintf(f, "export IJR_HOME=%s\n", Q(prefix).c_str())
+    fprintf(f, "export PATH=\"$IJR_HOME/bin:$PATH\"\n")
+    fclose(f)
+    Info(log, "wrote " + path)
+
+` Append the env line to ~/.bashrc once (idempotent).
+func AddToPath(str(prefix), str(log)) -> nothing:
+    char* home = getenv("HOME")
+    if home == nullptr:
+        Info(log, "HOME is not set; skipping PATH setup")
+        return
+    str rc = str(home) + "/.bashrc"
+    str marker = "# ijr++ installer"
+    if system(("grep -q " + Q(marker) + " " + Q(rc) + " 2>/dev/null").c_str()) == 0:
+        Info(log, "PATH already configured in " + rc)
+        return
+    str line = "\n" + marker + "\nexport IJR_HOME=" + Q(prefix) + "\nexport PATH=\"$IJR_HOME/bin:$PATH\"\n"
+    system(("printf '%s' " + Q(line) + " >> " + Q(rc)).c_str())
+    Info(log, "added Ijr++ to PATH in " + rc)
+
+` mode: 0 = clone from GitHub, 1 = install from an existing checkout.
+` Returns 0 on success.
+func IjrInstall(str(prefix), int(mode), bool(addPath), str(log), str(source)) -> int:
+    ResetLog(log)
+    int total = 7
+
+    Step(log, 1, total, "Preparing installation folders")
+    Run(log, "mkdir -p " + Q(prefix + "/bin") + " " + Q(prefix + "/libs/registry") + " " + Q(prefix + "/libraries") + " " + Q(prefix + "/stdlib"))
+
+    Step(log, 2, total, "Obtaining the Ijr++ source")
+    str src = prefix + "/src"
+    if mode == 0:
+        if Exists(src + "/.git"):
+            Info(log, "updating existing checkout")
+            if Run(log, "git -C " + Q(src) + " pull --ff-only") != 0:
+                Info(log, "ERROR: git pull failed")
+                return 1
+        else:
+            if Run(log, "git clone --depth 1 https://github.com/OpenNoorIlm/IjrPP.git " + Q(src)) != 0:
+                Info(log, "ERROR: git clone failed")
+                return 1
+    else:
+        src = source
+        if not Exists(src + "/Makefile"):
+            Info(log, "ERROR: not an Ijr++ checkout: " + src)
+            return 1
+        Info(log, "using local checkout " + src)
+
+    Step(log, 3, total, "Building the compiler")
+    if Run(log, "make -C " + Q(src)) != 0:
+        Info(log, "ERROR: build failed")
+        return 2
+    Run(log, "make -C " + Q(src) + " jip")
+
+    Step(log, 4, total, "Installing binaries")
+    Run(log, "cp " + Q(src + "/ijr-parse") + " " + Q(prefix + "/bin/ijr"))
+    Run(log, "ln -sf ijr " + Q(prefix + "/bin/ijr-parse"))
+    Run(log, "ln -sf ijr " + Q(prefix + "/bin/ijr-compile"))
+    if Exists(src + "/jip"):
+        Run(log, "cp " + Q(src + "/jip") + " " + Q(prefix + "/bin/jip"))
+
+    Step(log, 5, total, "Installing libraries and registries")
+    Run(log, "cp -r " + Q(src + "/libraries/.") + " " + Q(prefix + "/libraries/"))
+    Run(log, "cp -r " + Q(src + "/libs/registry/.") + " " + Q(prefix + "/libs/registry/"))
+
+    Step(log, 6, total, "Writing the environment")
+    WriteEnv(prefix, log)
+    if addPath:
+        AddToPath(prefix, log)
+
+    Step(log, 7, total, "Verifying the installation")
+    if not Exists(prefix + "/bin/ijr"):
+        Info(log, "ERROR: " + prefix + "/bin/ijr is missing")
+        return 3
+    Info(log, "DONE: Ijr++ installed into " + prefix)
+    Info(log, "Run: source " + prefix + "/env.sh")
+    return 0
+
+` Short status string for the GUI.
+func IjrCheck(str(prefix)) -> str:
+    if Exists(prefix + "/bin/ijr"):
+        return "Ijr++ is installed here"
+    if Exists(prefix):
+        return "folder exists, no Ijr++ yet"
+    return "folder does not exist"

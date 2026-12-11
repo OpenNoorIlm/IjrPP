@@ -102,6 +102,10 @@ std::string CodeGen::emit(Program& prog) {
     if (has_prop) out << "#include <cstddef>\n";
     for (auto& inc : preamble_includes)
         out << "#include <" << inc << ">\n";
+    // include <...> / include "..." declarations from the source
+    for (auto& inc : prog.includes)
+        out << "#include " << (inc->system ? "<" : "\"") << inc->path
+            << (inc->system ? ">" : "\"") << "\n";
     out << "// auto-generated from Ijr++\n\n";
     // Built-in Ijr++ print/printl (emit to stdout).
     out << "template<class T> void print(const T& v) { std::cout << v; }\n";
@@ -150,6 +154,9 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
     std::set<std::string> usertypes;
     auto collect_type = [&](const TypeNode& t) {
         if (t.names.empty()) return;
+        // Module-qualified names (std::atomic, QDialog, ...) come from
+        // includes/namespaces; forward-declaring them would conflict.
+        if (t.names.size() > 1) return;
         const std::string& n = t.names[0];
         static const std::set<std::string> prim = {"int","float","str","bool","void","nothing","auto","SIMD"};
         if (prim.count(n) == 0) usertypes.insert(n);
@@ -785,15 +792,11 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
             if (i) params += ", ";
             params += "auto " + lam->params[i];
         }
-        std::string body;
-        for (auto& st : lam->body) {
-            if (auto* rs = dynamic_cast<ReturnStmt*>(st.get())) {
-                if (rs->value) body += "return " + expr_str(*rs->value, false) + "; ";
-            } else if (auto* es = dynamic_cast<ExprStmt*>(st.get())) {
-                body += expr_str(*es->expr, false) + "; ";
-            }
-        }
-        return "[&](" + params + ") { " + body + " }";
+        int saved_indent = indent;
+        indent++;
+        std::string body = stmts_str(lam->body);
+        indent = saved_indent;
+        return "[&](" + params + ") {\n" + body + "}";
     }
     if (auto* tp = dynamic_cast<TupleExpr*>(&e)) {
         std::string s = "std::make_tuple(";

@@ -195,4 +195,9 @@ func main() -> int:
     ` union types in every position
     if union_pos_features() != 45:
         return 46
+    ` block lambdas + scoped names
+    if lambda_block_features() != 42:
+        return 47
+    if scoped_name_features() != 42:
+        return 48
     return 0

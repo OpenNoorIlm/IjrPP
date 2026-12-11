@@ -1109,6 +1109,9 @@ ExprPtr Parser::parse_primary() {
     if (check(TokenKind::IDENT)) {
         auto e = std::make_unique<IdentExpr>();
         e->name = advance().text;
+        // Scoped names in expressions: QObject::connect, std::filesystem::exists
+        while (match(TokenKind::COLON_COLON))
+            e->name += "::" + expect_ident("scope member").text;
         return e;
     }
     if (match(TokenKind::LPAREN)) {

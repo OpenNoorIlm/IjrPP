@@ -224,6 +224,8 @@ void ModuleLoader::merge_program(Program& dst, Program& src) {
     dst.uses_any = dst.uses_any || src.uses_any;
     dst.uses_big = dst.uses_big || src.uses_big;
     dst.uses_simd = dst.uses_simd || src.uses_simd;
+    for (auto& i : src.includes) dst.includes.push_back(std::move(i));
+    for (auto& u : src.usings) dst.usings.push_back(std::move(u));
     for (auto& c : src.classes) dst.classes.push_back(std::move(c));
     for (auto& c : src.error_classes) dst.error_classes.push_back(std::move(c));
     for (auto& d : src.datas) dst.datas.push_back(std::move(d));

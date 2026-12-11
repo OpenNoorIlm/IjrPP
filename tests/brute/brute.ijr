@@ -288,8 +288,11 @@ func prop_features() -> int:
 ` ---- C++ include pass-through ----
 include <vector>
 include "stdio.h"
+include <unistd.h>
 
 func inc_features() -> int:
+    if access("/", 0) != 0:      ` needs the real <unistd.h> include
+        return 0
     return 42
 
 ` ---- lambdas / closures ----
@@ -435,3 +438,11 @@ func union_pos_features() -> int:
     int m1 = int(mixed[1])
     Dyn hv = h.u
     return a + b + int(hv) + c + m1
+
+` ---- block lambdas + scoped-name expressions ----
+func lambda_block_features() -> int:
+    inc := |x|: return x + 1
+    return inc(41)
+
+func scoped_name_features() -> int:
+    return std::atoi("42")

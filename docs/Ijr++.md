@@ -206,8 +206,11 @@ and `\n` (`i\n` means `i = n / i`).
 - Arithmetic: `+ - * / // %`; comparisons `== != < > <= >=`; logic
   `and or not`; ternary `cond ? a : b`.
 - Calls `f(a, b)`, indexing `a[i]`, member access `a.b`, pointer member access
-  `p->&m`, dereference `*p`, lambdas `|x| x * 2` (closures capture by
-  reference), array literals `[1, 2, 3]`, and tuple expressions `(a, b)`.
+  `p->&m`, dereference `*p`, address-of `&x`, lambdas `|x| x * 2` (closures
+  capture by reference; `|x|:` takes a full block), array literals
+  `[1, 2, 3]`, and tuple expressions `(a, b)`.
+- Scoped names are expressions too: `Type::member` (`QObject::connect`,
+  `std::filesystem::exists`, `Qt::AlignCenter`).
 - Allocation: `alloc(T)` (with `else` fallback), `new T(args)`, `delete p`.
 - `str(x)`, `int(x)`, `float(x)`, `bool(x)` conversions and `x.bits()`.
 - `#error` is the current error value inside an `else` arm.

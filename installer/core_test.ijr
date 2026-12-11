@@ -1,0 +1,21 @@
+` core_test.ijr - end-to-end test of the Ijr-Installer core (no GUI).
+` Installs into /tmp/ijr_installer_home from the checkout in IJR_TEST_SRC.
+
+import ijr::core
+
+include <cstdlib>
+
+func main() -> int:
+    char* src = getenv("IJR_TEST_SRC")
+    if src == nullptr:
+        printl("IJR_TEST_SRC not set")
+        return 1
+    str p = "/tmp/ijr_installer_home"
+    int rc = IjrInstall(p, 1, false, p + "/install.log", str(src))
+    if rc != 0:
+        printl("install failed: " + str(rc))
+        return rc
+    if IjrCheck(p) != "Ijr++ is installed here":
+        printl("IjrCheck failed: " + IjrCheck(p))
+        return 10
+    return 0

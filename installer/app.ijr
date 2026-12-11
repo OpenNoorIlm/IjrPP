@@ -1,0 +1,163 @@
+` app.ijr - the Ijr-Installer GUI. Written entirely in Ijr++ (Qt Widgets).
+
+import ijr::core
+
+include <QApplication>
+include <QDialog>
+include <QVBoxLayout>
+include <QHBoxLayout>
+include <QLabel>
+include <QLineEdit>
+include <QCheckBox>
+include <QPushButton>
+include <QDialogButtonBox>
+include <QFileDialog>
+include <QProgressDialog>
+include <QMessageBox>
+include <QDir>
+include <QObject>
+include <thread>
+include <atomic>
+include <cstdlib>
+
+func Style() -> str:
+    str s = ""
+    s = s + "QDialog { background-color: #0f1117; }"
+    s = s + "QLabel { color: #e9ecf5; font-size: 14px; }"
+    s = s + "QLabel#title { font-size: 30px; font-weight: 700; color: #ffffff; }"
+    s = s + "QLabel#sub { color: #8b91a4; font-size: 14px; }"
+    s = s + "QLabel#status { color: #7c5cff; font-size: 12px; }"
+    s = s + "QLabel#hint { color: #6b7280; font-size: 12px; }"
+    s = s + "QLineEdit { background: #171b26; border: 1px solid #2a3042; border-radius: 8px; padding: 10px 12px; color: #e9ecf5; font-size: 14px; selection-background-color: #7c5cff; }"
+    s = s + "QLineEdit:focus { border: 1px solid #7c5cff; }"
+    s = s + "QCheckBox { color: #c8ccda; spacing: 8px; font-size: 14px; }"
+    s = s + "QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid #3a4156; background: #171b26; }"
+    s = s + "QCheckBox::indicator:checked { background: #7c5cff; border: 1px solid #7c5cff; }"
+    s = s + "QPushButton { background: #7c5cff; color: #ffffff; border: none; border-radius: 8px; padding: 10px 18px; font-weight: 600; font-size: 14px; }"
+    s = s + "QPushButton:hover { background: #8a6dff; }"
+    s = s + "QPushButton:pressed { background: #6a4ce0; }"
+    s = s + "QPushButton:disabled { background: #2a3042; color: #6a7080; }"
+    s = s + "QProgressBar { background: #171b26; border: none; border-radius: 6px; min-height: 12px; max-height: 12px; text-align: center; color: transparent; }"
+    s = s + "QProgressBar::chunk { background: #7c5cff; border-radius: 6px; }"
+    s = s + "QMessageBox { background-color: #0f1117; }"
+    s = s + "QMessageBox QLabel { color: #e9ecf5; }"
+    return s
+
+func ReadProgress(str(path)) -> int:
+    FILE* f = fopen(path.c_str(), "r")
+    if f == nullptr:
+        return 0
+    int p = 0
+    fscanf(f, "%d", &p)
+    fclose(f)
+    return p
+
+` Worker thread body: run the install, then flip done.
+func RunInstall(done : std::atomic[bool]*, rc : std::atomic[int]*, str(prefix), int(mode), bool(addPath), str(log), str(source)) -> nothing:
+    *rc = IjrInstall(prefix, mode, addPath, log, source)
+    *done = true
+
+func main() -> int:
+    qApp->&setStyleSheet(QString::fromStdString(Style()))
+
+    QDialog* dlg = new QDialog()
+    dlg->&setWindowTitle("Ijr++ Installer")
+    dlg->&resize(640, 440)
+    QVBoxLayout* lay = new QVBoxLayout(dlg)
+    lay->&setContentsMargins(36, 30, 36, 26)
+    lay->&setSpacing(12)
+
+    QLabel* title = new QLabel("Install Ijr++", dlg)
+    title->&setObjectName("title")
+    lay->&addWidget(title)
+    QLabel* sub = new QLabel("Compiler, package manager and standard library.", dlg)
+    sub->&setObjectName("sub")
+    lay->&addWidget(sub)
+
+    lay->&addSpacing(8)
+    QLabel* pathLbl = new QLabel("Install folder", dlg)
+    lay->&addWidget(pathLbl)
+    QLineEdit* path = new QLineEdit(QDir::homePath() + "/IjrPP", dlg)
+    lay->&addWidget(path)
+
+    QHBoxLayout* row = new QHBoxLayout()
+    QPushButton* browse = new QPushButton("Browse...", dlg)
+    QLabel* status = new QLabel("", dlg)
+    status->&setObjectName("status")
+    row->&addWidget(browse)
+    row->&addWidget(status)
+    row->&addStretch(1)
+    lay->&addLayout(row)
+
+    QCheckBox* clone = new QCheckBox("Clone / update from GitHub", dlg)
+    clone->&setChecked(true)
+    lay->&addWidget(clone)
+    QCheckBox* addPath = new QCheckBox("Add Ijr++ to PATH (~/.bashrc)", dlg)
+    addPath->&setChecked(true)
+    lay->&addWidget(addPath)
+
+    QLabel* hint = new QLabel("The installer builds the compiler and copies jip, libraries and registries.", dlg)
+    hint->&setObjectName("hint")
+    hint->&setWordWrap(true)
+    lay->&addWidget(hint)
+
+    lay->&addStretch(1)
+    QDialogButtonBox* bb = new QDialogButtonBox(dlg)
+    bb->&addButton("Install", QDialogButtonBox::AcceptRole)
+    bb->&addButton("Cancel", QDialogButtonBox::RejectRole)
+    lay->&addWidget(bb)
+
+    QObject::connect(browse, &QPushButton::clicked, dlg, ||: path->&setText(QFileDialog::getExistingDirectory(dlg, "Choose install folder", path->&text())))
+    QObject::connect(path, &QLineEdit::textChanged, dlg, ||: status->&setText(QString::fromStdString(IjrCheck(path->&text().toStdString()))))
+    QObject::connect(bb, &QDialogButtonBox::accepted, dlg, &QDialog::accept)
+    QObject::connect(bb, &QDialogButtonBox::rejected, dlg, &QDialog::reject)
+    status->&setText(QString::fromStdString(IjrCheck(path->&text().toStdString())))
+
+    ` headless mode: IJR_INSTALLER_AUTORUN=<prefix> skips the dialog/messages
+    char* autoRun = getenv("IJR_INSTALLER_AUTORUN")
+    int dlgRc = 0
+    if autoRun != nullptr:
+        dlgRc = QDialog::Accepted
+    else:
+        dlgRc = dlg->&exec()
+    str prefix = path->&text().toStdString()
+    int mode = 1
+    if clone->&isChecked():
+        mode = 0
+    bool wantPath = addPath->&isChecked()
+    str source = QDir::currentPath().toStdString()
+    if autoRun != nullptr:
+        prefix = str(autoRun)
+        mode = 1
+        wantPath = false
+    delete dlg
+    if dlgRc != QDialog::Accepted:
+        return 0
+
+    str log = prefix + "/install.log"
+    QProgressDialog* pd = new QProgressDialog("Installing Ijr++...", "", 0, 100)
+    pd->&setWindowTitle("Ijr++ Installer")
+    pd->&setWindowModality(Qt::WindowModal)
+    pd->&setMinimumDuration(0)
+    pd->&setAutoClose(false)
+    pd->&show()
+
+    std::atomic[bool] done = false
+    std::atomic[int] rc = 0
+    std::thread* t = new std::thread(RunInstall, &done, &rc, prefix, mode, wantPath, log, source)
+    while not done:
+        QApplication::processEvents()
+        pd->&setValue(ReadProgress(log + ".progress"))
+    t->&join()
+    pd->&close()
+    delete pd
+    delete t
+
+    int code = rc
+    if autoRun == nullptr:
+        if code == 0:
+            QMessageBox::information(nullptr, "Ijr++ Installer", QString::fromStdString("Installed into " + prefix + "\n\nRun: source " + prefix + "/env.sh"))
+        else:
+            QMessageBox::warning(nullptr, "Ijr++ Installer", QString::fromStdString("Installation failed (code " + str(code) + ").\nSee " + log))
+    exit(code)
+    return code
