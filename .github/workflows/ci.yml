@@ -38,7 +38,7 @@ jobs:
           make test sema codegen module importmerge e2e \
                internal-error external-error compile testbench fromimport \
                brute leak-check leak-check-internal clean-check jip-test \
-               libraries-test
+               libraries-test teacher-test
 
   qt:
     runs-on: ubuntu-latest
@@ -63,4 +63,4 @@ jobs:
         run: make
 
       - name: Qt projects and the installer
-        run: make qt-test installer-test
+        run: make qt-test installer-test teacher

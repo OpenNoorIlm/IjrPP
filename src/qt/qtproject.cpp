@@ -85,9 +85,11 @@ void write_qt_project(const QtProjectOpts& o) {
 
     // ---- Qt bootstrap ----
     if (o.qml) {
+        std::string qi = (o.qt_version == "5")
+            ? std::string("import QtQuick 2.15\nimport QtQuick.Window 2.15\n\n")
+            : std::string("import QtQuick\nimport QtQuick.Window\n\n");
         write_file(o.project_dir + "/qml/main.qml",
-            "import QtQuick\n"
-            "import QtQuick.Window\n\n"
+            qi +
             "Window {\n"
             "    visible: true\n"
             "    width: 640\n"
@@ -108,13 +110,20 @@ void write_qt_project(const QtProjectOpts& o) {
         write_file(o.project_dir + "/src/main.cpp",
             "#include <QGuiApplication>\n"
             "#include <QQmlApplicationEngine>\n"
+            "#include <QQmlContext>\n"
+            "#include <QObject>\n"
             "#include <QUrl>\n"
             "#include \"generated.hpp\"\n\n"
+            "// $QML functions are exposed to QML as methods of the `ijr` object.\n"
+            "QObject* ijr_qml_bridge();\n\n"
             "int main(int argc, char** argv) {\n"
             "    QGuiApplication app(argc, argv);\n"
             "    int rc = ijr_main();          // the Ijr++ entry point\n"
             "    if (rc != 0) return rc;\n"
             "    QQmlApplicationEngine engine;\n"
+            "    QObject* ijrBridge = ijr_qml_bridge();\n"
+            "    ijrBridge->setParent(&app);\n"
+            "    engine.rootContext()->setContextProperty(\"ijr\", ijrBridge);\n"
             "    engine.load(QUrl(QStringLiteral(\"qrc:/qml/main.qml\")));\n"
             "    if (engine.rootObjects().isEmpty()) return 1;\n"
             "    return app.exec();\n"
@@ -201,7 +210,7 @@ void write_qt_project(const QtProjectOpts& o) {
     cmake += "project(" + name + " LANGUAGES CXX)\n\n";
     cmake += "set(CMAKE_CXX_STANDARD 17)\n";
     cmake += "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n";
-    if (o.qml) cmake += "set(CMAKE_AUTORCC ON)\n";
+    if (o.qml) cmake += "set(CMAKE_AUTOMOC ON)\nset(CMAKE_AUTORCC ON)\n";
     else if (!o.console) cmake += "set(CMAKE_AUTOMOC ON)\nset(CMAKE_AUTOUIC ON)\nset(CMAKE_AUTOUIC_SEARCH_PATHS ${CMAKE_CURRENT_SOURCE_DIR}/ui)\n";
     cmake += "\n# Qt installation hint (from --qt-folder)\n";
     cmake += cmake_qt_find(o, components) + "\n";

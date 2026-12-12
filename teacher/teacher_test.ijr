@@ -1,0 +1,29 @@
+` teacher_test.ijr - command-line test of the Ijr-Teacher backend (no GUI).
+
+import ijr::lib
+
+func main() -> int:
+    if LessonCount() != 9:
+        printl("lesson count")
+        return 1
+    if LessonTitle(0) != "Basics":
+        printl("lesson title")
+        return 2
+    if LessonStarter(0).size() == 0 or LessonBody(0).size() == 0:
+        printl("lesson content")
+        return 3
+    if Recommend("x += 1").find("Compound") == std::string::npos:
+        printl("recommend")
+        return 4
+    str result = RunCode("func main() -> int:\n    printl(1 + 2)\n    return 0\n")
+    if result.find("3") == std::string::npos:
+        printl("run code: " + result)
+        return 5
+    str err = CheckCode("func main() -> int:\n    @@@\n")
+    if err.find("error") == std::string::npos:
+        printl("check code: " + err)
+        return 6
+    if SdkInfo().size() == 0:
+        printl("sdk info")
+        return 7
+    return 0

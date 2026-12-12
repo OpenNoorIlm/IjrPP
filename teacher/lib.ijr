@@ -1,0 +1,239 @@
+` teacher.ijr - the Ijr++ teacher backend.
+` The QML UI calls the $QML functions below as `ijr.<name>(...)`.
+` It can also be used from the command line (see teacher_test.ijr).
+
+include <cstdio>
+include <cstdlib>
+include <filesystem>
+include <fstream>
+
+` ---------------- small helpers ----------------
+
+func IsWindows() -> bool:
+    char* os = getenv("OS")
+    if os == nullptr:
+        return false
+    return str(os).find("Windows") != std::string::npos
+
+func NullDev() -> str:
+    if IsWindows():
+        return "NUL"
+    return "/dev/null"
+
+func TempDir() -> str:
+    if IsWindows():
+        char* tmp = getenv("TEMP")
+        if tmp != nullptr:
+            return str(tmp) + "\\ijr_teacher"
+    return "/tmp/ijr_teacher"
+
+func Q(str(s)) -> str:
+    if IsWindows():
+        return "\"" + s + "\""
+    str r = "'"
+    for (int i = 0; i < s.size(); i++):
+        if s.substr(i, 1) == "'":
+            r = r + "'\\''"
+        else:
+            r = r + s.substr(i, 1)
+    return r + "'"
+
+func Exists(str(path)) -> bool:
+    return std::filesystem::exists(path)
+
+func ReadAll(str(path)) -> str:
+    std::ifstream* f = new std::ifstream(path)
+    if not f->&good():
+        delete f
+        return ""
+    str line = ""
+    str r = ""
+    while std::getline(*f, line):
+        r = r + line + "\n"
+    f->&close()
+    delete f
+    return r
+
+func WriteAll(str(path), str(text)) -> nothing:
+    FILE* f = fopen(path.c_str(), "w")
+    if f == nullptr:
+        return
+    fprintf(f, "%s", text.c_str())
+    fclose(f)
+
+func RunTo(str(cmd), str(outfile), bool(append)) -> int:
+    str redir = " > "
+    if append:
+        redir = " >> "
+    return system((cmd + redir + Q(outfile) + " 2>&1").c_str())
+
+` ---------------- compiler discovery ----------------
+
+func CompilerPath() -> str:
+    char* env = getenv("IJR_COMPILER")
+    if env != nullptr:
+        return str(env)
+    str find = "command -v ijr"
+    if IsWindows():
+        find = "where ijr"
+    if system((find + " >" + NullDev() + " 2>&1").c_str()) == 0:
+        return "ijr"
+    if Exists("./ijr-compile"):
+        return "./ijr-compile"
+    if Exists("./ijr-parse"):
+        return "./ijr-parse"
+    char* home = getenv("HOME")
+    if home != nullptr and Exists(str(home) + "/IjrPP/bin/ijr"):
+        return str(home) + "/IjrPP/bin/ijr"
+    return "ijr"
+
+` Pick the SIMD SDK that matches this CPU (x86: AMD/Intel; else none).
+func SdkRecommendation() -> str:
+    if IsWindows():
+        return "none"
+    str cpu = ReadAll("/proc/cpuinfo")
+    if cpu.find("AuthenticAMD") != std::string::npos:
+        return "amd"
+    if cpu.find("GenuineIntel") != std::string::npos:
+        return "intel"
+    if cpu.find("CPU implementer") != std::string::npos:
+        return "arm"
+    return "none"
+
+` ---------------- the $QML API ----------------
+
+$QML func CompilerInfo() -> str:
+    std::filesystem::create_directories(TempDir())
+    str outp = TempDir() + "/version.txt"
+    str cc = CompilerPath()
+    RunTo(cc + " --version", outp, false)
+    str v = ReadAll(outp)
+    if v.size() == 0:
+        return "compiler not found (tried " + cc + ")"
+    return v
+
+$QML func SdkInfo() -> str:
+    return SdkRecommendation()
+
+` Compile (and run) a snippet. Returns the compiler output plus the run output.
+func Exec(str(code), bool(check_only)) -> str:
+    str dir = TempDir()
+    std::filesystem::create_directories(dir)
+    str src = dir + "/snippet.ijr"
+    str bin = dir + "/snippet"
+    if IsWindows():
+        bin = bin + ".exe"
+    str outp = dir + "/out.txt"
+    WriteAll(src, code)
+    if Exists(bin):
+        std::filesystem::remove(bin)
+    str cc = CompilerPath()
+    str cmd = ""
+    if check_only:
+        cmd = cc + " --check " + Q(src)
+    else:
+        cmd = cc + " " + Q(src) + " -o " + Q(bin)
+        if code.find("SIMD") != std::string::npos:
+            cmd = cmd + " --simd-sdk " + SdkRecommendation()
+    int rc = RunTo(cmd, outp, false)
+    if check_only or rc != 0:
+        return ReadAll(outp)
+    RunTo(Q(bin) + " < " + NullDev(), outp, true)
+    return ReadAll(outp)
+
+$QML func RunCode(str(code)) -> str:
+    return Exec(code, false)
+
+$QML func CheckCode(str(code)) -> str:
+    return Exec(code, true)
+
+` ---------------- recommendations ----------------
+
+func Has(str(s), str(sub)) -> bool:
+    return s.find(sub) != std::string::npos
+
+$QML func Recommend(str(code)) -> str:
+    if code.size() == 0:
+        return "Type some code first."
+    str r = ""
+    if Has(code, "+=") or Has(code, "-=") or Has(code, "*=") or Has(code, "/="):
+        r = r + "- Compound assignment is not supported: write x = x + 1.\n"
+    if Has(code, ";"):
+        r = r + "- No semicolons needed: one statement per line.\n"
+    if Has(code, "elif"):
+        r = r + "- Use `else if`, not `elif`.\n"
+    if Has(code, "def "):
+        r = r + "- Use `func name(params) -> ret:`, not `def`.\n"
+    if Has(code, "let ") or Has(code, "var "):
+        r = r + "- Prefer `x := value` or `x : Type = value`.\n"
+    if Has(code, "<int>") or Has(code, "<str>") or Has(code, "<float>"):
+        r = r + "- Generics use square brackets: Box[int], not Box<int>.\n"
+    if Has(code, "#") and not Has(code, "#error"):
+        r = r + "- Comments are backticks (`), not # (only #error uses #).\n"
+    if Has(code, "printf(") and not Has(code, "include <cstdio>"):
+        r = r + "- printf needs `include <cstdio>` (or just use printl).\n"
+    if Has(code, "std::cout") and not Has(code, "include <iostream>"):
+        r = r + "- std::cout needs `include <iostream>`.\n"
+    if Has(code, "{\n"):
+        r = r + "- Blocks are indentation-based: end the line with `:` and indent.\n"
+    if Has(code, "while true:") and not Has(code, "break"):
+        r = r + "- `while true:` without a break loops forever.\n"
+    if r.size() == 0:
+        r = "Looks good - compile it and see."
+    return r
+
+` ---------------- lessons ----------------
+
+func L(str(s)) -> str:
+    return s + "\n"
+
+$QML func LessonCount() -> int:
+    return 9
+
+$QML func LessonTitle(int(i)) -> str:
+    array[str] t = ["Basics", "Types and operators", "Control flow", "Functions", "Classes", "Errors", "Generics", "SIMD", "Compiling and jip"]
+    if i < 0 or i >= t.size():
+        return ""
+    return t[i]
+
+$QML func LessonBody(int(i)) -> str:
+    if i == 0:
+        return L("A program is lines and indentation.") + L("A line ending in `:` opens a block; everything indented below it belongs to that block.") + L("") + L("` backtick comments run to the end of the line.") + L("print writes without a newline, printl adds one.") + L("") + L("Every program starts at main, which returns an int exit code.")
+    if i == 1:
+        return L("Built-in types: int, float, str, bool, array[T], T* pointers,") + L("plus Dyn (dynamic), Any (anything), IjrBig (arbitrary width) and SIMD::T.") + L("") + L("Variables: x := 10 (infer), x : int = 10, int x = 10.") + L("Operators: + - * / // %, comparisons, and/or/not, and cond ? a : b.") + L("") + L("Fixed widths: n := 3 b'8 (int8), big := 1 b'IDK (IjrBig).")
+    if i == 2:
+        return L("if / else if / else, while, two kinds of for:") + L("") + L("for (int i = 0; i < n; i++):   ` C-style") + L("for x in xs:                  ` range-based") + L("") + L("break and continue work inside loops.")
+    if i == 3:
+        return L("func name(Type(param), other : Type) -> Ret:") + L("Params may be $const, ref, out, grouped T@(a,b), defaulted or variadic (...).") + L("Multiple returns: return a, b  and  (x, y) := f().") + L("Named returns: -> (int(q), int(r)) with a bare return.") + L("An expression body works too: func sq(int(x)) -> int: x * x")
+    if i == 4:
+        return L("class Name(params):  - params become fields.") + L("Methods take exactly one `child: self`; call them self.m().") + L("inherits: Base (multiple bases allowed), InMySelf constructor, Del destructor.") + L("static members, properties (property x: int get: ... set(v): ...)") + L("and signals (signal clicked: int / emit clicked(x)).")
+    if i == 5:
+        return L("Declare an exception: ERROR class Bad(int(code)) -> str:") + L("Throw it: call @ERROR Bad(3)") + L("Guard a function with @Risk Try, catch with:  expr else (arm)") + L("Inside the arm, #error is the caught message.")
+    if i == 6:
+        return L("Type generics:     temp@type[T] class Box(...)") + L("Value generics:    temp@int[N] class Fixed()") + L("                   temp@value[V] func f()") + L("Use them with square brackets: Box[int], Fixed[7], f[3]().")
+    if i == 7:
+        return L("SIMD::T is a lane vector of T (SIMD::IDK = dynamic element).") + L("Scalars broadcast: a : SIMD::int = 2") + L("Elementwise + - * /, lane access a[i], $SIMD bindings.") + L("") + L("This machine's SDK: " + SdkRecommendation()) + L("The teacher compiles your SIMD code with --simd-sdk " + SdkRecommendation() + " so it lowers to real hardware instructions.")
+    if i == 8:
+        return L("ijr-compile prog.ijr [-o out] [-O2] [--fast] [--debug] [--simd-sdk amd|intel|arm|riscv|none]") + L("ijr-parse --check|--dump-ast|--emit-cpp prog.ijr") + L("Qt: --qt-project [--inbuilt-qt --qt-folder DIR | --outbuild-qt] [--qt-qml]") + L("Packages: jip install ijr::math | cpp::fmt | url::cpp::<url>") + L("Libraries: import ijr::math, ijr::str, ijr::collections")
+    return "No such lesson."
+
+$QML func LessonStarter(int(i)) -> str:
+    if i == 0:
+        return "func main() -> int:\n    printl(\"Hello, Ijr++!\")\n    return 0\n"
+    if i == 1:
+        return "func main() -> int:\n    x := 10\n    y : float = 2.5\n    array[int] xs = [1, 2, 3]\n    printl(x, \" \", y, \" \", xs[1])\n    return 0\n"
+    if i == 2:
+        return "func main() -> int:\n    for (int i = 0; i < 5; i++):\n        if i == 3:\n            break\n        printl(i)\n    return 0\n"
+    if i == 3:
+        return "func add(int(a), int(b)) -> int:\n    return a + b\n\nfunc divmod(int(a), int(b)) -> (int(q), int(r)):\n    q = a / b\n    r = a - q * b\n    return\n\nfunc main() -> int:\n    printl(add(2, 3))\n    (q, r) := divmod(17, 5)\n    printl(q, \" \", r)\n    return 0\n"
+    if i == 4:
+        return "class Counter(int(n)):\n    Public func bump(child: self) -> int:\n        self.n = self.n + 1\n        return self.n\n\nfunc main() -> int:\n    Counter c(0)\n    c.bump()\n    printl(c.bump())\n    return 0\n"
+    if i == 5:
+        return "ERROR class Bad(int(code)) -> str:\n    Public func InMySelf(child: self, int(code)) -> str:\n        return f\"bad {code}\"\n\n@Risk\nTry func risky(int(n)) -> int:\n    if n < 0:\n        call @ERROR Bad(n)\n    return n\n\nfunc main() -> int:\n    printl(risky(3) else (return -1))\n    return risky(-3) else (return 0)\n"
+    if i == 6:
+        return "temp@type[T] class Box(int(value)):\n    Public func get(child: self) -> T:\n        return self.value\n\ntemp@int[N] func triple() -> int:\n    return N * 3\n\nfunc main() -> int:\n    Box[int] b\n    b.value = 14\n    printl(b.get(), \" \", triple[3]())\n    return 0\n"
+    if i == 7:
+        return "func main() -> int:\n    a : SIMD::int = 2\n    b : SIMD::int = 40\n    c := a + b\n    printl(c)\n    $SIMD d := 7\n    printl(d * 6)\n    return 0\n"
+    if i == 8:
+        return "func main() -> int:\n    printl(\"compile me with ijr-compile!\")\n    return 0\n"
+    return ""

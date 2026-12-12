@@ -636,6 +636,23 @@ func main() -> int:
 ./ijr-compile app.ijr --cmake -o build/app
 ```
 
+In Qt Quick projects (`--qt-qml`), functions marked `$QML` are callable from
+the QML side as methods of the `ijr` object:
+
+```ijr
+$QML func greet(str(name)) -> str:
+    return "Hello, " + name + "!"
+```
+
+```qml
+Text { text: ijr.greet("QML") }
+```
+
+Supported types are `str` (`QString`), `int`, `bool`, `float` (`double`) and
+`array[str]` (`QStringList`). The compiler generates the `IjrQmlBridge` class
+and the Qt bootstrap installs it as the `ijr` context property. See
+`teacher/` for a complete app built this way (Ijr++ backend + QML UI).
+
 ---
 
 ## 17. Package manager: jip
@@ -969,6 +986,7 @@ src/main.cpp  the CLI driver
 tests/        grammar, sema, codegen, module, e2e, brute, tb
 libraries/    the Ijr++ standard library catalog
 installer/    the Ijr-Installer (written in Ijr++)
+teacher/      the Ijr-Teacher (Ijr++ backend + QML UI)
 libs/         package registries
 benchmarks/   Ijr++ vs hand-written C++ benchmarks
 examples/     small sample programs

@@ -37,3 +37,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - `libraries/` standard library catalog (`math`, `str`, `collections`).
 - `installer/`: the Ijr-Installer (written in Ijr++), with install, update
   (against `.ver` metadata, offline-safe) and remove.
+- `$QML` functions are exposed to QML through a generated `IjrQmlBridge` in
+  Qt Quick projects.
+- `teacher/`: the Ijr-Teacher - lessons, code execution and recommendations in
+  Ijr++, with a QML UI.
+- Built-in I/O: `print`/`printl` (variadic), `input`, `inputl`, `input_int`,
+  `input_float`.
+- `main(args : array[str])` gives command-line arguments to the entry point.

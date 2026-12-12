@@ -253,6 +253,11 @@ void Parser::parse_top_decl() {
             advance(); advance();
             if (prog) prog->uses_simd = true;
             decors.push_back("simd");
+        } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
+                   peek(1).text == "QML") {
+            // $QML : expose this function to QML (Qt Quick projects).
+            advance(); advance();
+            decors.push_back("qml");
         } else break;
         skip_newlines();
     }

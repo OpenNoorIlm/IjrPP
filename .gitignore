@@ -21,3 +21,4 @@ jit_*.cpp
 # local session logs
 /Chats/
 /ijr-installer
+/ijr-teacher

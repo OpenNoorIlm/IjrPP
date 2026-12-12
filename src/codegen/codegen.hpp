@@ -23,6 +23,9 @@ public:
 
     // Set the SIMD SDK target (amd, intel, riscv, arm, none)
     void set_simd_sdk(const std::string& simd_sdk);
+
+    // Expose $QML functions to QML (Qt Quick projects).
+    void set_qml_bridge(bool on);
 private:
     std::ostringstream out;
     std::string simd_sdk;  // --simd-sdk target (amd, intel, riscv, arm, none)
@@ -35,6 +38,7 @@ private:
     // Named returns of the function currently being emitted (bare `return`).
     const std::vector<ParamNode>* named_rets_ = nullptr;
     bool simd_func_ = false;   // current function is $SIMD (hint loop vectorization)
+    bool qml_bridge_ = false;  // emit the QML bridge for $QML functions
 
     void pad();
     void line(const std::string& s);
@@ -56,6 +60,7 @@ private:
     void emit_big_runtime();
     void emit_signal_runtime();
     void emit_simd_runtime();
+    void emit_qml_bridge(Program& prog);
 };
 
 } // namespace Ijr

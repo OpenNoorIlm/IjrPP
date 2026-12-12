@@ -1,0 +1,6 @@
+` app.ijr - the Qt/QML entry point of the Ijr-Teacher.
+` The QML UI calls the $QML functions defined in lib.ijr as `ijr.<name>()`.
+import ijr::lib
+
+func main() -> int:
+    return 0

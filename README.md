@@ -184,6 +184,36 @@ application with a QML window instead of widgets), and `--release` (default) /
 Outside Qt mode, `--cmake` writes a plain CMake project (`CMakeLists.txt`,
 `main.cpp`, `README.md`) to the output directory instead of compiling.
 
+### $QML functions
+
+In Qt Quick projects, functions marked `$QML` are exposed to QML as methods of
+the `ijr` context object:
+
+```ijr
+$QML func greet(str(name)) -> str:
+    return "Hello, " + name + "!"
+
+$QML func add(int(a), int(b)) -> int:
+    return a + b
+```
+
+```qml
+Text { text: ijr.greet("QML") + " " + ijr.add(2, 3) }
+```
+
+Supported types are `str` (`QString`), `int`, `bool`, `float` (`double`) and
+`array[str]` (`QStringList`). The compiler emits the bridge (`IjrQmlBridge`)
+and the Qt project wires it up as the `ijr` context property.
+
+### Ijr-Teacher
+
+`teacher/` is a learning app built exactly this way: the backend (lessons,
+code execution through the compiler, recommendations) is Ijr++ in
+`teacher/lib.ijr`, and the UI is QML in `teacher/main.qml`.
+
+    make teacher        # builds ./ijr-teacher
+    make teacher-test   # backend tests
+
 ## Standard library
 
 `libraries/` is the Ijr++ standard library catalog (see

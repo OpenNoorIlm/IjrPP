@@ -15,6 +15,10 @@ void CodeGen::set_simd_sdk(const std::string& sdk) {
     simd_sdk = sdk;
 }
 
+void CodeGen::set_qml_bridge(bool on) {
+    qml_bridge_ = on;
+}
+
 // Map an Ijr++ TypeNode to a C++ type string.
 std::string CodeGen::type_to_str(const TypeNode& t) {
     if (t.names.empty()) return "void";
@@ -278,6 +282,8 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
 
     // Free funcs
     for (auto& f : prog.free_funcs) emit_func(*f, "");
+
+    if (qml_bridge_) emit_qml_bridge(prog);
 
     return out.str();
 }
@@ -1215,4 +1221,117 @@ inline int bits(const IjrBig& a) { return a.bits(); }
 }
 )CPP";
 }
+// ---------------- QML bridge ----------------
+// $QML functions are exposed to QML as methods of the `ijr` context property.
+// Only QML-friendly types are supported (str/int/bool/float/array[str]).
+
+static std::string qml_param_type(const TypeNode& t) {
+    if (t.names.empty()) return "";
+    const std::string& n = t.names[0];
+    if (n == "str") return "const QString&";
+    if (n == "int") return "int";
+    if (n == "bool") return "bool";
+    if (n == "float") return "double";
+    if (n == "array" && !t.generics.empty() && !t.generics[0]->names.empty() &&
+        t.generics[0]->names[0] == "str") return "const QStringList&";
+    return "";
+}
+
+static std::string qml_arg(const TypeNode& t, const std::string& name) {
+    const std::string& n = t.names[0];
+    if (n == "str") return name + ".toStdString()";
+    if (n == "float") return "(float)" + name;
+    if (n == "array") return "ijr_qml_detail::to_vec(" + name + ")";
+    return name;
+}
+
+static std::string qml_ret_type(const TypeNode& t) {
+    if (t.names.empty()) return "void";
+    const std::string& n = t.names[0];
+    if (n == "void" || n == "nothing") return "void";
+    if (n == "str") return "QString";
+    if (n == "int") return "int";
+    if (n == "bool") return "bool";
+    if (n == "float") return "double";
+    if (n == "array" && !t.generics.empty() && !t.generics[0]->names.empty() &&
+        t.generics[0]->names[0] == "str") return "QStringList";
+    return "";
+}
+
+static std::string qml_ret_expr(const TypeNode& t, const std::string& expr) {
+    const std::string& n = t.names[0];
+    if (n == "str") return "QString::fromStdString(" + expr + ")";
+    if (n == "float") return "(double)(" + expr + ")";
+    if (n == "array") return "ijr_qml_detail::to_list(" + expr + ")";
+    return expr;
+}
+
+void CodeGen::emit_qml_bridge(Program& prog) {
+    out << "\n// ---- QML bridge: $QML functions are callable as ijr.<name>() ----\n";
+    out << "#include <QObject>\n#include <QString>\n#include <QStringList>\n\n";
+    out << R"CPP(namespace ijr_qml_detail {
+inline std::vector<std::string> to_vec(const QStringList& l) {
+    std::vector<std::string> v;
+    for (const auto& s : l) v.push_back(s.toStdString());
+    return v;
+}
+inline QStringList to_list(const std::vector<std::string>& v) {
+    QStringList l;
+    for (const auto& s : v) l << QString::fromStdString(s);
+    return l;
+}
+}
+
+class IjrQmlBridge : public QObject {
+    Q_OBJECT
+public:
+    explicit IjrQmlBridge(QObject* parent = nullptr) : QObject(parent) {}
+)CPP";
+
+    for (auto& f : prog.free_funcs) {
+        bool is_qml = false;
+        for (auto& d : f->decorators) if (d == "qml") is_qml = true;
+        if (!is_qml || f->name == "main") continue;
+
+        // Flatten grouped params (T@(a,b)) into individual (type, name) pairs.
+        std::vector<std::pair<const TypeNode*, std::string>> ps;
+        bool skip = false;
+        for (auto& p : f->params) {
+            if (p.is_variadic || p.is_ref || p.is_const || p.kind == ParamKind::Self) { skip = true; break; }
+            if (p.kind == ParamKind::Grouped) {
+                for (auto& g : p.group) ps.push_back({&p.type, g});
+            } else {
+                ps.push_back({&p.type, p.name});
+            }
+        }
+        std::string rt = qml_ret_type(f->ret);
+        if (skip || rt.empty()) {
+            out << "    // $QML " << f->name << " skipped (unsupported signature)\n";
+            continue;
+        }
+        std::string params, args;
+        bool bad = false;
+        for (size_t i = 0; i < ps.size(); ++i) {
+            std::string pt = qml_param_type(*ps[i].first);
+            if (pt.empty()) { bad = true; break; }
+            std::string pn = ps[i].second.empty() ? ("a" + std::to_string(i)) : ps[i].second;
+            if (i) { params += ", "; args += ", "; }
+            params += pt + " " + pn;
+            args += qml_arg(*ps[i].first, pn);
+        }
+        if (bad) {
+            out << "    // $QML " << f->name << " skipped (unsupported parameter type)\n";
+            continue;
+        }
+        std::string call = "::" + f->name + "(" + args + ")";
+        out << "    Q_INVOKABLE " << rt << " " << f->name << "(" << params << ") {\n";
+        if (rt == "void") out << "        " << call << ";\n";
+        else out << "        return " << qml_ret_expr(f->ret, call) << ";\n";
+        out << "    }\n";
+    }
+
+    out << "};\n\nQObject* ijr_qml_bridge() { return new IjrQmlBridge(); }\n\n";
+    out << "#include \"generated.moc\"\n";
+}
+
 } // namespace Ijr

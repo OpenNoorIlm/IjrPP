@@ -70,7 +70,7 @@ std::string cache_root() {
     return "/tmp/ijr-cache";
 }
 
-std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const std::string& simd_sdk) {
+std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const std::string& simd_sdk, bool qml_bridge = false) {
     Ijr::ModuleResolver mr;
     mr.resolve(prog, source_dir);
     std::vector<std::string> includes;
@@ -86,6 +86,7 @@ std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const st
     Ijr::CodeGen cg;
     cg.set_preamble_includes(includes);
     cg.set_simd_sdk(simd_sdk);
+    cg.set_qml_bridge(qml_bridge);
     return cg.emit(prog);
 }
 
@@ -144,7 +145,7 @@ int do_compile(const std::string& fname, const std::string& source_dir,
     using clock = std::chrono::steady_clock;
     auto t0 = clock::now();
 
-    std::string cpp = emit_cpp(prog, source_dir, o.simd_sdk);
+    std::string cpp = emit_cpp(prog, source_dir, o.simd_sdk, o.qt_qml);
     std::string out = o.output.empty() ? strip_ext(base_name(fname)) : o.output;
 
     // ---- native Qt project modes ----
@@ -373,6 +374,10 @@ int main(int argc, char** argv) {
         const std::string& a = args[i];
         if (a == "--internal-error") want_internal = true;
         else if (a == "--external-error") want_external = true;
+        else if (a == "--check")      action = Action::Check;
+        else if (a == "--dump-ast")   action = Action::DumpAst;
+        else if (a == "--emit-cpp")   action = Action::EmitCpp;
+        else if (a == "--resolve")    action = Action::Resolve;
         else if (a == "-o") {
             if (i + 1 >= args.size()) { std::cerr << "-o needs an argument\n"; return 1; }
             copts.output = args[++i];
@@ -520,7 +525,7 @@ int main(int argc, char** argv) {
                           << (prog->classes.size() + prog->error_classes.size() + prog->datas.size()
                               + prog->free_funcs.size()) << " top-level decls)\n";
             } else if (action == Action::EmitCpp) {
-                std::cout << emit_cpp(*prog, dir_of(fname), copts.simd_sdk);
+                std::cout << emit_cpp(*prog, dir_of(fname), copts.simd_sdk, copts.qt_qml);
             } else if (want_internal || want_external) {
                 Ijr::SemanticChecker sema;
                 sema.check(*prog);

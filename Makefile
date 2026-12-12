@@ -244,6 +244,21 @@ simd-test: ijr-compile
 	  echo "SIMD OK (portable path; no x86 asm check)"; \
 	fi
 
+# Ijr-Teacher: the learning GUI (Ijr++ backend + QML UI).
+teacher: ijr-compile
+	@set -e; rm -rf /tmp/ijr_teacher_proj; \
+	./ijr-compile teacher/app.ijr --outbuild-qt --qt-qml --qt-version 5 --qt-name IjrTeacher -o /tmp/ijr_teacher_proj >/dev/null; \
+	cp teacher/main.qml /tmp/ijr_teacher_proj/qml/main.qml; \
+	cmake -S /tmp/ijr_teacher_proj -B /tmp/ijr_teacher_proj/build >/dev/null; \
+	cmake --build /tmp/ijr_teacher_proj/build -j; \
+	cp /tmp/ijr_teacher_proj/build/IjrTeacher ijr-teacher; \
+	echo "TEACHER OK (./ijr-teacher)"
+
+teacher-test: ijr-compile
+	@set -e; ./ijr-compile teacher/teacher_test.ijr -o /tmp/ijr_teacher_test >/dev/null; \
+	IJR_COMPILER="$(CURDIR)/ijr-compile" /tmp/ijr_teacher_test; \
+	echo "TEACHER TEST OK"
+
 vulkan: ijr-compile
 	@set -e; \
 	echo "=== build C++ Vulkan testbench ==="; \
@@ -259,4 +274,4 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test
