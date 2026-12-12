@@ -9,6 +9,7 @@
 include <cstdio>
 include <cstdlib>
 include <filesystem>
+include <fstream>
 
 func IsWindows() -> bool:
     char* os = getenv("OS")
@@ -60,6 +61,90 @@ func Exists(str(path)) -> bool:
 
 func MakeDirs(str(path)) -> nothing:
     std::filesystem::create_directories(path)
+
+func NullDev() -> str:
+    if IsWindows():
+        return "NUL"
+    return "/dev/null"
+
+` First line of a file ("" when missing).
+func ReadLine(str(path)) -> str:
+    std::ifstream* f = new std::ifstream(path)
+    str line = ""
+    if f->&good():
+        std::getline(*f, line)
+    f->&close()
+    delete f
+    return line
+
+` Metadata folder: <prefix>/.ver/{version,commit}
+func VersionDir(str(prefix)) -> str:
+    return Join(prefix, ".ver")
+
+func WriteVer(str(prefix), str(src), str(log)) -> nothing:
+    str d = VersionDir(prefix)
+    MakeDirs(d)
+    str v = ReadLine(Join(src, "VERSION"))
+    if v.size() == 0:
+        v = "unknown"
+    FILE* f = fopen(Join(d, "version").c_str(), "w")
+    if f != nullptr:
+        fprintf(f, "%s\n", v.c_str())
+        fclose(f)
+    str tmp = Join(d, "commit.tmp")
+    if Run(log, "git -C " + Q(src) + " rev-parse --short HEAD > " + Q(tmp) + " 2>" + NullDev()) == 0:
+        str c = ReadLine(tmp)
+        FILE* cf = fopen(Join(d, "commit").c_str(), "w")
+        if cf != nullptr:
+            fprintf(cf, "%s\n", c.c_str())
+            fclose(cf)
+    Info(log, "wrote " + d + " (version " + v + ")")
+
+` Compare the installed commit with GitHub.
+` 0 = up to date, 1 = update available, 2 = offline / unknown.
+func CheckUpdate(str(prefix), str(source), str(log)) -> int:
+    str d = VersionDir(prefix)
+    MakeDirs(d)
+    str src = Join(prefix, "src")
+    if not Exists(Join(src, ".git")):
+        src = source
+    str remoteFile = Join(d, "remote.tmp")
+    if Run(log, "git ls-remote https://github.com/OpenNoorIlm/IjrPP.git HEAD > " + Q(remoteFile) + " 2>" + NullDev()) != 0:
+        return 2
+    str remote = ReadLine(remoteFile)
+    str local = ReadLine(Join(d, "commit"))
+    if local.size() == 0 or remote.size() < local.size():
+        return 2
+    if remote.substr(0, local.size()) == local:
+        return 0
+    return 1
+
+` Remove everything the installer manages under prefix.
+func IjrRemove(str(prefix), str(log)) -> int:
+    ResetLog(log)
+    Step(log, 1, 3, "Removing binaries")
+    std::filesystem::remove_all(Join(prefix, "bin"))
+    Step(log, 2, 3, "Removing libraries and metadata")
+    std::filesystem::remove_all(Join(prefix, "libraries"))
+    std::filesystem::remove_all(Join(Join(prefix, "libs"), "registry"))
+    if std::filesystem::is_directory(Join(prefix, "libs")) and std::filesystem::is_empty(Join(prefix, "libs")):
+        std::filesystem::remove(Join(prefix, "libs"))
+    std::filesystem::remove_all(Join(prefix, "stdlib"))
+    std::filesystem::remove_all(Join(prefix, "src"))
+    std::filesystem::remove_all(VersionDir(prefix))
+    std::filesystem::remove_all(Join(prefix, "env.sh"))
+    std::filesystem::remove_all(Join(prefix, "env.bat"))
+    Step(log, 3, 3, "Cleaning up")
+    Info(log, "DONE: removed Ijr++ from " + prefix)
+    Info(log, "Note: the PATH lines in ~/.bashrc (if any) were left untouched")
+    ` the log lives inside the prefix: drop it last, then the folder itself
+    std::filesystem::remove_all(Join(prefix, "install.log"))
+    std::filesystem::remove_all(Join(prefix, "install.log.progress"))
+    std::filesystem::remove_all(log)
+    std::filesystem::remove_all(log + ".progress")
+    if std::filesystem::is_directory(prefix) and std::filesystem::is_empty(prefix):
+        std::filesystem::remove(prefix)
+    return 0
 
 func Run(str(log), str(cmd)) -> int:
     Info(log, "$ " + cmd)
@@ -194,6 +279,7 @@ func IjrInstall(str(prefix), int(mode), bool(addPath), str(log), str(source)) ->
     if not Exists(Join(bin, "ijr" + exe)):
         Info(log, "ERROR: " + Join(bin, "ijr" + exe) + " is missing")
         return 3
+    WriteVer(prefix, src, log)
     Info(log, "DONE: Ijr++ installed into " + prefix)
     if IsWindows():
         Info(log, "Run: " + prefix + "\\env.bat")

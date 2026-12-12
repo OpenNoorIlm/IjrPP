@@ -1,4 +1,5 @@
-` app.ijr - the Ijr-Installer GUI. Written entirely in Ijr++ (Qt Widgets).
+` app.ijr - the Ijr-Installer GUI (install + update + remove).
+` Written entirely in Ijr++ (Qt Widgets).
 
 import ijr::core
 
@@ -43,6 +44,13 @@ func Style() -> str:
     s = s + "QMessageBox QLabel { color: #e9ecf5; }"
     return s
 
+func StatusText(str(prefix)) -> str:
+    str ver = ReadLine(Join(VersionDir(prefix), "version"))
+    str st = IjrCheck(prefix)
+    if ver.size() > 0:
+        return st + " (v" + ver + ")"
+    return st
+
 func ReadProgress(str(path)) -> int:
     FILE* f = fopen(path.c_str(), "r")
     if f == nullptr:
@@ -57,12 +65,38 @@ func RunInstall(done : std::atomic[bool]*, rc : std::atomic[int]*, str(prefix), 
     *rc = IjrInstall(prefix, mode, addPath, log, source)
     *done = true
 
+` Button handler: record the action and close the dialog.
+func Pick(action : int*, int(code), dlg : QDialog*) -> nothing:
+    *action = code
+    dlg->&accept()
+
+` Run an install while a progress dialog updates from install.log.progress.
+func RunWithProgress(str(prefix), int(mode), bool(wantPath), str(source)) -> int:
+    str log = prefix + "/install.log"
+    QProgressDialog* pd = new QProgressDialog("Installing Ijr++...", "", 0, 100)
+    pd->&setWindowTitle("Ijr++ Installer")
+    pd->&setWindowModality(Qt::WindowModal)
+    pd->&setMinimumDuration(0)
+    pd->&setAutoClose(false)
+    pd->&show()
+    std::atomic[bool] done = false
+    std::atomic[int] rc = 0
+    std::thread* t = new std::thread(RunInstall, &done, &rc, prefix, mode, wantPath, log, source)
+    while not done:
+        QApplication::processEvents()
+        pd->&setValue(ReadProgress(log + ".progress"))
+    t->&join()
+    pd->&close()
+    delete pd
+    delete t
+    return rc
+
 func main() -> int:
     qApp->&setStyleSheet(QString::fromStdString(Style()))
 
     QDialog* dlg = new QDialog()
     dlg->&setWindowTitle("Ijr++ Installer")
-    dlg->&resize(640, 440)
+    dlg->&resize(640, 460)
     QVBoxLayout* lay = new QVBoxLayout(dlg)
     lay->&setContentsMargins(36, 30, 36, 26)
     lay->&setSpacing(12)
@@ -96,22 +130,27 @@ func main() -> int:
     addPath->&setChecked(true)
     lay->&addWidget(addPath)
 
-    QLabel* hint = new QLabel("The installer builds the compiler and copies jip, libraries and registries.", dlg)
+    QLabel* hint = new QLabel("Install builds and copies everything; Update pulls from GitHub; Remove deletes the installation.", dlg)
     hint->&setObjectName("hint")
     hint->&setWordWrap(true)
     lay->&addWidget(hint)
 
     lay->&addStretch(1)
+    int action = 0
     QDialogButtonBox* bb = new QDialogButtonBox(dlg)
-    bb->&addButton("Install", QDialogButtonBox::AcceptRole)
+    QPushButton* installBtn = bb->&addButton("Install", QDialogButtonBox::AcceptRole)
+    QPushButton* updateBtn = bb->&addButton("Update", QDialogButtonBox::ActionRole)
+    QPushButton* removeBtn = bb->&addButton("Remove", QDialogButtonBox::DestructiveRole)
     bb->&addButton("Cancel", QDialogButtonBox::RejectRole)
     lay->&addWidget(bb)
 
     QObject::connect(browse, &QPushButton::clicked, dlg, ||: path->&setText(QFileDialog::getExistingDirectory(dlg, "Choose install folder", path->&text())))
-    QObject::connect(path, &QLineEdit::textChanged, dlg, ||: status->&setText(QString::fromStdString(IjrCheck(path->&text().toStdString()))))
-    QObject::connect(bb, &QDialogButtonBox::accepted, dlg, &QDialog::accept)
+    QObject::connect(path, &QLineEdit::textChanged, dlg, ||: status->&setText(QString::fromStdString(StatusText(path->&text().toStdString()))))
+    QObject::connect(installBtn, &QPushButton::clicked, dlg, ||: Pick(&action, 1, dlg))
+    QObject::connect(updateBtn, &QPushButton::clicked, dlg, ||: Pick(&action, 3, dlg))
+    QObject::connect(removeBtn, &QPushButton::clicked, dlg, ||: Pick(&action, 2, dlg))
     QObject::connect(bb, &QDialogButtonBox::rejected, dlg, &QDialog::reject)
-    status->&setText(QString::fromStdString(IjrCheck(path->&text().toStdString())))
+    status->&setText(QString::fromStdString(StatusText(path->&text().toStdString())))
 
     ` headless mode: IJR_INSTALLER_AUTORUN=<prefix> skips the dialog/messages
     char* autoRun = getenv("IJR_INSTALLER_AUTORUN")
@@ -127,6 +166,7 @@ func main() -> int:
     bool wantPath = addPath->&isChecked()
     str source = QDir::currentPath().toStdString()
     if autoRun != nullptr:
+        action = 1
         prefix = str(autoRun)
         mode = 1
         wantPath = false
@@ -134,30 +174,30 @@ func main() -> int:
     if dlgRc != QDialog::Accepted:
         return 0
 
+    if action == 2:
+        int ans = QMessageBox::question(nullptr, "Remove Ijr++", QString::fromStdString("Remove the Ijr++ installation in " + prefix + "?"))
+        if ans == QMessageBox::Yes:
+            IjrRemove(prefix, prefix + "/install.log")
+            QMessageBox::information(nullptr, "Ijr++ Installer", QString::fromStdString("Removed Ijr++ from " + prefix))
+        exit(0)
+
     str log = prefix + "/install.log"
-    QProgressDialog* pd = new QProgressDialog("Installing Ijr++...", "", 0, 100)
-    pd->&setWindowTitle("Ijr++ Installer")
-    pd->&setWindowModality(Qt::WindowModal)
-    pd->&setMinimumDuration(0)
-    pd->&setAutoClose(false)
-    pd->&show()
+    if action == 3:
+        ` Update: compare .ver with GitHub; offline keeps the installation.
+        int st = CheckUpdate(prefix, source, log)
+        if st == 2:
+            QMessageBox::information(nullptr, "Ijr++ Updater", "No internet connection (or no version info) - keeping the current installation.")
+            exit(0)
+        if st == 0:
+            QMessageBox::information(nullptr, "Ijr++ Updater", "Ijr++ is already up to date.")
+            exit(0)
+        mode = 0
 
-    std::atomic[bool] done = false
-    std::atomic[int] rc = 0
-    std::thread* t = new std::thread(RunInstall, &done, &rc, prefix, mode, wantPath, log, source)
-    while not done:
-        QApplication::processEvents()
-        pd->&setValue(ReadProgress(log + ".progress"))
-    t->&join()
-    pd->&close()
-    delete pd
-    delete t
-
-    int code = rc
+    int code = RunWithProgress(prefix, mode, wantPath, source)
     if autoRun == nullptr:
         if code == 0:
             QMessageBox::information(nullptr, "Ijr++ Installer", QString::fromStdString("Installed into " + prefix + "\n\nRun: source " + prefix + "/env.sh"))
         else:
-            QMessageBox::warning(nullptr, "Ijr++ Installer", QString::fromStdString("Installation failed (code " + str(code) + ").\nSee " + log))
+            QMessageBox::warning(nullptr, "Ijr++ Installer", QString::fromStdString("Installation failed (code " + str(code) + ").\nSee " + prefix + "/install.log"))
     exit(code)
     return code

@@ -204,11 +204,18 @@ Build and run it:
     make installer        # builds ./ijr-installer (needs Qt Widgets)
     ./ijr-installer
 
-The GUI lets you pick the install folder, choose clone/update vs. the current
-checkout, and optionally add Ijr++ to `PATH`. `IJR_INSTALLER_AUTORUN=<prefix>`
-runs it headless, and `make installer-test` exercises the core and the GUI end
-to end. The installer targets Linux and Windows: file operations use the C++
-standard library, and Windows uses `env.bat`, `xcopy` and a `mingw32-make`
+The GUI has three actions: **Install** (build and copy everything, using the
+clone checkbox or the current checkout), **Update** (compares
+`<prefix>/.ver/commit` with GitHub and only reinstalls when a newer commit
+exists; with no internet it leaves the installation untouched), and **Remove**
+(deletes the managed binaries, libraries, registries, metadata and logs,
+keeping the folder if it still has other files). `<prefix>/.ver/` stores the
+installed `version` and `commit`.
+
+`IJR_INSTALLER_AUTORUN=<prefix>` runs the install headless, and
+`make installer-test` exercises the core (install, `.ver`, remove) and the GUI
+end to end. The installer targets Linux and Windows: file operations use the
+C++ standard library, and Windows uses `env.bat`, `xcopy` and a `mingw32-make`
 fallback (Linux writes `env.sh`, uses `cp` and configures `~/.bashrc`).
 
 ## Layout

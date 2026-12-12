@@ -18,4 +18,7 @@ func main() -> int:
     if IjrCheck(p) != "Ijr++ is installed here":
         printl("IjrCheck failed: " + IjrCheck(p))
         return 10
+    if not Exists(Join(VersionDir(p), "version")):
+        printl(".ver/version missing")
+        return 11
     return 0

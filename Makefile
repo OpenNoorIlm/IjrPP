@@ -215,11 +215,14 @@ installer-test: installer
 	test -f /tmp/ijr_installer_home/libs/registry/ijr.txt; \
 	test -d /tmp/ijr_installer_home/libraries/math; \
 	/tmp/ijr_installer_home/bin/ijr --check installer/core_test.ijr; \
+	./ijr-compile installer/remove_test.ijr -o /tmp/ijr_remove_test >/dev/null; \
+	/tmp/ijr_remove_test; \
 	echo "=== GUI installer (headless autorun)"; \
 	rm -rf /tmp/ijr_gui_home; \
 	IJR_INSTALLER_AUTORUN=/tmp/ijr_gui_home QT_QPA_PLATFORM=offscreen ./ijr-installer >/dev/null 2>&1; \
 	test -x /tmp/ijr_gui_home/bin/ijr; \
 	test -f /tmp/ijr_gui_home/env.sh; \
+	test -f /tmp/ijr_gui_home/.ver/version; \
 	echo "INSTALLER TEST OK"
 
 vulkan: ijr-compile

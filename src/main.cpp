@@ -312,6 +312,16 @@ void print_diagnostic(const std::string& fname, const Ijr::Diagnostic& e) {
 
 } // namespace
 
+void print_usage() {
+    std::cout <<
+        "usage: ijr-parse  [--dump-ast|--check|--emit-cpp|--resolve|--internal-error|--external-error] <file.ijr>\n"
+        "       ijr-compile compile <input.ijr> [--internal-error] [-o out] [-O0..-O3] [--native] [--debug] [--fast] [--no-cache] [--keep-cpp] [-Xcc <g++ flag>] [--link <linker flag>] [--simd-sdk <amd|intel|riscv|arm|none>]\n"
+        "       ijr-compile compile <input.ijr> --qt-project [--inbuilt-qt|--outbuild-qt] [--qt-folder <Qt dir>] [--qt-version 5|6] [--qt-name <name>] [--qt-console] [--qt-qml] [--release|--debug] [-o out]\n"
+        "       ijr-compile compile <input.ijr> --cmake [-o dir]   emit a CMake project instead of building\n"
+        "       ijr-compile test    <input.ijr> <test.rsijr> [--internal-error] [--external-error]\n"
+        "       --version / -V   print the version\n";
+}
+
 int main(int argc, char** argv) {
     enum class Action { Parse, DumpAst, Check, EmitCpp, Resolve, Compile, Test };
 
@@ -319,11 +329,16 @@ int main(int argc, char** argv) {
     bool compile_tool = (invoked == "ijr-compile");
 
     std::vector<std::string> args(argv + 1, argv + argc);
-    for (auto& a : args)
+    for (auto& a : args) {
         if (a == "--version" || a == "-V") {
             std::cout << "ijr++ 0.4.0 (ijr-parse / ijr-compile)\n";
             return 0;
         }
+        if (a == "--help" || a == "-h") {
+            print_usage();
+            return 0;
+        }
+    }
 
     Action action = compile_tool ? Action::Compile : Action::Parse;
     bool want_internal = false, want_external = false;
@@ -404,10 +419,7 @@ int main(int argc, char** argv) {
     }
 
     if (files.empty()) {
-        std::cerr << "usage: ijr-parse  [--dump-ast|--check|--emit-cpp|--resolve|--internal-error|--external-error] <file.ijr>\n"
-                     "       ijr-compile compile <input.ijr> [--internal-error] [-o out] [-O0..-O3] [--native] [--debug] [--fast] [--no-cache] [--keep-cpp] [-Xcc <g++ flag>] [--link <linker flag>] [--simd-sdk <amd|intel|riscv|arm|none>]\n"
-                     "       ijr-compile compile <input.ijr> --qt-project [--inbuilt-qt|--outbuild-qt] [--qt-folder <Qt dir>] [--qt-version 5|6] [--qt-name <name>] [--qt-console] [--release|--debug] [-o out]\n"
-                     "       ijr-compile test    <input.ijr> <test.rsijr> [--internal-error] [--external-error]\n";
+        print_usage();
         return 1;
     }
 

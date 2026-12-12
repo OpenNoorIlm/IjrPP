@@ -1,0 +1,15 @@
+` remove_test.ijr - checks the uninstall path of the Ijr-Installer core.
+` Expects core_test.ijr to have installed into /tmp/ijr_installer_home.
+
+import ijr::core
+
+func main() -> int:
+    str p = "/tmp/ijr_installer_home"
+    if IjrCheck(p) != "Ijr++ is installed here":
+        printl("not installed: " + IjrCheck(p))
+        return 1
+    IjrRemove(p, "/tmp/ijr_remove.log")
+    if IjrCheck(p) != "folder does not exist":
+        printl("remove failed: " + IjrCheck(p))
+        return 2
+    return 0
