@@ -1,0 +1,57 @@
+` ijr::fractions - rational arithmetic on [numerator, denominator] pairs
+` (ported from Python 3.14's fractions). Use (n, d) := normalize(a, b) to
+` destructure a result.
+
+func _gcd(int(a), int(b)) -> int:
+    if a < 0: a = -a
+    if b < 0: b = -b
+    while b != 0:
+        int t = b
+        b = a % b
+        a = t
+    return a
+
+` Reduce n/d to lowest terms with a positive denominator.
+func normalize(int(n), int(d)) -> array[int]:
+    if d == 0:
+        return [n, 0]
+    if d < 0:
+        n = -n
+        d = -d
+    int g = _gcd(n, d)
+    if g > 1:
+        n = n / g
+        d = d / g
+    return [n, d]
+
+func fadd(array[int](a), array[int](b)) -> array[int]:
+    return normalize(a[0] * b[1] + b[0] * a[1], a[1] * b[1])
+
+func fsub(array[int](a), array[int](b)) -> array[int]:
+    return normalize(a[0] * b[1] - b[0] * a[1], a[1] * b[1])
+
+func fmul(array[int](a), array[int](b)) -> array[int]:
+    return normalize(a[0] * b[0], a[1] * b[1])
+
+func fdiv(array[int](a), array[int](b)) -> array[int]:
+    if b[0] == 0:
+        return [0, 0]
+    return normalize(a[0] * b[1], a[1] * b[0])
+
+` -1 / 0 / 1 like Python's comparison.
+func fcmp(array[int](a), array[int](b)) -> int:
+    int l = a[0] * b[1]
+    int r = b[0] * a[1]
+    if l < r: return -1
+    if l > r: return 1
+    return 0
+
+func to_float(array[int](a)) -> float:
+    if a[1] == 0:
+        return 0.0
+    return float(a[0]) / float(a[1])
+
+func to_str(array[int](a)) -> str:
+    if a[1] == 1:
+        return str(a[0])
+    return str(a[0]) + "/" + str(a[1])

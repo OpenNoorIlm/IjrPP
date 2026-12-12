@@ -3,6 +3,24 @@
 All notable changes to Ijr++ are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.6.0] - 2026-12
+
+### Added
+- `ijr-interpreter`: a tree-walking interpreter - `ijr-interpreter --run app.ijr`
+  runs a program without invoking g++, and `--repl` gives an interactive
+  session with persistent declarations. Meant for fast debugging before a
+  release build.
+- `ijr-notebook` (`notebook/`): a Qt Quick notebook written in Ijr++ whose
+  cells run through `ijr-interpreter`; includes check, save/open and run-all.
+- Standard library ported from Python 3.14 (pure Ijr++, no Cython):
+  `bisect`, `heapq`, `colorsys`, `statistics`, `random`, `textwrap`,
+  `base64`, `html`, `fnmatch`, `calendar` and `fractions`.
+
+### Changed
+- Ijr-Installer installs `ijr-interpreter` (and `ijr-notebook` when built).
+- Makefile: `interpreter`, `interpreter-test`, `notebook`, `notebook-test`
+  targets; fixed the `qt-test` target being swallowed by a comment.
+
 ## [0.5.0] - 2026-12
 
 ### Added

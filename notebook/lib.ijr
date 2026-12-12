@@ -1,0 +1,180 @@
+` lib.ijr - the Ijr-Notebook backend, written in Ijr++.
+` The QML UI calls the $QML functions as `ijr.<name>(...)`.
+` Cells are executed by ijr-interpreter (fast, no g++), so the
+` notebook is meant for quick debugging before a release build.
+` It can also be used from the command line (see notebook_test.ijr).
+
+include <cstdio>
+include <cstdlib>
+include <filesystem>
+include <fstream>
+
+` ---------------- small helpers ----------------
+
+func IsWindows() -> bool:
+    char* os = getenv("OS")
+    if os == nullptr:
+        return false
+    return str(os).find("Windows") != std::string::npos
+
+func NullDev() -> str:
+    if IsWindows():
+        return "NUL"
+    return "/dev/null"
+
+func TempDir() -> str:
+    if IsWindows():
+        char* tmp = getenv("TEMP")
+        if tmp != nullptr:
+            return str(tmp) + "\\ijr_notebook"
+    return "/tmp/ijr_notebook"
+
+func Q(str(s)) -> str:
+    if IsWindows():
+        return "\"" + s + "\""
+    str r = "'"
+    for (int i = 0; i < s.size(); i++):
+        if s.substr(i, 1) == "'":
+            r = r + "'\\''"
+        else:
+            r = r + s.substr(i, 1)
+    return r + "'"
+
+func Exists(str(path)) -> bool:
+    return std::filesystem::exists(path)
+
+func ReadAll(str(path)) -> str:
+    std::ifstream* f = new std::ifstream(path)
+    if not f->&good():
+        delete f
+        return ""
+    str line = ""
+    str r = ""
+    while std::getline(*f, line):
+        r = r + line + "\n"
+    f->&close()
+    delete f
+    return r
+
+func WriteAll(str(path), str(text)) -> nothing:
+    FILE* f = fopen(path.c_str(), "w")
+    if f == nullptr:
+        return
+    fprintf(f, "%s", text.c_str())
+    fclose(f)
+
+func RunTo(str(cmd), str(outfile), bool(append)) -> int:
+    str redir = " > "
+    if append:
+        redir = " >> "
+    return system((cmd + redir + Q(outfile) + " 2>&1").c_str())
+
+` First line of a file ("" when missing).
+func ReadLine(str(path)) -> str:
+    std::ifstream* f = new std::ifstream(path)
+    str line = ""
+    if f->&good():
+        std::getline(*f, line)
+    f->&close()
+    delete f
+    return line
+
+` ---------------- interpreter discovery ----------------
+
+func InterpreterPath() -> str:
+    char* env = getenv("IJR_INTERPRETER")
+    if env != nullptr:
+        return str(env)
+    str find = "command -v ijr-interpreter"
+    if IsWindows():
+        find = "where ijr-interpreter"
+    if system((find + " >" + NullDev() + " 2>&1").c_str()) == 0:
+        return "ijr-interpreter"
+    if Exists("./ijr-interpreter"):
+        return "./ijr-interpreter"
+    if Exists("./ijr-parse"):
+        return "./ijr-parse --run"
+    char* home = getenv("HOME")
+    if home != nullptr and Exists(str(home) + "/IjrPP/bin/ijr-interpreter"):
+        return str(home) + "/IjrPP/bin/ijr-interpreter"
+    return "ijr-interpreter"
+
+func CompilerPath() -> str:
+    char* env = getenv("IJR_COMPILER")
+    if env != nullptr:
+        return str(env)
+    str find = "command -v ijr"
+    if IsWindows():
+        find = "where ijr"
+    if system((find + " >" + NullDev() + " 2>&1").c_str()) == 0:
+        return "ijr"
+    if Exists("./ijr-compile"):
+        return "./ijr-compile"
+    if Exists("./ijr-parse"):
+        return "./ijr-parse"
+    char* home = getenv("HOME")
+    if home != nullptr and Exists(str(home) + "/IjrPP/bin/ijr"):
+        return str(home) + "/IjrPP/bin/ijr"
+    return "ijr"
+
+` ---------------- the $QML API ----------------
+
+` Run one cell with ijr-interpreter and return everything it printed.
+$QML func RunCell(str(code)) -> str:
+    str dir = TempDir()
+    std::filesystem::create_directories(dir)
+    str src = dir + "/cell.ijr"
+    str outp = dir + "/cell.out"
+    WriteAll(src, code)
+    str cmd = InterpreterPath() + " --run " + Q(src)
+    RunTo(cmd, outp, false)
+    str res = ReadAll(outp)
+    if res.size() == 0:
+        return "(no output)"
+    return res
+
+` Parse + semantic check with the compiler (catches errors the
+` interpreter would only hit at runtime).
+$QML func CheckCell(str(code)) -> str:
+    str dir = TempDir()
+    std::filesystem::create_directories(dir)
+    str src = dir + "/check.ijr"
+    str outp = dir + "/check.out"
+    WriteAll(src, code)
+    int rc = RunTo(CompilerPath() + " --check " + Q(src), outp, false)
+    str res = ReadAll(outp)
+    if rc == 0:
+        return "OK\n" + res
+    return res
+
+$QML func InterpInfo() -> str:
+    str dir = TempDir()
+    std::filesystem::create_directories(dir)
+    str outp = dir + "/interp.txt"
+    str ip = InterpreterPath()
+    if ip.find("--run") != std::string::npos:
+        return ip
+    RunTo(ip + " --version", outp, false)
+    str v = ReadAll(outp)
+    if v.size() == 0:
+        return ip + " (not found)"
+    return ip + " - " + v
+
+` Read an environment variable (dev hooks / headless tests).
+$QML func Env(str(name)) -> str:
+    char* v = getenv(name.c_str())
+    if v == nullptr:
+        return ""
+    return str(v)
+
+` ---------------- notebook files ----------------
+` A notebook file is plain text: cells separated by a line with ---cell---.
+
+$QML func SaveNotebook(str(path), str(text)) -> str:
+    WriteAll(path, text)
+    return "saved " + path
+
+$QML func LoadNotebook(str(path)) -> str:
+    if not Exists(path):
+        return ""
+    return ReadAll(path)

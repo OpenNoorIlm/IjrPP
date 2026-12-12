@@ -1,0 +1,94 @@
+` ijr::colorsys - colour space conversions (ported from Python 3.14's colorsys).
+` All channels are floats in 0..1.
+
+func _clamp01(float(x)) -> float:
+    if x < 0.0:
+        return 0.0
+    if x > 1.0:
+        return 1.0
+    return x
+
+func _v(float(m1), float(m2), float(hue)) -> float:
+    if hue < 0.0: hue = hue + 1.0
+    if hue > 1.0: hue = hue - 1.0
+    if hue < 1.0 / 6.0: return m1 + (m2 - m1) * hue * 6.0
+    if hue < 1.0 / 2.0: return m2
+    if hue < 2.0 / 3.0: return m1 + (m2 - m1) * (2.0 / 3.0 - hue) * 6.0
+    return m1
+
+
+func rgb_to_yiq(float(r), float(g), float(b)) -> array[float]:
+    float y = 0.30 * r + 0.59 * g + 0.11 * b
+    float i = 0.74 * (r - y) - 0.27 * (b - y)
+    float q = 0.48 * (r - y) + 0.41 * (b - y)
+    return [y, i, q]
+
+func yiq_to_rgb(float(y), float(i), float(q)) -> array[float]:
+    float r = y + 0.9468822170900693 * i + 0.6235565819861433 * q
+    float g = y - 0.27478764629897834 * i - 0.6356910791873801 * q
+    float b = y - 1.1085450346420322 * i + 1.7090069284064666 * q
+    return [_clamp01(r), _clamp01(g), _clamp01(b)]
+
+func rgb_to_hls(float(r), float(g), float(b)) -> array[float]:
+    float mx = r > g ? (r > b ? r : b) : (g > b ? g : b)
+    float mn = r < g ? (r < b ? r : b) : (g < b ? g : b)
+    float h = 0.0
+    float l = (mx + mn) / 2.0
+    float s = 0.0
+    if mx != mn:
+        float d = mx - mn
+        if l < 0.5:
+            s = d / (mx + mn)
+        else:
+            s = d / (2.0 - mx - mn)
+        if mx == r:
+            h = (g - b) / d + (g < b ? 6.0 : 0.0)
+        else if mx == g:
+            h = (b - r) / d + 2.0
+        else:
+            h = (r - g) / d + 4.0
+        h = h / 6.0
+    return [h, l, s]
+
+func hls_to_rgb(float(h), float(l), float(s)) -> array[float]:
+    if s == 0.0:
+        return [l, l, l]
+    float m2 = l <= 0.5 ? l * (1.0 + s) : l + s - l * s
+    float m1 = 2.0 * l - m2
+    return [_v(m1, m2, h + 1.0 / 3.0), _v(m1, m2, h), _v(m1, m2, h - 1.0 / 3.0)]
+
+func rgb_to_hsv(float(r), float(g), float(b)) -> array[float]:
+    float mx = r > g ? (r > b ? r : b) : (g > b ? g : b)
+    float mn = r < g ? (r < b ? r : b) : (g < b ? g : b)
+    float v = mx
+    float s = 0.0
+    if mx != 0.0:
+        s = (mx - mn) / mx
+    float h = 0.0
+    if mx != mn:
+        float d = mx - mn
+        if mx == r:
+            h = (g - b) / d + (g < b ? 6.0 : 0.0)
+        else if mx == g:
+            h = (b - r) / d + 2.0
+        else:
+            h = (r - g) / d + 4.0
+        h = h / 6.0
+    return [h, s, v]
+
+func hsv_to_rgb(float(h), float(s), float(v)) -> array[float]:
+    if s == 0.0:
+        return [v, v, v]
+    h = h * 6.0
+    int i = int(h)
+    float f = h - i
+    float p = v * (1.0 - s)
+    float q = v * (1.0 - s * f)
+    float t = v * (1.0 - s * (1.0 - f))
+    i = i % 6
+    if i == 0: return [v, t, p]
+    if i == 1: return [q, v, p]
+    if i == 2: return [p, v, t]
+    if i == 3: return [p, q, v]
+    if i == 4: return [t, p, v]
+    return [v, p, q]

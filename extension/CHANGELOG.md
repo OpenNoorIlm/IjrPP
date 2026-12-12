@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+
+- Version alignment with Ijr++ 0.6.0 (interpreter + notebook release).
+- No grammar changes: the 0.5.0 highlighting remains current.
+
 ## 0.5.0
 
 - Richer syntax colours: function and method calls, properties, scoped

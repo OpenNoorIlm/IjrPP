@@ -1,0 +1,18 @@
+import ijr::base64
+
+func main() -> int:
+    if b64encode("Hello, Ijr++!") != "SGVsbG8sIElqcisrIQ==": return 1
+    if b64encode("") != "": return 2
+    if b64encode("abc") != "YWJj": return 3
+    if b64decode("SGVsbG8sIElqcisrIQ==") != "Hello, Ijr++!": return 4
+    if b64decode("YWJj") != "abc": return 5
+    if urlsafe_b64encode("a?b>c") != "YT9iPmM=": return 6
+    str raw = ""
+    raw.push_back(0)
+    raw.push_back(255)
+    raw.push_back(65)
+    str enc = b64encode(raw)
+    str dec = b64decode(enc)
+    if dec != raw: return 7
+    printl("base64 ok")
+    return 0

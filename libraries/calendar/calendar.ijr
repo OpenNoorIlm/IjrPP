@@ -1,0 +1,85 @@
+` ijr::calendar - date helpers (ported from Python 3.14's calendar).
+
+func isleap(int(y)) -> bool:
+    return y % 4 == 0 and (y % 100 != 0 or y % 400 == 0)
+
+` Number of leap years in range(y1, y2) (y2 exclusive).
+func leapdays(int(y1), int(y2)) -> int:
+    int n = 0
+    for (int y = y1; y < y2; y++):
+        if isleap(y):
+            n = n + 1
+    return n
+
+func month_length(int(y), int(m)) -> int:
+    if m == 2:
+        return isleap(y) ? 29 : 28
+    if m == 4 or m == 6 or m == 9 or m == 11:
+        return 30
+    return 31
+
+` Day of the week: 0 = Monday ... 6 = Sunday.
+func weekday(int(y), int(m), int(d)) -> int:
+    int yy = y
+    int mm = m
+    if mm < 3:
+        mm = mm + 12
+        yy = yy - 1
+    int k = yy % 100
+    int j = yy / 100
+    int h = (d + (13 * (mm + 1)) / 5 + k + k / 4 + j / 4 + 5 * j) % 7
+    ` h: 0 = Saturday
+    return (h + 5) % 7
+
+` [weekday of day 1, number of days] for a month.
+func monthrange(int(y), int(m)) -> array[int]:
+    return [weekday(y, m, 1), month_length(y, m)]
+
+func day_name(int(d)) -> str:
+    array[str] names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    if d < 0 or d > 6:
+        return ""
+    return names[d]
+
+func day_abbr(int(d)) -> str:
+    array[str] names = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+    if d < 0 or d > 6:
+        return ""
+    return names[d]
+
+func month_name(int(m)) -> str:
+    array[str] names = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    if m < 1 or m > 12:
+        return ""
+    return names[m]
+
+func month_abbr(int(m)) -> str:
+    array[str] names = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    if m < 1 or m > 12:
+        return ""
+    return names[m]
+
+` The month as a text grid, Monday-first.
+func month(int(y), int(m)) -> str:
+    array[int] info = monthrange(y, m)
+    int first = info[0]
+    int days = info[1]
+    str r = month_name(m) + " " + str(y) + "\n"
+    r = r + "Mo Tu We Th Fr Sa Su\n"
+    int col = 0
+    for (int i = 0; i < first; i++):
+        r = r + "   "
+        col = col + 1
+    for (int d = 1; d <= days; d++):
+        str num = str(d)
+        if num.size() < 2:
+            num = " " + num
+        r = r + num
+        col = col + 1
+        if col % 7 == 0:
+            r = r + "\n"
+        else:
+            r = r + " "
+    if col % 7 != 0:
+        r = r + "\n"
+    return r

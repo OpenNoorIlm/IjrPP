@@ -58,6 +58,18 @@ The front end can also be used on its own:
     ./ijr-parse --emit-cpp file.ijr
     ./ijr-parse --resolve file.ijr
 
+## Interpret and notebook (fast debugging)
+
+    ./ijr-interpreter --run hello.ijr    # run without g++ (milliseconds)
+    ./ijr-interpreter --repl            # interactive session, declarations persist
+    ./ijr-interpreter hello.ijr         # same as --run
+    ./ijr-notebook                      # Qt Quick notebook: cells run in the interpreter
+
+`ijr-interpreter` is a tree-walking interpreter for quick edit-run cycles while
+debugging; `ijr-compile` remains the release path (and the full language).
+The notebook runs each cell through the interpreter, so trying a snippet is
+instant.
+
 ## A taste of the language
 
 See `LANG.md` for the full language reference. Indentation-based blocks,

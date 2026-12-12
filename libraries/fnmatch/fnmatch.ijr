@@ -1,0 +1,70 @@
+` ijr::fnmatch - Unix shell-style wildcard matching (ported from Python 3.14's fnmatch).
+` Supports * ? [seq] [!seq] and ranges like [a-z].
+
+func _match(str(name), int(ni), str(pat), int(pi)) -> bool:
+    while pi < pat.size():
+        str pc = pat.substr(pi, 1)
+        if pc == "*":
+            ` collapse consecutive stars
+            while pi < pat.size() and pat.substr(pi, 1) == "*":
+                pi = pi + 1
+            if pi == pat.size():
+                return true
+            for (int k = ni; k <= name.size(); k++):
+                if _match(name, k, pat, pi):
+                    return true
+            return false
+        if ni >= name.size():
+            return false
+        if pc == "?":
+            ni = ni + 1
+            pi = pi + 1
+            continue
+        if pc == "[":
+            int close = pat.find("]", pi + 1)
+            if close < 0:
+                ` literal '['
+                if name.substr(ni, 1) != "[":
+                    return false
+                ni = ni + 1
+                pi = pi + 1
+                continue
+            str cls = pat.substr(pi + 1, close - pi - 1)
+            bool neg = false
+            if cls.size() > 0 and (cls.substr(0, 1) == "!" or cls.substr(0, 1) == "^"):
+                neg = true
+                cls = cls.substr(1, cls.size())
+            str c = name.substr(ni, 1)
+            bool hit = false
+            int ci = 0
+            while ci < cls.size():
+                if ci + 2 < cls.size() and cls.substr(ci + 1, 1) == "-":
+                    str lo = cls.substr(ci, 1)
+                    str hi = cls.substr(ci + 2, 1)
+                    if c >= lo and c <= hi:
+                        hit = true
+                    ci = ci + 3
+                else:
+                    if c == cls.substr(ci, 1):
+                        hit = true
+                    ci = ci + 1
+            if hit == neg:
+                return false
+            ni = ni + 1
+            pi = close + 1
+            continue
+        if name.substr(ni, 1) != pc:
+            return false
+        ni = ni + 1
+        pi = pi + 1
+    return ni == name.size()
+
+func fnmatch(str(name), str(pat)) -> bool:
+    return _match(name, 0, pat, 0)
+
+func filter_str(array[str](names), str(pat)) -> array[str]:
+    array[str] r = []
+    for n in names:
+        if fnmatch(n, pat):
+            r.push_back(n)
+    return r

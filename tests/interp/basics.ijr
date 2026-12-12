@@ -1,0 +1,26 @@
+` interpreter test: core expressions, loops, functions, f-strings, arrays
+func fib(int(n)) -> int:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+func main() -> int:
+    if fib(10) != 55: return 1
+    int s = 0
+    for (int i = 0; i < 10; i++):
+        s = s + i
+    if s != 45: return 2
+    array[int] xs = [3, 1, 4, 1, 5]
+    xs.push_back(9)
+    if xs.size() != 6: return 3
+    if xs[4] != 5: return 4
+    int code = 7
+    str msg = f"code={code} fib={fib(8)}"
+    if msg != "code=7 fib=21": return 5
+    int n = 0
+    while n < 5:
+        n = n + 1
+    if n != 5: return 6
+    for x in xs:
+        if x < 0: return 7
+    return 0

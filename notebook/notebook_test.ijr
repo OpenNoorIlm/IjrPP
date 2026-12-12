@@ -1,0 +1,21 @@
+` notebook_test.ijr - headless test of the Ijr-Notebook backend.
+import ijr::lib
+
+func main() -> int:
+    str o = RunCell("func main() -> int:\n    printl(2 + 3)\n    return 0\n")
+    if o.find("5") == std::string::npos:
+        printl("RunCell failed: ", o)
+        return 1
+    str chk = CheckCell("func main() -> int:\n    return 0\n")
+    if chk.find("OK") == std::string::npos:
+        printl("CheckCell failed: ", chk)
+        return 2
+    str path = TempDir() + "/test.ijrnb"
+    str text = "cell one\n---cell---\ncell two\n"
+    SaveNotebook(path, text)
+    str back = LoadNotebook(path)
+    if back != text:
+        printl("notebook roundtrip failed")
+        return 3
+    printl("notebook backend ok")
+    return 0

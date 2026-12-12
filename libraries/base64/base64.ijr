@@ -1,0 +1,81 @@
+` ijr::base64 - RFC 4648 encoding (ported from Python 3.14's base64).
+` Bytes are represented as a string of char codes 0..255.
+
+func alphabet() -> str:
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+func urlsafe_alphabet() -> str:
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+` Byte value 0..255 at position i (char is signed in C++).
+func _byte(str(text), int(i)) -> int:
+    int c = text[i]
+    return c < 0 ? c + 256 : c
+
+func _encode(str(text), str(alpha)) -> str:
+    str r = ""
+    int i = 0
+    int n = text.size()
+    while i < n:
+        int c1 = _byte(text, i)
+        int c2 = 0
+        int c3 = 0
+        bool h2 = i + 1 < n
+        bool h3 = i + 2 < n
+        if h2: c2 = _byte(text, i + 1)
+        if h3: c3 = _byte(text, i + 2)
+        int v = c1 * 65536 + c2 * 256 + c3
+        r = r + alpha.substr(v / 262144, 1)
+        r = r + alpha.substr((v / 4096) % 64, 1)
+        if h2:
+            r = r + alpha.substr((v / 64) % 64, 1)
+        else:
+            r = r + "="
+        if h3:
+            r = r + alpha.substr(v % 64, 1)
+        else:
+            r = r + "="
+        i = i + 3
+    return r
+
+func b64encode(str(text)) -> str:
+    return _encode(text, alphabet())
+
+func urlsafe_b64encode(str(text)) -> str:
+    return _encode(text, urlsafe_alphabet())
+
+func _index(str(alpha), str(c)) -> int:
+    int i = alpha.find(c)
+    if i < 0:
+        return -1
+    return i
+
+func _decode(str(text), str(alpha)) -> str:
+    str r = ""
+    int i = 0
+    int n = text.size()
+    while i < n:
+        str q1 = text.substr(i, 1)
+        str q2 = i + 1 < n ? text.substr(i + 1, 1) : "="
+        str q3 = i + 2 < n ? text.substr(i + 2, 1) : "="
+        str q4 = i + 3 < n ? text.substr(i + 3, 1) : "="
+        int v1 = _index(alpha, q1)
+        int v2 = _index(alpha, q2)
+        int v3 = q3 == "=" ? 0 : _index(alpha, q3)
+        int v4 = q4 == "=" ? 0 : _index(alpha, q4)
+        if v1 < 0 or v2 < 0:
+            return r
+        int v = v1 * 262144 + v2 * 4096 + v3 * 64 + v4
+        r.push_back(v / 65536)
+        if q3 != "=":
+            r.push_back((v / 256) % 256)
+        if q4 != "=":
+            r.push_back(v % 256)
+        i = i + 4
+    return r
+
+func b64decode(str(text)) -> str:
+    return _decode(text, alphabet())
+
+func urlsafe_b64decode(str(text)) -> str:
+    return _decode(text, urlsafe_alphabet())

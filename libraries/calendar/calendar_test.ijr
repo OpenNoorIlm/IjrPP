@@ -1,0 +1,20 @@
+import ijr::calendar
+
+func main() -> int:
+    if not isleap(2024): return 1
+    if isleap(2023): return 2
+    if isleap(1900): return 3
+    if not isleap(2000): return 4
+    if leapdays(2020, 2030) != 3: return 5
+    if month_length(2024, 2) != 29: return 6
+    if month_length(2023, 2) != 28: return 7
+    if weekday(2026, 12, 12) != 5: return 8
+    array[int] info = monthrange(2026, 12)
+    if info[1] != 31: return 9
+    if month_name(2) != "February": return 10
+    if day_name(0) != "Monday": return 11
+    if month_abbr(12) != "Dec": return 12
+    str grid = month(2026, 12)
+    if grid.find("December 2026") < 0: return 13
+    printl("calendar ok")
+    return 0

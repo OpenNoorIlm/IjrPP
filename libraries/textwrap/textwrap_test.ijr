@@ -1,0 +1,15 @@
+import ijr::textwrap
+
+func main() -> int:
+    array[str] lines = wrap("the quick brown fox jumps", 10)
+    if lines.size() != 3: return 1
+    if lines[0] != "the quick": return 2
+    if lines[1] != "brown fox": return 3
+    if lines[2] != "jumps": return 4
+    if fill("the quick brown fox", 10) != "the quick\nbrown fox": return 5
+    if dedent("    a\n      b\n") != "a\n  b\n": return 6
+    if indent("a\nb", "> ") != "> a\n> b": return 7
+    if shorten("hello   world  again", 11, "...") != "hello wo...": return 8
+    if center("ab", 6) != "  ab  ": return 9
+    printl("textwrap ok")
+    return 0

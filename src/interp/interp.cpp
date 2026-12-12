@@ -1,0 +1,1190 @@
+// ============================================================
+//  Ijr++ tree-walking interpreter - the engine behind
+//  `ijr-interpreter --run` and `ijr-interpreter --repl`.
+//  It is meant for fast debugging before a release build:
+//  no C++ compiler is invoked, so small programs start in
+//  milliseconds instead of seconds.
+// ============================================================
+#include "interp.hpp"
+#include "lexer/lexer.hpp"
+#include "parser/parser.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+using namespace Ijr;
+
+// ---------------------------------------------------------------- values
+
+enum class VK { Null, Int, Float, Bool, Str, Array, Object, Func, Error };
+
+struct Env;
+struct Object;
+struct FuncVal;
+
+struct Value {
+    VK k = VK::Null;
+    long long i = 0;
+    double f = 0;
+    bool b = false;
+    std::string s;
+    std::shared_ptr<std::vector<Value>> arr;
+    std::shared_ptr<Object> obj;
+    std::shared_ptr<FuncVal> fn;
+};
+
+using Cell = std::shared_ptr<Value>;
+
+struct Env {
+    std::shared_ptr<Env> parent;
+    std::unordered_map<std::string, Cell> vars;
+
+    Cell find(const std::string& n) {
+        for (Env* e = this; e; e = e->parent.get()) {
+            auto it = e->vars.find(n);
+            if (it != e->vars.end()) return it->second;
+        }
+        return nullptr;
+    }
+    Cell declare(const std::string& n, Value v) {
+        auto c = std::make_shared<Value>(std::move(v));
+        vars[n] = c;
+        return c;
+    }
+};
+
+struct Object {
+    std::string cls;
+    const ClassDecl* decl = nullptr;
+    const ErrorClassDecl* edecl = nullptr;
+    std::unordered_map<std::string, Cell> fields;
+    Cell field(const std::string& n) {
+        auto it = fields.find(n);
+        if (it != fields.end()) return it->second;
+        auto c = std::make_shared<Value>();
+        fields[n] = c;
+        return c;
+    }
+};
+
+struct FuncVal {
+    const FuncDecl* fn = nullptr;
+    const LambdaExpr* lam = nullptr;
+    std::shared_ptr<Env> closure;
+    std::shared_ptr<Value> self;
+    std::unordered_map<std::string, Value> targs;
+};
+
+// control-flow signals
+struct ReturnSig { Value v; };
+struct BreakSig {};
+struct ContinueSig {};
+
+// A language-level runtime error. `err` is an Error value (kind Error).
+struct RuntimeErr { Value err; int line = 0; };
+
+// ---------------------------------------------------------------- helpers
+
+Value mkInt(long long v) { Value x; x.k = VK::Int; x.i = v; return x; }
+Value mkFloat(double v) { Value x; x.k = VK::Float; x.f = v; return x; }
+Value mkBool(bool v) { Value x; x.k = VK::Bool; x.b = v; return x; }
+Value mkStr(std::string v) { Value x; x.k = VK::Str; x.s = std::move(v); return x; }
+Value mkNull() { return Value(); }
+Value mkArray() {
+    Value x; x.k = VK::Array; x.arr = std::make_shared<std::vector<Value>>(); return x;
+}
+Value mkError(std::string msg) {
+    Value x; x.k = VK::Error; x.s = std::move(msg); return x;
+}
+Value mkFunc(std::shared_ptr<FuncVal> f) { Value x; x.k = VK::Func; x.fn = std::move(f); return x; }
+
+bool truthy(const Value& v) {
+    switch (v.k) {
+        case VK::Null: return false;
+        case VK::Int: return v.i != 0;
+        case VK::Float: return v.f != 0.0;
+        case VK::Bool: return v.b;
+        case VK::Str: return !v.s.empty();
+        case VK::Array: return v.arr && !v.arr->empty();
+        default: return true;
+    }
+}
+
+std::string fmtFloat(double d) {
+    std::ostringstream os;
+    os << d;
+    return os.str();
+}
+
+std::string toStr(const Value& v) {
+    switch (v.k) {
+        case VK::Null: return "null";
+        case VK::Int: return std::to_string(v.i);
+        case VK::Float: return fmtFloat(v.f);
+        case VK::Bool: return v.b ? "true" : "false";
+        case VK::Str: return v.s;
+        case VK::Error: return v.s;
+        case VK::Func: return "<func>";
+        case VK::Object: {
+            std::string r = v.obj ? v.obj->cls : "object";
+            r += "(";
+            bool first = true;
+            if (v.obj) {
+                std::vector<std::string> keys;
+                for (auto& kv : v.obj->fields) keys.push_back(kv.first);
+                std::sort(keys.begin(), keys.end());
+                for (auto& key : keys) {
+                    if (!first) r += ", ";
+                    first = false;
+                    r += key + "=" + toStr(*v.obj->fields[key]);
+                }
+            }
+            return r + ")";
+        }
+        case VK::Array: {
+            std::string r = "[";
+            if (v.arr)
+                for (size_t i = 0; i < v.arr->size(); ++i) {
+                    if (i) r += ", ";
+                    r += toStr((*v.arr)[i]);
+                }
+            return r + "]";
+        }
+    }
+    return "";
+}
+
+long long asInt(const Value& v) {
+    switch (v.k) {
+        case VK::Int: return v.i;
+        case VK::Float: return (long long)v.f;
+        case VK::Bool: return v.b ? 1 : 0;
+        case VK::Str: return std::atoll(v.s.c_str());
+        default: return 0;
+    }
+}
+
+double asFloat(const Value& v) {
+    switch (v.k) {
+        case VK::Int: return (double)v.i;
+        case VK::Float: return v.f;
+        case VK::Bool: return v.b ? 1.0 : 0.0;
+        case VK::Str: return std::atof(v.s.c_str());
+        default: return 0.0;
+    }
+}
+
+bool isNum(const Value& v) { return v.k == VK::Int || v.k == VK::Float; }
+
+Value cloneValue(const Value& v) {
+    if (v.k == VK::Array && v.arr) {
+        Value c = mkArray();
+        for (auto& e : *v.arr) c.arr->push_back(cloneValue(e));
+        return c;
+    }
+    return v;
+}
+
+// Default value for a declared type (mirrors C++ default-init).
+Value defaultForType(const TypeNode& t) {
+    const std::string& n = t.names.empty() ? std::string() : t.names[0];
+    if (n == "int" || n == "IjrBig") return mkInt(0);
+    if (n == "float") return mkFloat(0.0);
+    if (n == "bool") return mkBool(false);
+    if (n == "str") return mkStr("");
+    if (n == "array") return mkArray();
+    if (n == "Dyn" || n == "Any") return mkNull();
+    if (n == "SIMD") return mkInt(0);
+    return mkNull();
+}
+
+// ---------------------------------------------------------------- interpreter impl
+
+struct InterpImpl {
+    Program* prog = nullptr;
+    std::unordered_map<std::string, FuncDecl*> funcs;
+    std::unordered_map<std::string, ClassDecl*> classes;
+    std::unordered_map<std::string, ErrorClassDecl*> eclasses;
+    std::unordered_map<std::string, DataDecl*> datas;
+    std::shared_ptr<Env> globals;
+    std::vector<std::string> argv;
+    int curLine = 0;
+    std::vector<Value> caught;   // #error stack
+
+    // ---- program indexing ----
+    void index(Program& p) {
+        prog = &p;
+        funcs.clear(); classes.clear(); eclasses.clear(); datas.clear();
+        for (auto& f : p.free_funcs) funcs[f->name] = f.get();
+        for (auto& c : p.classes) classes[c->name] = c.get();
+        for (auto& e : p.error_classes) eclasses[e->name] = e.get();
+        for (auto& d : p.datas) datas[d->name] = d.get();
+    }
+
+    [[noreturn]] void fail(const std::string& msg) {
+        throw RuntimeErr{mkError(msg), curLine};
+    }
+
+    // ---- environments ----
+    std::shared_ptr<Env> child(std::shared_ptr<Env> e) {
+        auto n = std::make_shared<Env>();
+        n->parent = std::move(e);
+        return n;
+    }
+
+    Cell lookup(std::shared_ptr<Env>& env, const std::string& name) {
+        Cell c = env->find(name);
+        return c;
+    }
+
+    Value getVar(std::shared_ptr<Env>& env, const std::string& name, int line) {
+        if (name == "nullptr" || name == "NULL") return mkNull();
+        if (name == "std::string::npos") return mkInt(-1);
+        if (name == "std::numeric_limits<int>::max") return mkInt(2147483647);
+        Cell c = env->find(name);
+        if (!c) {
+            // static field? Type::name
+            size_t p = name.find("::");
+            if (p != std::string::npos) {
+                std::string type = name.substr(0, p);
+                std::string member = name.substr(p + 2);
+                auto ci = classes.find(type);
+                if (ci != classes.end()) {
+                    for (auto& f : ci->second->fields)
+                        if (f->name == member) return f->init ? eval(*f->init, env) : defaultForType(f->type);
+                }
+            }
+            curLine = line;
+            fail("undefined name '" + name + "'");
+        }
+        return *c;
+    }
+
+    // ---- blocks / statements ----
+    Value execBlock(const std::vector<StmtPtr>& body, std::shared_ptr<Env> env) {
+        Value last;
+        for (auto& s : body) last = execStmt(*s, env);
+        return last;
+    }
+
+    Value execScoped(const std::vector<StmtPtr>& body, std::shared_ptr<Env> env) {
+        auto e = child(env);
+        return execBlock(body, e);
+    }
+
+    Value execStmt(const Stmt& s, std::shared_ptr<Env> env) {
+        curLine = s.line;
+        // Note: all statement kinds are matched by dynamic_cast below.
+        if (auto* v = dynamic_cast<const VarDecl*>(&s)) {
+            return execVarDecl(*v, env);
+        }
+        if (auto* b = dynamic_cast<const BindDecl*>(&s)) {
+            Value init = eval(*b->init, env);
+            if (init.k == VK::Array) {
+                for (size_t i = 0; i < b->names.size(); ++i)
+                    env->declare(b->names[i], i < init.arr->size() ? cloneValue((*init.arr)[i]) : mkNull());
+            } else {
+                for (size_t i = 0; i < b->names.size(); ++i)
+                    env->declare(b->names[i], i == 0 ? init : mkNull());
+            }
+            return mkNull();
+        }
+        if (auto* r = dynamic_cast<const ReturnStmt*>(&s)) {
+            Value out = r->value ? evalWithElse(*r->value, env, r->els) : mkNull();
+            throw ReturnSig{out};
+        }
+        if (auto* e = dynamic_cast<const ExprStmt*>(&s)) {
+            if (e->els.has) return evalWithElse(*e->expr, env, e->els);
+            return eval(*e->expr, env);
+        }
+        if (dynamic_cast<const CommentStmt*>(&s)) return mkNull();
+        if (auto* st = dynamic_cast<const CallErrStmt*>(&s)) {
+            Value err = makeErrorValue(st->type, st->args, env, st->warning);
+            throw RuntimeErr{err, s.line};
+        }
+        if (auto* d = dynamic_cast<const DeleteStmt*>(&s)) { (void)d; return mkNull(); }
+        if (dynamic_cast<const BreakStmt*>(&s)) throw BreakSig{};
+        if (dynamic_cast<const ContinueStmt*>(&s)) throw ContinueSig{};
+        if (auto* i = dynamic_cast<const IfStmt*>(&s)) {
+            if (truthy(eval(*i->cond, env))) return execScoped(i->then_body, env);
+            if (!i->else_body.empty()) return execScoped(i->else_body, env);
+            return mkNull();
+        }
+        if (auto* w = dynamic_cast<const WhileStmt*>(&s)) {
+            while (truthy(eval(*w->cond, env))) {
+                try { execScoped(w->body, env); }
+                catch (BreakSig&) { break; }
+                catch (ContinueSig&) { continue; }
+            }
+            return mkNull();
+        }
+        if (auto* f = dynamic_cast<const ForStmt*>(&s)) {
+            auto fe = child(env);
+            if (f->init) execVarDecl(*f->init, fe);
+            std::string var = f->init ? f->init->name : "";
+            int guard = 0;
+            while (!f->cond || truthy(eval(*f->cond, fe))) {
+                if (++guard > 50000000) fail("loop guard: for loop ran too long");
+                try { execScoped(f->body, fe); }
+                catch (BreakSig&) { break; }
+                catch (ContinueSig&) {}
+                Cell c = var.empty() ? nullptr : fe->find(var);
+                if (c) {
+                    long long n = asInt(*c);
+                    switch (f->inc_op) {
+                        case IncOp::Inc: n += 1; break;
+                        case IncOp::Dec: n -= 1; break;
+                        case IncOp::Double: n *= 2; break;
+                        case IncOp::AddN: n += f->inc_n; break;
+                        case IncOp::SubN: n -= f->inc_n; break;
+                        case IncOp::MulN: n *= f->inc_n; break;
+                        case IncOp::IntDivN: if (f->inc_n) n /= f->inc_n; break;
+                        case IncOp::RevDivN: if (n) n = f->inc_n / n; break;
+                    }
+                    *c = mkInt(n);
+                }
+            }
+            return mkNull();
+        }
+        if (auto* fe = dynamic_cast<const ForEachStmt*>(&s)) {
+            Value it = eval(*fe->iterable, env);
+            std::vector<Value> items;
+            if (it.k == VK::Array && it.arr) items = *it.arr;
+            else if (it.k == VK::Str)
+                for (char c : it.s) { char b[2] = {c, 0}; items.push_back(mkStr(b)); }
+            else fail("for-in needs an array or a string");
+            for (auto& item : items) {
+                auto e = child(env);
+                e->declare(fe->name, item);
+                try { execBlock(fe->body, e); }
+                catch (BreakSig&) { break; }
+                catch (ContinueSig&) { continue; }
+            }
+            return mkNull();
+        }
+        if (auto* sd = dynamic_cast<const ScopedDecl*>(&s)) return execVarDecl(*sd, env);
+        if (auto* rd = dynamic_cast<const RefDecl*>(&s)) return execVarDecl(*rd, env);
+        return mkNull();
+    }
+
+    Value execVarDecl(const VarDecl& v, std::shared_ptr<Env> env) {
+        Value val;
+        if (v.init) val = eval(*v.init, env);
+        else if (!v.type.names.empty() && classes.count(v.type.names[0]))
+            val = instantiate(v.type.names[0], {}, env);
+        else if (!v.type.names.empty() && datas.count(v.type.names[0])) {
+            Value o; o.k = VK::Object; o.obj = std::make_shared<Object>();
+            o.obj->cls = v.type.names[0];
+            val = o;
+        }
+        else val = defaultForType(v.type);
+        env->declare(v.name, v.is_simd ? val : cloneValue(val));
+        return mkNull();
+    }
+
+    // ---- else arms ----
+    Value evalWithElse(const Expr& e, std::shared_ptr<Env> env, const ElseArm& els) {
+        if (!els.has) return eval(e, env);
+        try {
+            Value v = eval(e, env);
+            if (v.k == VK::Error) {
+                caught.push_back(v);
+                Value r = execScoped(els.stmts, env);
+                caught.pop_back();
+                return r;
+            }
+            return v;
+        } catch (RuntimeErr& err) {
+            caught.push_back(err.err);
+            Value r = execScoped(els.stmts, env);
+            caught.pop_back();
+            return r;
+        }
+    }
+
+    // ---- calls ----
+    Value callFunc(const FuncVal& fv, std::vector<Value> args, std::vector<std::string> kwargs, int line) {
+        curLine = line;
+        if (fv.lam) {
+            auto env = child(fv.closure);
+            for (size_t i = 0; i < fv.lam->params.size(); ++i)
+                env->declare(fv.lam->params[i], i < args.size() ? cloneValue(args[i]) : mkNull());
+            try { return execBlock(fv.lam->body, env); }
+            catch (ReturnSig& r) { return r.v; }
+        }
+        const FuncDecl& f = *fv.fn;
+        auto env = child(fv.closure);
+        for (auto& kv : fv.targs) env->declare(kv.first, kv.second);
+        size_t ai = 0;
+        for (auto& p : f.params) {
+            if (p.kind == ParamKind::Self) { env->declare("self", fv.self ? *fv.self : mkNull()); continue; }
+            if (p.kind == ParamKind::Grouped) {
+                for (auto& g : p.group) {
+                    Value v = ai < args.size() ? args[ai] : (p.default_value ? eval(*p.default_value, env) : defaultForType(p.type));
+                    if (ai < args.size() || !p.default_value) ai++;
+                    env->declare(g, cloneValue(v));
+                }
+                continue;
+            }
+            if (p.is_variadic) {
+                Value rest = mkArray();
+                while (ai < args.size()) rest.arr->push_back(cloneValue(args[ai++]));
+                env->declare(p.name, rest);
+                continue;
+            }
+            Value v;
+            if (ai < args.size()) v = args[ai++];
+            else if (p.default_value) v = eval(*p.default_value, env);
+            else v = defaultForType(p.type);
+            env->declare(p.name, cloneValue(v));
+        }
+        for (auto& nr : f.named_rets) env->declare(nr.name, defaultForType(nr.type));
+        try {
+            execBlock(f.body, env);
+        } catch (ReturnSig& r) {
+            return r.v;
+        } catch (RuntimeErr& err) {
+            // @Risk Try propagates (an `else` arm can catch it);
+            // @Risk Except converts it into an error value.
+            if (f.risk_except) return err.err;
+            throw;
+        }
+        if (!f.named_rets.empty()) {
+            Value tup = mkArray();
+            for (auto& nr : f.named_rets) tup.arr->push_back(*env->find(nr.name));
+            return tup;
+        }
+        return mkNull();
+    }
+
+    Value callValue(Value callee, std::vector<Value> args, std::vector<std::string> kwargs, int line) {
+        if (callee.k == VK::Func && callee.fn) return callFunc(*callee.fn, std::move(args), std::move(kwargs), line);
+        if (callee.k == VK::Object && callee.obj) {
+            // constructor object call: run InMySelf if present
+            return runConstructor(callee.obj, std::move(args), line);
+        }
+        curLine = line;
+        fail("cannot call value of kind " + std::to_string((int)callee.k));
+    }
+
+    // ---- classes ----
+    std::shared_ptr<Object> newObject(const std::string& cls) {
+        auto o = std::make_shared<Object>();
+        o->cls = cls;
+        auto ci = classes.find(cls);
+        if (ci != classes.end()) {
+            o->decl = ci->second;
+            // fields declared in the class
+            for (auto& f : ci->second->fields) {
+                auto c = std::make_shared<Value>();
+                if (f->init) { auto e = std::make_shared<Env>(); *c = eval(*f->init, e); }
+                else *c = defaultForType(f->type);
+                o->fields[f->name] = c;
+            }
+            // params become fields
+            for (auto& p : ci->second->params) {
+                if (p.kind == ParamKind::Self) continue;
+                if (p.kind == ParamKind::Grouped) {
+                    for (auto& g : p.group) o->field(g);
+                } else o->field(p.name);
+            }
+            // inherited fields
+            for (auto& base : ci->second->inherits) inheritFields(o, base);
+        }
+        return o;
+    }
+
+    void inheritFields(std::shared_ptr<Object> o, const std::string& base) {
+        auto bi = classes.find(base);
+        if (bi == classes.end()) return;
+        for (auto& f : bi->second->fields)
+            if (!o->fields.count(f->name)) o->fields[f->name] = std::make_shared<Value>(f->init ? Value() : defaultForType(f->type));
+        for (auto& p : bi->second->params) {
+            if (p.kind == ParamKind::Self) continue;
+            if (p.kind == ParamKind::Grouped) { for (auto& g : p.group) o->field(g); }
+            else o->field(p.name);
+        }
+        for (auto& b : bi->second->inherits) inheritFields(o, b);
+    }
+
+    Value instantiate(const std::string& cls, std::vector<Value> args, std::shared_ptr<Env> env, int line = 0) {
+        auto o = newObject(cls);
+        Value ov; ov.k = VK::Object; ov.obj = o;
+        auto ci = classes.find(cls);
+        if (ci == classes.end()) return ov;
+        // bind params: positional args fill the class params in order
+        size_t ai = 0;
+        for (auto& p : ci->second->params) {
+            if (p.kind == ParamKind::Self) continue;
+            if (p.kind == ParamKind::Grouped) {
+                for (auto& g : p.group) {
+                    if (ai < args.size()) *o->field(g) = args[ai++];
+                    else if (p.default_value) *o->field(g) = eval(*p.default_value, env);
+                }
+            } else {
+                if (ai < args.size()) *o->field(p.name) = args[ai++];
+                else if (p.default_value) *o->field(p.name) = eval(*p.default_value, env);
+            }
+        }
+        // constructor
+        for (auto& f : ci->second->funcs)
+            if (f->is_constructor || f->name == "InMySelf") {
+                FuncVal fv; fv.fn = f.get(); fv.closure = globals; fv.self = std::make_shared<Value>(ov);
+                std::vector<Value> cargs;
+                for (auto& a : args) cargs.push_back(a);
+                callFunc(fv, cargs, {}, line ? line : curLine);
+                break;
+            }
+        return ov;
+    }
+
+    Value runConstructor(std::shared_ptr<Object> o, std::vector<Value> args, int line) {
+        auto ci = classes.find(o->cls);
+        if (ci == classes.end()) return mkNull();
+        for (auto& f : ci->second->funcs)
+            if (f->is_constructor || f->name == "InMySelf") {
+                Value ov; ov.k = VK::Object; ov.obj = o;
+                FuncVal fv; fv.fn = f.get(); fv.closure = globals; fv.self = std::make_shared<Value>(ov);
+                callFunc(fv, std::move(args), {}, line);
+                break;
+            }
+        return mkNull();
+    }
+
+    FuncDecl* findMethod(const std::string& cls, const std::string& name) {
+        auto ci = classes.find(cls);
+        if (ci == classes.end()) return nullptr;
+        for (auto& f : ci->second->funcs)
+            if (f->name == name) return f.get();
+        for (auto& b : ci->second->inherits)
+            if (auto* m = findMethod(b, name)) return m;
+        return nullptr;
+    }
+
+    PropertyDecl* findProp(const std::string& cls, const std::string& name) {
+        auto ci = classes.find(cls);
+        if (ci == classes.end()) return nullptr;
+        for (auto& p : ci->second->props)
+            if (p->name == name) return p.get();
+        for (auto& b : ci->second->inherits)
+            if (auto* p = findProp(b, name)) return p;
+        return nullptr;
+    }
+
+    // ---- error classes ----
+    Value makeErrorValue(const TypeNode& type, const std::vector<ExprPtr>& args, std::shared_ptr<Env> env, bool warning) {
+        std::string name = type.names.empty() ? "Error" : type.names[0];
+        auto ei = eclasses.find(name);
+        std::string msg = name;
+        if (ei != eclasses.end()) {
+            auto o = std::make_shared<Object>();
+            o->cls = name;
+            o->edecl = ei->second;
+            for (auto& p : ei->second->params) {
+                if (p.kind == ParamKind::Self) continue;
+                if (p.kind == ParamKind::Grouped) { for (auto& g : p.group) o->field(g); }
+                else o->field(p.name);
+            }
+            for (auto& f : ei->second->fields) o->fields[f->name] = std::make_shared<Value>(defaultForType(f->type));
+            size_t ai = 0;
+            for (auto& p : ei->second->params) {
+                if (p.kind == ParamKind::Self) continue;
+                if (p.kind == ParamKind::Grouped) {
+                    for (auto& g : p.group) if (ai < args.size()) *o->field(g) = eval(*args[ai++], env);
+                } else if (ai < args.size()) *o->field(p.name) = eval(*args[ai++], env);
+            }
+            Value ov; ov.k = VK::Object; ov.obj = o;
+            std::vector<Value> vals;
+            for (auto& kv : o->fields) vals.push_back(*kv.second);
+            msg = formatErrorObject(o, ov);
+        }
+        if (warning) msg = "warning: " + msg;
+        return mkError(msg);
+    }
+
+    std::string formatErrorObject(std::shared_ptr<Object> o, Value& ov) {
+        if (!o->edecl) return o->cls;
+        // Call the output function with the error's own fields, so the message
+        // matches what the user passed (e.g. InMySelf(child: self, int(code))).
+        std::vector<Value> fargs;
+        for (auto& p : o->edecl->params) {
+            if (p.kind == ParamKind::Self) continue;
+            if (p.kind == ParamKind::Grouped) { for (auto& g : p.group) fargs.push_back(*o->field(g)); }
+            else fargs.push_back(*o->field(p.name));
+        }
+        for (auto& f : o->edecl->funcs) {
+            if (f->name == "InMySelf" || f->name == "what" || f->name == "msg") {
+                FuncVal fv; fv.fn = f.get(); fv.closure = globals; fv.self = std::make_shared<Value>(ov);
+                try {
+                    Value r = callFunc(fv, fargs, {}, curLine);
+                    if (r.k == VK::Str) return r.s;
+                    if (r.k != VK::Null) return toStr(r);
+                } catch (...) {}
+            }
+        }
+        // fall back: class name + field values
+        std::string r = o->cls;
+        bool first = true;
+        for (auto& kv : o->fields) {
+            if (kv.first == "msg") continue;
+            r += first ? "(" : ", ";
+            first = false;
+            r += toStr(*kv.second);
+        }
+        if (!first) r += ")";
+        return r;
+    }
+
+    // ---- native members ----
+    Value nativeMember(Value& obj, const std::string& name, std::vector<Value> args, bool hasArgs) {
+        if (obj.k == VK::Array && obj.arr) {
+            auto& a = *obj.arr;
+            if (name == "size" || name == "length") return mkInt((long long)a.size());
+            if (name == "empty") return mkBool(a.empty());
+            if (name == "push_back") { if (hasArgs) a.push_back(args[0]); return mkNull(); }
+            if (name == "pop_back") { if (!a.empty()) a.pop_back(); return mkNull(); }
+            if (name == "clear") { a.clear(); return mkNull(); }
+            if (name == "front") return a.empty() ? mkNull() : a.front();
+            if (name == "back") return a.empty() ? mkNull() : a.back();
+            if (name == "at") { long long i = hasArgs ? asInt(args[0]) : 0; if (i < 0 || (size_t)i >= a.size()) fail("array index out of range"); return a[(size_t)i]; }
+            if (name == "resize") { if (hasArgs) a.resize((size_t)asInt(args[0])); return mkNull(); }
+            if (name == "insert") { if (args.size() >= 2) { size_t p = (size_t)asInt(args[0]); if (p <= a.size()) a.insert(a.begin() + p, args[1]); } return mkNull(); }
+            if (name == "erase") { if (hasArgs) { size_t p = (size_t)asInt(args[0]); if (p < a.size()) a.erase(a.begin() + p); } return mkNull(); }
+            fail("array has no member '" + name + "'");
+        }
+        if (obj.k == VK::Str) {
+            std::string& s = obj.s;
+            if (name == "size" || name == "length") return mkInt((long long)s.size());
+            if (name == "empty") return mkBool(s.empty());
+            if (name == "c_str") return mkStr(s);
+            if (name == "substr") {
+                long long pos = args.size() > 0 ? asInt(args[0]) : 0;
+                long long len = args.size() > 1 ? asInt(args[1]) : (long long)s.size();
+                if (pos < 0 || (size_t)pos > s.size()) fail("substr: position out of range");
+                return mkStr(s.substr((size_t)pos, (size_t)len));
+            }
+            if (name == "find") {
+                std::string needle = args.empty() ? "" : toStr(args[0]);
+                size_t p = s.find(needle, args.size() > 1 ? (size_t)asInt(args[1]) : 0);
+                return mkInt(p == std::string::npos ? -1 : (long long)p);
+            }
+            if (name == "rfind") {
+                std::string needle = args.empty() ? "" : toStr(args[0]);
+                size_t p = s.rfind(needle);
+                return mkInt(p == std::string::npos ? -1 : (long long)p);
+            }
+            if (name == "at") {
+                long long i = args.empty() ? 0 : asInt(args[0]);
+                if (i < 0 || (size_t)i >= s.size()) fail("string index out of range");
+                return mkStr(std::string(1, s[(size_t)i]));
+            }
+            if (name == "append") { if (hasArgs) s += toStr(args[0]); return mkNull(); }
+            if (name == "push_back") { if (hasArgs) s += toStr(args[0]); return mkNull(); }
+            fail("string has no member '" + name + "'");
+        }
+        if (obj.k == VK::Object && obj.obj) {
+            // property?
+            if (auto* pr = findProp(obj.obj->cls, name)) {
+                FuncVal fv; fv.fn = nullptr; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
+                auto env = child(globals);
+                env->declare("self", obj);
+                if (hasArgs) {
+                    env->declare(pr->set_param, args[0]);
+                    execBlock(pr->set_body, env);
+                    return mkNull();
+                }
+                try { return execBlock(pr->get_body, env); }
+                catch (ReturnSig& r) { return r.v; }
+            }
+            auto c = obj.obj->field(name);
+            return *c;
+        }
+        fail("value has no member '" + name + "'");
+    }
+
+    // ---- builtins ----
+    bool isBuiltin(const std::string& n) {
+        static const char* names[] = {"print", "printl", "input", "inputl", "input_int", "input_float",
+                                      "str", "int", "float", "bool"};
+        for (auto* x : names) if (n == x) return true;
+        return false;
+    }
+
+    Value callBuiltin(const std::string& n, std::vector<Value> args) {
+        if (n == "print" || n == "printl") {
+            for (auto& a : args) std::cout << toStr(a);
+            if (n == "printl") std::cout << "\n";
+            std::cout.flush();
+            return mkNull();
+        }
+        if (n == "input" || n == "inputl" || n == "input_int" || n == "input_float") {
+            if (!args.empty()) { std::cout << toStr(args[0]); std::cout.flush(); }
+            std::string line;
+            if (!std::getline(std::cin, line)) line = "";
+            if (n == "input_int") return mkInt(std::atoll(line.c_str()));
+            if (n == "input_float") return mkFloat(std::atof(line.c_str()));
+            return mkStr(line);
+        }
+        if (n == "str") return args.empty() ? mkStr("") : mkStr(toStr(args[0]));
+        if (n == "int") {
+            if (args.empty()) return mkInt(0);
+            if (args[0].k == VK::Str) return mkInt(std::atoll(args[0].s.c_str()));
+            return mkInt(asInt(args[0]));
+        }
+        if (n == "float") {
+            if (args.empty()) return mkFloat(0);
+            if (args[0].k == VK::Str) return mkFloat(std::atof(args[0].s.c_str()));
+            return mkFloat(asFloat(args[0]));
+        }
+        if (n == "bool") return mkBool(!args.empty() && truthy(args[0]));
+        return mkNull();
+    }
+
+    // ---- f-strings ----
+    ExprPtr parseSubExpr(const std::string& code) {
+        std::string src = "func __ijr_f__() -> int:\n    return " + code + "\n";
+        try {
+            Lexer lex(src);
+            Parser p(lex.tokenize());
+            auto sub = p.parse_program();
+            if (sub && !sub->free_funcs.empty() && !sub->free_funcs[0]->body.empty()) {
+                auto* r = dynamic_cast<ReturnStmt*>(sub->free_funcs[0]->body[0].get());
+                if (r && r->value) return std::move(r->value);
+            }
+        } catch (...) {}
+        return nullptr;
+    }
+
+    Value evalFString(const std::string& text, std::shared_ptr<Env> env) {
+        std::string out;
+        size_t i = 0;
+        while (i < text.size()) {
+            char c = text[i];
+            if (c == '{' && i + 1 < text.size() && text[i + 1] == '{') { out += '{'; i += 2; continue; }
+            if (c == '}' && i + 1 < text.size() && text[i + 1] == '}') { out += '}'; i += 2; continue; }
+            if (c == '{') {
+                int depth = 1;
+                size_t j = i + 1;
+                bool inStr = false;
+                for (; j < text.size(); ++j) {
+                    char d = text[j];
+                    if (d == '"') inStr = !inStr;
+                    if (inStr) continue;
+                    if (d == '{') depth++;
+                    else if (d == '}') { depth--; if (depth == 0) break; }
+                }
+                std::string sub = text.substr(i + 1, j - i - 1);
+                ExprPtr e = parseSubExpr(sub);
+                if (e) out += toStr(eval(*e, env));
+                else out += "{" + sub + "}";
+                i = (j < text.size()) ? j + 1 : text.size();
+                continue;
+            }
+            out += c;
+            ++i;
+        }
+        return mkStr(out);
+    }
+
+    // ---- expressions ----
+    Value eval(const Expr& e, std::shared_ptr<Env> env) {
+        curLine = e.line;
+        if (auto* x = dynamic_cast<const IntLit*>(&e)) return mkInt(x->value);
+        if (auto* x = dynamic_cast<const FloatLit*>(&e)) return mkFloat(x->value);
+        if (auto* x = dynamic_cast<const BoolLit*>(&e)) return mkBool(x->value);
+        if (auto* x = dynamic_cast<const StrLit*>(&e))
+            return x->is_fstring ? evalFString(x->value, env) : mkStr(x->value);
+        if (dynamic_cast<const NullLit*>(&e)) return mkNull();
+        if (dynamic_cast<const ErrorLit*>(&e))
+            return caught.empty() ? mkStr("") : mkStr(toStr(caught.back()));
+        if (dynamic_cast<const SelfExpr*>(&e)) {
+            Cell c = env->find("self");
+            if (!c) fail("self used outside a method");
+            return *c;
+        }
+        if (auto* x = dynamic_cast<const IdentExpr*>(&e)) return getVar(env, x->name, e.line);
+        if (auto* x = dynamic_cast<const BinaryExpr*>(&e)) return evalBinary(*x, env);
+        if (auto* x = dynamic_cast<const UnaryExpr*>(&e)) {
+            Value v = eval(*x->operand, env);
+            if (x->op == UnOp::Neg) {
+                if (v.k == VK::Float) return mkFloat(-v.f);
+                if (v.k == VK::Int) return mkInt(-v.i);
+                return mkInt(-asInt(v));
+            }
+            if (x->op == UnOp::Not) return mkBool(!truthy(v));
+            return v; // & address-of is a no-op at runtime
+        }
+        if (auto* x = dynamic_cast<const TernaryExpr*>(&e))
+            return truthy(eval(*x->cond, env)) ? eval(*x->then_e, env) : eval(*x->else_e, env);
+        if (auto* x = dynamic_cast<const AssignExpr*>(&e)) {
+            Value v = eval(*x->value, env);
+            assign(*x->target, v, env);
+            return v;
+        }
+        if (auto* x = dynamic_cast<const MemberExpr*>(&e)) {
+            Value obj = eval(*x->obj, env);
+            return nativeMember(obj, x->member, {}, false);
+        }
+        if (auto* x = dynamic_cast<const DerefExpr*>(&e)) return eval(*x->operand, env);
+        if (auto* x = dynamic_cast<const IndexExpr*>(&e)) {
+            Value obj = eval(*x->obj, env);
+            Value idx = eval(*x->index, env);
+            if (obj.k == VK::Array && obj.arr) {
+                long long i = asInt(idx);
+                if (i < 0 || (size_t)i >= obj.arr->size()) fail("array index out of range (" + std::to_string(i) + ")");
+                return (*obj.arr)[(size_t)i];
+            }
+            if (obj.k == VK::Str) {
+                long long i = asInt(idx);
+                if (i < 0 || (size_t)i >= obj.s.size()) fail("string index out of range");
+                return mkStr(std::string(1, obj.s[(size_t)i]));
+            }
+            if (obj.k == VK::Func) {
+                // value-generic application f[3] -> bind template params by position
+                auto fv = std::make_shared<FuncVal>(*obj.fn);
+                if (fv->fn) {
+                    size_t pos = fv->targs.size();
+                    if (pos < fv->fn->template_params.size())
+                        fv->targs[fv->fn->template_params[pos].name] = idx;
+                }
+                return mkFunc(fv);
+            }
+            fail("cannot index this value");
+        }
+        if (auto* x = dynamic_cast<const CallExpr*>(&e)) return evalCall(*x, env);
+        if (auto* x = dynamic_cast<const NewExpr*>(&e)) {
+            std::vector<Value> args;
+            for (auto& a : x->args) args.push_back(eval(*a, env));
+            std::string name = x->type.names.empty() ? "" : x->type.names[0];
+            if (eclasses.count(name)) {
+                std::vector<ExprPtr> fake;
+                (void)fake;
+                return mkError(name + "()");
+            }
+            return instantiate(name, args, env, e.line);
+        }
+        if (auto* x = dynamic_cast<const AllocExpr*>(&e)) {
+            std::string name = x->type.names.empty() ? "" : x->type.names[0];
+            if (classes.count(name)) return instantiate(name, {}, env, e.line);
+            return mkNull();
+        }
+        if (auto* x = dynamic_cast<const ArrayLit*>(&e)) {
+            Value a = mkArray();
+            for (auto& it : x->items) a.arr->push_back(eval(*it, env));
+            return a;
+        }
+        if (auto* x = dynamic_cast<const TupleExpr*>(&e)) {
+            Value a = mkArray();
+            for (auto& it : x->items) a.arr->push_back(eval(*it, env));
+            return a;
+        }
+        if (auto* x = dynamic_cast<const LambdaExpr*>(&e)) {
+            auto fv = std::make_shared<FuncVal>();
+            fv->lam = x;
+            fv->closure = env;
+            return mkFunc(fv);
+        }
+        if (auto* x = dynamic_cast<const ElseExpr*>(&e)) return evalWithElse(*x->value, env, x->els);
+        if (auto* x = dynamic_cast<const CallErrExpr*>(&e)) {
+            return makeErrorValue(x->type, x->args, env, x->warning);
+        }
+        fail("unsupported expression in the interpreter");
+    }
+
+    Value evalBinary(const BinaryExpr& b, std::shared_ptr<Env> env) {
+        if (b.op == BinOp::And) {
+            Value l = eval(*b.l, env);
+            if (!truthy(l)) return mkBool(false);
+            return mkBool(truthy(eval(*b.r, env)));
+        }
+        if (b.op == BinOp::Or) {
+            Value l = eval(*b.l, env);
+            if (truthy(l)) return mkBool(true);
+            return mkBool(truthy(eval(*b.r, env)));
+        }
+        Value l = eval(*b.l, env);
+        Value r = eval(*b.r, env);
+        switch (b.op) {
+            case BinOp::Add:
+                if (l.k == VK::Str || r.k == VK::Str) return mkStr(toStr(l) + toStr(r));
+                if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) + asFloat(r));
+                return mkInt(asInt(l) + asInt(r));
+            case BinOp::Sub:
+                if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) - asFloat(r));
+                return mkInt(asInt(l) - asInt(r));
+            case BinOp::Mul:
+                if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) * asFloat(r));
+                return mkInt(asInt(l) * asInt(r));
+            case BinOp::Div:
+            case BinOp::IntDiv:
+                if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) / asFloat(r));
+                if (asInt(r) == 0) fail("division by zero");
+                return mkInt(asInt(l) / asInt(r));
+            case BinOp::Mod:
+                if (asInt(r) == 0) fail("modulo by zero");
+                return mkInt(asInt(l) % asInt(r));
+            case BinOp::Eq: return mkBool(equals(l, r));
+            case BinOp::Ne: return mkBool(!equals(l, r));
+            case BinOp::Lt: return mkBool(less(l, r));
+            case BinOp::Gt: return mkBool(less(r, l));
+            case BinOp::Le: return mkBool(!less(r, l));
+            case BinOp::Ge: return mkBool(!less(l, r));
+            default: break;
+        }
+        return mkNull();
+    }
+
+    bool equals(const Value& a, const Value& b) {
+        if (isNum(a) && isNum(b)) return asFloat(a) == asFloat(b);
+        if (a.k != b.k) return false;
+        switch (a.k) {
+            case VK::Null: return true;
+            case VK::Int: return a.i == b.i;
+            case VK::Float: return a.f == b.f;
+            case VK::Bool: return a.b == b.b;
+            case VK::Str: return a.s == b.s;
+            case VK::Error: return a.s == b.s;
+            default: return false;
+        }
+    }
+
+    bool less(const Value& a, const Value& b) {
+        if (isNum(a) && isNum(b)) return asFloat(a) < asFloat(b);
+        if (a.k == VK::Str && b.k == VK::Str) return a.s < b.s;
+        return asInt(a) < asInt(b);
+    }
+
+    void assign(const Expr& target, Value v, std::shared_ptr<Env> env) {
+        if (auto* id = dynamic_cast<const IdentExpr*>(&target)) {
+            Cell c = env->find(id->name);
+            if (!c) { env->declare(id->name, v); return; }
+            *c = cloneValue(v);
+            return;
+        }
+        if (auto* m = dynamic_cast<const MemberExpr*>(&target)) {
+            Value obj = eval(*m->obj, env);
+            if (obj.k == VK::Object && obj.obj) {
+                if (auto* pr = findProp(obj.obj->cls, m->member)) {
+                    auto e = child(globals);
+                    e->declare("self", obj);
+                    e->declare(pr->set_param, v);
+                    execBlock(pr->set_body, e);
+                    return;
+                }
+                *obj.obj->field(m->member) = v;
+                return;
+            }
+            fail("cannot assign member on this value");
+        }
+        if (auto* ix = dynamic_cast<const IndexExpr*>(&target)) {
+            Value obj = eval(*ix->obj, env);
+            Value idx = eval(*ix->index, env);
+            if (obj.k == VK::Array && obj.arr) {
+                long long i = asInt(idx);
+                if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
+                (*obj.arr)[(size_t)i] = v;
+                return;
+            }
+            if (obj.k == VK::Str) {
+                long long i = asInt(idx);
+                if (i < 0 || (size_t)i >= obj.s.size()) fail("string assignment out of range");
+                obj.s[(size_t)i] = v.k == VK::Str && !v.s.empty() ? v.s[0] : (char)asInt(v);
+                return;
+            }
+            fail("cannot index-assign this value");
+        }
+        if (auto* d = dynamic_cast<const DerefExpr*>(&target)) {
+            assign(*d->operand, v, env);
+            return;
+        }
+        fail("unsupported assignment target");
+    }
+
+    Value evalCall(const CallExpr& c, std::shared_ptr<Env> env) {
+        std::vector<Value> args;
+        for (auto& a : c.args) args.push_back(eval(*a, env));
+
+        // member call: obj.method(...)
+        if (auto* m = dynamic_cast<const MemberExpr*>(c.callee.get())) {
+            Value obj = eval(*m->obj, env);
+            if (obj.k == VK::Object && obj.obj) {
+                if (auto* fn = findMethod(obj.obj->cls, m->member)) {
+                    FuncVal fv; fv.fn = fn; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
+                    return callFunc(fv, args, c.kwargs, c.line);
+                }
+                if (m->member == "emit") return mkNull();   // signals are a no-op when debugging
+            }
+            return nativeMember(obj, m->member, args, !args.empty());
+        }
+
+        // plain name call
+        if (auto* id = dynamic_cast<const IdentExpr*>(c.callee.get())) {
+            const std::string& name = id->name;
+            if (isBuiltin(name)) return callBuiltin(name, args);
+            // static method: Type::method(...)
+            size_t p = name.find("::");
+            if (p != std::string::npos) {
+                std::string type = name.substr(0, p);
+                std::string member = name.substr(p + 2);
+                auto ci = classes.find(type);
+                if (ci != classes.end()) {
+                    for (auto& f : ci->second->funcs)
+                        if (f->name == member && f->is_static) {
+                            FuncVal fv; fv.fn = f.get(); fv.closure = globals;
+                            return callFunc(fv, args, c.kwargs, c.line);
+                        }
+                }
+                if (eclasses.count(type)) return mkError(type + "()");
+                fail("unsupported C++ call '" + name + "' (the interpreter has no C++ interop)");
+            }
+            auto fi = funcs.find(name);
+            if (fi != funcs.end()) {
+                FuncVal fv; fv.fn = fi->second; fv.closure = globals;
+                return callFunc(fv, args, c.kwargs, c.line);
+            }
+            auto ci = classes.find(name);
+            if (ci != classes.end()) return instantiate(name, args, env, c.line);
+            // maybe a variable holding a function
+            Cell cell = env->find(name);
+            if (cell && cell->k == VK::Func) return callValue(*cell, args, c.kwargs, c.line);
+            fail("unknown function '" + name + "'");
+        }
+
+        // f[3](...) - value generics
+        if (auto* ix = dynamic_cast<const IndexExpr*>(c.callee.get())) {
+            Value fv = eval(*ix, env);
+            if (fv.k == VK::Func) return callValue(fv, args, c.kwargs, c.line);
+        }
+
+        Value callee = eval(*c.callee, env);
+        return callValue(callee, args, c.kwargs, c.line);
+    }
+};
+
+} // namespace
+
+namespace Ijr {
+
+struct Interpreter::Impl {
+    InterpImpl in;
+};
+
+Interpreter::Interpreter() : impl_(std::make_unique<Impl>()) {}
+Interpreter::~Interpreter() = default;
+
+int Interpreter::run(Program& prog, const std::vector<std::string>& args) {
+    auto& in = impl_->in;
+    in.index(prog);
+    in.globals = std::make_shared<Env>();
+    in.argv = args;
+    Value av = mkArray();
+    for (auto& a : args) av.arr->push_back(mkStr(a));
+    in.globals->declare("args", av);
+    auto fi = in.funcs.find("main");
+    if (fi == in.funcs.end()) {
+        std::cerr << "ijr-interpreter: no main() found\n";
+        return 1;
+    }
+    try {
+        FuncVal fv;
+        fv.fn = fi->second;
+        fv.closure = in.globals;
+        std::vector<Value> mainArgs;
+        for (auto& a : args) mainArgs.push_back(mkStr(a));
+        Value r = in.callFunc(fv, mainArgs, {}, 0);
+        return (int)asInt(r);
+    } catch (RuntimeErr& e) {
+        std::cerr << "runtime error: " << toStr(e.err);
+        if (e.line > 0) std::cerr << "  (line " << e.line << ")";
+        std::cerr << "\n";
+        return 1;
+    } catch (std::exception& e) {
+        std::cerr << "interpreter error: " << e.what() << "\n";
+        return 1;
+    }
+}
+
+int Interpreter::repl(Program& prog) {
+    auto& in = impl_->in;
+    in.index(prog);
+    in.globals = std::make_shared<Env>();
+    in.argv.clear();
+    // Keep every parsed snippet alive: function/class tables point into them.
+    std::vector<std::unique_ptr<Program>> keep;
+    std::cout << "Ijr++ interpreter - type code, blank line runs, :quit exits\n";
+    std::string pending;
+    std::string line;
+    while (true) {
+        std::cout << (pending.empty() ? ">>> " : "... ");
+        std::cout.flush();
+        if (!std::getline(std::cin, line)) break;
+        if (pending.empty() && (line == ":quit" || line == ":q" || line == "exit")) break;
+        if (pending.empty() && line == ":help") {
+            std::cout << ":quit  exit\n:reset clear declarations\n:show  list declarations\n";
+            continue;
+        }
+        if (pending.empty() && line == ":reset") {
+            in.globals = std::make_shared<Env>();
+            std::cout << "cleared\n";
+            continue;
+        }
+        if (pending.empty() && line == ":show") {
+            for (auto& kv : in.globals->vars) std::cout << kv.first << " = " << toStr(*kv.second) << "\n";
+            continue;
+        }
+        if (line.empty() && pending.empty()) continue;
+        pending += line + "\n";
+        if (!line.empty()) continue;   // keep reading until a blank line
+        std::string code = pending;
+        pending.clear();
+        try {
+            // Wrap the snippet in a function, then run its body directly in
+            // the global environment so declarations persist between inputs.
+            std::string src = "func __ijr_repl__() -> int:\n";
+            std::istringstream is(code);
+            std::string l;
+            while (std::getline(is, l)) src += "    " + l + "\n";
+            Lexer lex(src);
+            Parser p(lex.tokenize());
+            keep.push_back(p.parse_program());
+            Program& sub = *keep.back();
+            FuncDecl* replFn = nullptr;
+            for (auto& f : sub.free_funcs) {
+                if (f->name == "__ijr_repl__") replFn = f.get();
+                else in.funcs[f->name] = f.get();
+            }
+            for (auto& c : sub.classes) in.classes[c->name] = c.get();
+            for (auto& e : sub.error_classes) in.eclasses[e->name] = e.get();
+            if (replFn) {
+                try {
+                    Value r = in.execBlock(replFn->body, in.globals);
+                    if (r.k != VK::Null) std::cout << toStr(r) << "\n";
+                } catch (ReturnSig& r) {
+                    if (r.v.k != VK::Null) std::cout << toStr(r.v) << "\n";
+                }
+            }
+        } catch (RuntimeErr& e) {
+            std::cerr << "runtime error: " << toStr(e.err);
+            if (e.line > 0) std::cerr << "  (line " << e.line << ")";
+            std::cerr << "\n";
+        } catch (std::exception& e) {
+            std::cerr << "error: " << e.what() << "\n";
+        }
+    }
+    return 0;
+}
+
+} // namespace Ijr

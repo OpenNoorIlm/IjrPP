@@ -1,0 +1,88 @@
+` ijr::statistics - mean/median/variance helpers (ported from Python 3.14's statistics).
+include <algorithm>
+include <cmath>
+
+func mean(xs : array[float]) -> float:
+    if xs.size() == 0:
+        return 0.0
+    float s = 0.0
+    for x in xs:
+        s = s + x
+    return s / float(xs.size())
+
+func sorted_copy(xs : array[float]) -> array[float]:
+    array[float] r = []
+    for x in xs:
+        r.push_back(x)
+    std::sort(r.begin(), r.end())
+    return r
+
+func median(xs : array[float]) -> float:
+    if xs.size() == 0:
+        return 0.0
+    array[float] r = sorted_copy(xs)
+    int n = r.size()
+    if n % 2 == 1:
+        return r[n / 2]
+    return (r[n / 2 - 1] + r[n / 2]) / 2.0
+
+func mode(xs : array[float]) -> float:
+    if xs.size() == 0:
+        return 0.0
+    float best = xs[0]
+    int bestCount = 0
+    for (int i = 0; i < xs.size(); i++):
+        int count = 0
+        for (int j = 0; j < xs.size(); j++):
+            if xs[j] == xs[i]:
+                count = count + 1
+        if count > bestCount or (count == bestCount and xs[i] < best):
+            bestCount = count
+            best = xs[i]
+    return best
+
+` Population variance (divide by n).
+func pvariance(xs : array[float]) -> float:
+    if xs.size() == 0:
+        return 0.0
+    float m = mean(xs)
+    float s = 0.0
+    for x in xs:
+        s = s + (x - m) * (x - m)
+    return s / float(xs.size())
+
+` Sample variance (divide by n - 1).
+func variance(xs : array[float]) -> float:
+    if xs.size() < 2:
+        return 0.0
+    float m = mean(xs)
+    float s = 0.0
+    for x in xs:
+        s = s + (x - m) * (x - m)
+    return s / float(xs.size() - 1)
+
+func pstdev(xs : array[float]) -> float:
+    return sqrt(pvariance(xs))
+
+func stdev(xs : array[float]) -> float:
+    return sqrt(variance(xs))
+
+func harmonic_mean(xs : array[float]) -> float:
+    if xs.size() == 0:
+        return 0.0
+    float s = 0.0
+    for x in xs:
+        if x == 0.0:
+            return 0.0
+        s = s + 1.0 / x
+    return float(xs.size()) / s
+
+func geometric_mean(xs : array[float]) -> float:
+    if xs.size() == 0:
+        return 0.0
+    float s = 0.0
+    for x in xs:
+        if x <= 0.0:
+            return 0.0
+        s = s + std::log(x)
+    return std::exp(s / float(xs.size()))

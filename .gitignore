@@ -25,3 +25,6 @@ jit_*.cpp
 
 # VS Code extension package
 /extension/*.vsix
+/ijr-interpreter
+/ijr-notebook
+/.vscode/

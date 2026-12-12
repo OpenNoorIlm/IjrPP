@@ -4,6 +4,7 @@
 #include "codegen/codegen.hpp"
 #include "module/module.hpp"
 #include "qt/qtproject.hpp"
+#include "interp/interp.hpp"
 #include "diag.hpp"
 #include <fstream>
 #include <iostream>
@@ -323,6 +324,8 @@ void print_diagnostic(const std::string& fname, const Ijr::Diagnostic& e) {
 void print_usage() {
     std::cout <<
         "usage: ijr-parse  [--dump-ast|--check|--emit-cpp|--resolve|--internal-error|--external-error] <file.ijr>\n"
+        "       ijr-interpreter [--run] <file.ijr> [args...]   run without g++ (fast debugging)\n"
+        "       ijr-interpreter --repl                        interactive interpreter\n"
         "       ijr-compile compile <input.ijr> [--internal-error] [-o out] [-O0..-O3] [--native] [--debug] [--fast] [--no-cache] [--keep-cpp] [-Xcc <g++ flag>] [--link <linker flag>] [--simd-sdk <amd|intel|riscv|arm|none>]\n"
         "       ijr-compile compile <input.ijr> --qt-project [--inbuilt-qt|--outbuild-qt] [--qt-folder <Qt dir>] [--qt-version 5|6] [--qt-name <name>] [--qt-console] [--qt-qml] [--release|--debug] [-o out]\n"
         "       ijr-compile compile <input.ijr> --cmake [-o dir]   emit a CMake project instead of building\n"
@@ -331,15 +334,16 @@ void print_usage() {
 }
 
 int main(int argc, char** argv) {
-    enum class Action { Parse, DumpAst, Check, EmitCpp, Resolve, Compile, Test };
+    enum class Action { Parse, DumpAst, Check, EmitCpp, Resolve, Compile, Test, Run, Repl };
 
     std::string invoked = base_name(argc > 0 ? argv[0] : "ijr-parse");
     bool compile_tool = (invoked == "ijr-compile");
+    bool interpreter_tool = (invoked == "ijr-interpreter");
 
     std::vector<std::string> args(argv + 1, argv + argc);
     for (auto& a : args) {
         if (a == "--version" || a == "-V") {
-            std::cout << "ijr++ 0.5.0 (ijr-parse / ijr-compile)\n";
+            std::cout << "ijr++ 0.6.0 (ijr-parse / ijr-compile / ijr-interpreter)\n";
             return 0;
         }
         if (a == "--help" || a == "-h") {
@@ -349,6 +353,7 @@ int main(int argc, char** argv) {
     }
 
     Action action = compile_tool ? Action::Compile : Action::Parse;
+    if (interpreter_tool) action = Action::Run;
     bool want_internal = false, want_external = false;
     CompileOpts copts;
     std::vector<std::string> files;
@@ -374,6 +379,8 @@ int main(int argc, char** argv) {
         const std::string& a = args[i];
         if (a == "--internal-error") want_internal = true;
         else if (a == "--external-error") want_external = true;
+        else if (a == "--run")       action = Action::Run;
+        else if (a == "--repl")      action = Action::Repl;
         else if (a == "--check")      action = Action::Check;
         else if (a == "--dump-ast")   action = Action::DumpAst;
         else if (a == "--emit-cpp")   action = Action::EmitCpp;
@@ -430,6 +437,12 @@ int main(int argc, char** argv) {
         else files.push_back(a);
     }
 
+    if (action == Action::Repl || (action == Action::Run && files.empty())) {
+        Ijr::Program empty;
+        Ijr::Interpreter interp;
+        return interp.repl(empty);
+    }
+
     if (files.empty()) {
         print_usage();
         return 1;
@@ -466,6 +479,16 @@ int main(int argc, char** argv) {
                 if (r != 0) result = r;
             }
             return result;
+        }
+
+        // ---- ijr-interpreter --run : execute without g++ ----
+        if (action == Action::Run) {
+            primary_file = files[0];
+            auto prog = parse_file(files[0]);
+            Ijr::ModuleLoader().load(*prog, dir_of(files[0]));
+            std::vector<std::string> extra(files.begin() + 1, files.end());
+            Ijr::Interpreter interp;
+            return interp.run(*prog, extra);
         }
 
         // ---- ijr-compile compile : produce a native binary ----

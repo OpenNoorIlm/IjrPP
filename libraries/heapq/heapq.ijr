@@ -1,0 +1,99 @@
+` ijr::heapq - min-heap on arrays (ported from Python 3.14's heapq).
+
+func _sift_up(ref array[int](h), int(pos)) -> nothing:
+    while pos > 0:
+        int parent = (pos - 1) / 2
+        if h[parent] <= h[pos]:
+            break
+        int t = h[parent]
+        h[parent] = h[pos]
+        h[pos] = t
+        pos = parent
+
+func _sift_down(ref array[int](h), int(pos)) -> nothing:
+    int n = h.size()
+    while true:
+        int left = 2 * pos + 1
+        if left >= n:
+            break
+        int small = left
+        int right = left + 1
+        if right < n and h[right] < h[left]:
+            small = right
+        if h[pos] <= h[small]:
+            break
+        int t = h[pos]
+        h[pos] = h[small]
+        h[small] = t
+        pos = small
+
+func heappush(ref array[int](h), int(x)) -> nothing:
+    h.push_back(x)
+    _sift_up(h, h.size() - 1)
+
+func heappop(ref array[int](h)) -> int:
+    int top = h[0]
+    int last = h[h.size() - 1]
+    h.pop_back()
+    if h.size() > 0:
+        h[0] = last
+        _sift_down(h, 0)
+    return top
+
+func heapify(ref array[int](h)) -> nothing:
+    int i = h.size() / 2 - 1
+    while i >= 0:
+        _sift_down(h, i)
+        i = i - 1
+
+func heappushpop(ref array[int](h), int(x)) -> int:
+    if h.size() > 0 and h[0] < x:
+        int top = h[0]
+        h[0] = x
+        _sift_down(h, 0)
+        return top
+    return x
+
+func heapreplace(ref array[int](h), int(x)) -> int:
+    int top = h[0]
+    h[0] = x
+    _sift_down(h, 0)
+    return top
+
+` The n smallest elements (sorted, ascending).
+func nsmallest(array[int](xs), int(n)) -> array[int]:
+    array[int] h = []
+    for x in xs:
+        if h.size() < n:
+            heappush(h, -x)
+        else if n > 0 and x < -h[0]:
+            heapreplace(h, -x)
+    array[int] r = []
+    while h.size() > 0:
+        r.push_back(-heappop(h))
+    ` reverse
+    array[int] res = []
+    int i = r.size() - 1
+    while i >= 0:
+        res.push_back(r[i])
+        i = i - 1
+    return res
+
+` The n largest elements (sorted, descending).
+func nlargest(array[int](xs), int(n)) -> array[int]:
+    array[int] h = []
+    for x in xs:
+        if h.size() < n:
+            heappush(h, x)
+        else if n > 0 and x > h[0]:
+            heapreplace(h, x)
+    array[int] r = []
+    while h.size() > 0:
+        r.push_back(heappop(h))
+    ` reverse to descending
+    array[int] res = []
+    int i = r.size() - 1
+    while i >= 0:
+        res.push_back(r[i])
+        i = i - 1
+    return res

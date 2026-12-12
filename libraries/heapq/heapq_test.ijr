@@ -1,0 +1,20 @@
+import ijr::heapq
+
+func main() -> int:
+    array[int] h = []
+    heappush(h, 5)
+    heappush(h, 1)
+    heappush(h, 3)
+    heappush(h, 2)
+    if heappop(h) != 1: return 1
+    if heappop(h) != 2: return 2
+    array[int] xs = [9, 2, 7, 4, 1]
+    heapify(xs)
+    if xs[0] != 1: return 3
+    if heappop(xs) != 1: return 4
+    array[int] small = nsmallest([5, 1, 8, 3, 9, 2], 3)
+    if small[0] != 1 or small[1] != 2 or small[2] != 3: return 5
+    array[int] large = nlargest([5, 1, 8, 3, 9, 2], 3)
+    if large[0] != 9 or large[1] != 8 or large[2] != 5: return 6
+    printl("heapq ok")
+    return 0

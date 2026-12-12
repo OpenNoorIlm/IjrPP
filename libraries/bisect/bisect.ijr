@@ -1,0 +1,44 @@
+` ijr::bisect - binary search on sorted arrays (ported from Python 3.14's bisect).
+
+` Leftmost index where x can be inserted keeping xs sorted.
+temp@type[T] func bisect_left(xs : array[T], T(x)) -> int:
+    int lo = 0
+    int hi = xs.size()
+    while lo < hi:
+        int mid = (lo + hi) / 2
+        if xs[mid] < x:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+` Rightmost index where x can be inserted keeping xs sorted.
+temp@type[T] func bisect_right(xs : array[T], T(x)) -> int:
+    int lo = 0
+    int hi = xs.size()
+    while lo < hi:
+        int mid = (lo + hi) / 2
+        if x < xs[mid]:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+` Insert x into the sorted array xs (in place), keeping it sorted.
+temp@type[T] func insort_left(ref array[T](xs), T(x)) -> nothing:
+    int i = bisect_left(xs, x)
+    xs.push_back(x)
+    int j = xs.size() - 1
+    while j > i:
+        xs[j] = xs[j - 1]
+        j = j - 1
+    xs[i] = x
+
+temp@type[T] func insort_right(ref array[T](xs), T(x)) -> nothing:
+    int i = bisect_right(xs, x)
+    xs.push_back(x)
+    int j = xs.size() - 1
+    while j > i:
+        xs[j] = xs[j - 1]
+        j = j - 1
+    xs[i] = x

@@ -1,0 +1,127 @@
+` ijr::textwrap - wrap/dedent/indent text (ported from Python 3.14's textwrap).
+
+func is_space(str(c)) -> bool:
+    if c == " " or c == "\t" or c == "\n" or c == "\r":
+        return true
+    return false
+
+` Split text into words on whitespace.
+func words(str(text)) -> array[str]:
+    array[str] w = []
+    str cur = ""
+    for (int i = 0; i < text.size(); i++):
+        str c = text.substr(i, 1)
+        if is_space(c):
+            if cur.size() > 0:
+                w.push_back(cur)
+                cur = ""
+        else:
+            cur = cur + c
+    if cur.size() > 0:
+        w.push_back(cur)
+    return w
+
+` Wrap text into lines of at most width characters.
+func wrap(str(text), int(width)) -> array[str]:
+    array[str] ws = words(text)
+    array[str] lines = []
+    str line = ""
+    for w in ws:
+        if line.size() == 0:
+            line = w
+        else if line.size() + 1 + w.size() <= width:
+            line = line + " " + w
+        else:
+            lines.push_back(line)
+            line = w
+    if line.size() > 0:
+        lines.push_back(line)
+    return lines
+
+func fill(str(text), int(width)) -> str:
+    array[str] lines = wrap(text, width)
+    str r = ""
+    for (int i = 0; i < lines.size(); i++):
+        if i > 0:
+            r = r + "\n"
+        r = r + lines[i]
+    return r
+
+` Remove the common leading whitespace of every non-empty line.
+func dedent(str(text)) -> str:
+    array[str] lines = _split_lines(text)
+    int minIndent = -1
+    for ln in lines:
+        if ln.size() == 0:
+            continue
+        int n = 0
+        while n < ln.size() and (ln.substr(n, 1) == " " or ln.substr(n, 1) == "\t"):
+            n = n + 1
+        if minIndent < 0 or n < minIndent:
+            minIndent = n
+    if minIndent <= 0:
+        return text
+    str r = ""
+    for (int i = 0; i < lines.size(); i++):
+        if i > 0:
+            r = r + "\n"
+        str ln = lines[i]
+        r = r + (ln.size() >= minIndent ? ln.substr(minIndent, ln.size()) : "")
+    return r
+
+func _split_lines(str(text)) -> array[str]:
+    array[str] lines = []
+    str cur = ""
+    for (int i = 0; i < text.size(); i++):
+        str c = text.substr(i, 1)
+        if c == "\n":
+            lines.push_back(cur)
+            cur = ""
+        else:
+            cur = cur + c
+    lines.push_back(cur)
+    return lines
+
+` Prefix every non-empty line with prefix.
+func indent(str(text), str(prefix)) -> str:
+    array[str] lines = _split_lines(text)
+    str r = ""
+    for (int i = 0; i < lines.size(); i++):
+        if i > 0:
+            r = r + "\n"
+        if lines[i].size() > 0:
+            r = r + prefix
+        r = r + lines[i]
+    return r
+
+` Collapse whitespace and cut to width, appending placeholder.
+func shorten(str(text), int(width), str(placeholder)) -> str:
+    str flat = ""
+    bool space = false
+    for (int i = 0; i < text.size(); i++):
+        str c = text.substr(i, 1)
+        if is_space(c):
+            space = true
+        else:
+            if space and flat.size() > 0:
+                flat = flat + " "
+            space = false
+            flat = flat + c
+    if flat.size() <= width:
+        return flat
+    if width <= placeholder.size():
+        return placeholder.substr(0, width)
+    return flat.substr(0, width - placeholder.size()) + placeholder
+
+` Centre text in a field of the given width.
+func center(str(text), int(width)) -> str:
+    if text.size() >= width:
+        return text
+    int total = width - text.size()
+    int left = total / 2
+    int right = total - left
+    str r = ""
+    for (int i = 0; i < left; i++): r = r + " "
+    r = r + text
+    for (int i = 0; i < right; i++): r = r + " "
+    return r

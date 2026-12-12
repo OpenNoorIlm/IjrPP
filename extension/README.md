@@ -45,9 +45,9 @@ An Ijr++ compiler on your machine: `ijr-compile` / `ijr-parse` on `PATH`, or
 
 ```sh
 cd extension
-vsce package                    # produces ijrpp-0.4.0.vsix
-code --install-extension ijrpp-0.4.0.vsix
-code-insiders --install-extension ijrpp-0.4.0.vsix
+vsce package                    # produces ijrpp-0.6.0.vsix
+code --install-extension ijrpp-0.6.0.vsix
+code-insiders --install-extension ijrpp-0.6.0.vsix
 ```
 
 ## License

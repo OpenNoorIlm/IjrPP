@@ -1,0 +1,23 @@
+import ijr::statistics
+
+func near(float(a), float(b)) -> bool:
+    float d = a - b
+    if d < 0.0: d = -d
+    return d < 0.0001
+
+func main() -> int:
+    array[float] xs = [1.0, 2.0, 3.0, 4.0]
+    if not near(mean(xs), 2.5): return 1
+    if not near(median(xs), 2.5): return 2
+    if not near(pvariance(xs), 1.25): return 3
+    if not near(variance(xs), 5.0 / 3.0): return 4
+    if not near(pstdev(xs), 1.118034): return 5
+    array[float] odd = [1.0, 4.0, 2.0, 4.0]
+    if not near(mode(odd), 4.0): return 6
+    if not near(median(odd), 3.0): return 7
+    array[float] hm = [2.0, 6.0]
+    if not near(harmonic_mean(hm), 3.0): return 8
+    array[float] gm = [4.0, 9.0]
+    if not near(geometric_mean(gm), 6.0): return 9
+    printl("statistics ok")
+    return 0

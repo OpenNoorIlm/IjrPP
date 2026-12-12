@@ -1,0 +1,36 @@
+` interpreter test: classes, inheritance, properties, generics and lambdas
+class Counter(int(n)):
+    Private int step = 2
+    Public func bump(child: self) -> int:
+        self.n = self.n + self.step
+        return self.n
+
+class Doubler(int(n), inherits: Counter):
+    Public func bump(child: self) -> int:
+        self.n = self.n + 10
+        return self.n
+
+class Temp(int(c)):
+    property f: int get: return self.c * 9 / 5 + 32 set(v): self.c = (v - 32) * 5 / 9
+
+temp@type[T] class Box(int(value)):
+    Public func get(child: self) -> T:
+        return self.value
+
+func main() -> int:
+    Counter c
+    c.n = 5
+    if c.bump() != 7: return 1
+    Doubler d
+    d.n = 1
+    if d.bump() != 11: return 2
+    Temp t
+    t.c = 100
+    if t.f != 212: return 3
+    Box[int] b
+    b.value = 14
+    if b.get() != 14: return 4
+    int base = 10
+    auto add = |x| x + base
+    if add(5) != 15: return 5
+    return 0

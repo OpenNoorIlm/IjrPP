@@ -3,7 +3,21 @@
 # each package is a directory of .ijr modules plus a <name>_test.ijr
 # (run all of them with `make libraries-test`)
 # use:     import ijr::<name>   (the module resolver finds the package in libs/ijr/)
+#
+# The `ported from Python 3.14` packages are clean-room Ijr++ rewrites of the
+# pure-Python parts of CPython's standard library - no Cython, no CPython.
 
 math         libraries/math         # integer/float helpers: gcd, isqrt, ipow, primes...
 str          libraries/str          # string helpers: trim, split, join, replace, case...
 collections  libraries/collections  # generic Stack/Queue + array helpers
+bisect       libraries/bisect       # binary search + insort on sorted arrays (ported from Python 3.14)
+heapq        libraries/heapq        # min-heap: heappush/pop, heapify, nsmallest/nlargest
+colorsys     libraries/colorsys     # rgb/hsv/hls/yiq colour conversions
+statistics   libraries/statistics   # mean, median, mode, variance, stdev, harmonic/geometric mean
+random       libraries/random       # seed, randint, randrange, choice, shuffle, sample
+textwrap     libraries/textwrap     # wrap, fill, dedent, indent, shorten, center
+base64       libraries/base64       # b64encode/decode + urlsafe variants
+html         libraries/html         # escape / unescape HTML entities
+fnmatch      libraries/fnmatch      # shell-style wildcards: * ? [seq] [!seq]
+calendar     libraries/calendar     # isleap, leapdays, weekday, monthrange, month grid
+fractions    libraries/fractions    # rational arithmetic on [numerator, denominator] pairs

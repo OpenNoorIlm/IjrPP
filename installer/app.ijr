@@ -104,7 +104,7 @@ func main() -> int:
     QLabel* title = new QLabel("Install Ijr++", dlg)
     title->&setObjectName("title")
     lay->&addWidget(title)
-    QLabel* sub = new QLabel("Compiler, package manager and standard library.", dlg)
+    QLabel* sub = new QLabel("Compiler, interpreter, notebook, package manager and standard library.", dlg)
     sub->&setObjectName("sub")
     lay->&addWidget(sub)
 

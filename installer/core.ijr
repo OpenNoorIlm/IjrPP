@@ -260,11 +260,17 @@ func IjrInstall(str(prefix), int(mode), bool(addPath), str(log), str(source)) ->
     if IsWindows():
         CopyFile(Join(bin, "ijr" + exe), Join(bin, "ijr-parse" + exe), log)
         CopyFile(Join(bin, "ijr" + exe), Join(bin, "ijr-compile" + exe), log)
+        CopyFile(Join(bin, "ijr" + exe), Join(bin, "ijr-interpreter" + exe), log)
     else:
         Run(log, "ln -sf ijr " + Q(Join(bin, "ijr-parse")))
         Run(log, "ln -sf ijr " + Q(Join(bin, "ijr-compile")))
+        Run(log, "ln -sf ijr " + Q(Join(bin, "ijr-interpreter")))
     if Exists(Join(src, "jip" + exe)):
         CopyFile(Join(src, "jip" + exe), Join(bin, "jip" + exe), log)
+    if Exists(Join(src, "ijr-notebook" + exe)):
+        CopyFile(Join(src, "ijr-notebook" + exe), Join(bin, "ijr-notebook" + exe), log)
+    else:
+        Info(log, "ijr-notebook not built (Qt Quick); build it with: make notebook")
 
     Step(log, 5, total, "Installing libraries and registries")
     CopyTree(Join(src, "libraries"), Join(prefix, "libraries"), log)

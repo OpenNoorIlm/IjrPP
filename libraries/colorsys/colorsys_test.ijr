@@ -1,0 +1,21 @@
+import ijr::colorsys
+
+func near(float(a), float(b)) -> bool:
+    float d = a - b
+    if d < 0.0: d = -d
+    return d < 0.0001
+
+func main() -> int:
+    array[float] hsv = rgb_to_hsv(1.0, 0.0, 0.0)
+    if not near(hsv[0], 0.0) or not near(hsv[1], 1.0) or not near(hsv[2], 1.0): return 1
+    array[float] rgb = hsv_to_rgb(0.0, 1.0, 1.0)
+    if not near(rgb[0], 1.0) or not near(rgb[1], 0.0) or not near(rgb[2], 0.0): return 2
+    array[float] hls = rgb_to_hls(0.0, 1.0, 0.0)
+    array[float] back = hls_to_rgb(hls[0], hls[1], hls[2])
+    if not near(back[0], 0.0) or not near(back[1], 1.0) or not near(back[2], 0.0): return 3
+    array[float] yiq = rgb_to_yiq(1.0, 0.0, 0.0)
+    if not near(yiq[0], 0.30): return 4
+    array[float] y2 = yiq_to_rgb(yiq[0], yiq[1], yiq[2])
+    if not near(y2[0], 1.0) or not near(y2[1], 0.0) or not near(y2[2], 0.0): return 5
+    printl("colorsys ok")
+    return 0

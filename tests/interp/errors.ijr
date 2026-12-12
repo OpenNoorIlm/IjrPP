@@ -1,0 +1,18 @@
+` interpreter test: error values, @Risk Try and else arms
+ERROR class Bad(int(code)) -> str:
+    Public func InMySelf(child: self, int(code)) -> str:
+        return f"bad {code}"
+
+@Risk
+Try func risky(int(n)) -> int:
+    if n < 0:
+        call @ERROR Bad(n)
+    return n
+
+func main() -> int:
+    if risky(3) != 3: return 1
+    int e = risky(-3) else (#error.size() > 0 ? -3 : 0)
+    if e != -3: return 2
+    int x = risky(-9) else (#error.size() > 0 ? 7 : 0)
+    if x != 7: return 3
+    return 0

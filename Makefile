@@ -2,7 +2,7 @@ CXX      = g++
 CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -Isrc
 SRC      = src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp \
            src/sema/sema.cpp src/codegen/codegen.cpp src/module/module.cpp \
-           src/qt/qtproject.cpp src/main.cpp
+           src/qt/qtproject.cpp src/interp/interp.cpp src/main.cpp
 OUT      = ijr-parse
 
 .DEFAULT_GOAL := all
@@ -11,6 +11,7 @@ all: ijr-compile
 
 ijr-compile: $(OUT)
 	ln -sf $(OUT) ijr-compile
+	ln -sf $(OUT) ijr-interpreter
 
 $(OUT): $(SRC)
 	$(CXX) $(CXXFLAGS) -o $@ $^
@@ -20,7 +21,7 @@ jip: ijr-compile src/jip/jip.ijr
 	./ijr-compile src/jip/jip.ijr -o jip
 
 clean:
-	rm -f $(OUT) ijr-compile jip
+	rm -f $(OUT) ijr-compile ijr-interpreter jip
 
 test: $(OUT)
 	@set -e; for f in tests/grammar/*.ijr; do \
@@ -183,7 +184,8 @@ libraries-test: ijr-compile
 	done; \
 	echo "LIBRARIES OK"
 
-# Native Qt support: outbuild emits a CMake project, inbuilt compiles with Qt.qt-test: ijr-compile
+# Native Qt support: outbuild emits a CMake project, inbuilt compiles with Qt.
+qt-test: ijr-compile
 	@set -e; \
 	rm -rf /tmp/ijr_qt_test; mkdir -p /tmp/ijr_qt_test; \
 	printf 'func main() -> int:\n    printl("qt ok")\n    return 0\n' > /tmp/ijr_qt_test/app.ijr; \
@@ -221,6 +223,7 @@ installer-test: installer
 	test -f /tmp/ijr_installer_home/libs/registry/ijr.txt; \
 	test -d /tmp/ijr_installer_home/libraries/math; \
 	/tmp/ijr_installer_home/bin/ijr --check installer/core_test.ijr; \
+	test -x /tmp/ijr_installer_home/bin/ijr-interpreter; \
 	./ijr-compile installer/remove_test.ijr -o /tmp/ijr_remove_test >/dev/null; \
 	/tmp/ijr_remove_test; \
 	echo "=== GUI installer (headless autorun)"; \
@@ -274,4 +277,33 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test notebook notebook-test
+
+# ijr-interpreter: fast debug runs + REPL, no g++ involved.
+interpreter: ijr-compile
+	ln -sf $(OUT) ijr-interpreter
+	@echo "INTERPRETER OK (./ijr-interpreter)"
+
+interpreter-test: ijr-compile
+	@set -e; \
+	for f in tests/interp/*.ijr; do \
+	  echo "=== $$f"; \
+	  ./ijr-interpreter --run "$$f"; \
+	done; \
+	printf 'int a = 2\na * 21\n\n:quit\n' | ./ijr-interpreter --repl | grep -q 42; \
+	echo "INTERPRETER TESTS PASSED"
+
+# Ijr-Notebook: Qt Quick notebook that runs cells with ijr-interpreter.
+notebook: ijr-compile
+	@set -e; rm -rf /tmp/ijr_notebook_proj; \
+	./ijr-compile notebook/app.ijr --outbuild-qt --qt-qml --qt-version 5 --qt-name IjrNotebook -o /tmp/ijr_notebook_proj >/dev/null; \
+	cp notebook/main.qml /tmp/ijr_notebook_proj/qml/main.qml; \
+	cmake -S /tmp/ijr_notebook_proj -B /tmp/ijr_notebook_proj/build >/dev/null; \
+	cmake --build /tmp/ijr_notebook_proj/build -j; \
+	cp /tmp/ijr_notebook_proj/build/IjrNotebook ijr-notebook; \
+	echo "NOTEBOOK OK (./ijr-notebook)"
+
+notebook-test: ijr-compile
+	@set -e; ./ijr-compile notebook/notebook_test.ijr -o /tmp/ijr_notebook_test >/dev/null; \
+	IJR_INTERPRETER="$(CURDIR)/ijr-interpreter" IJR_COMPILER="$(CURDIR)/ijr-compile" /tmp/ijr_notebook_test; \
+	echo "NOTEBOOK TEST OK"

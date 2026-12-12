@@ -1,0 +1,24 @@
+import ijr::random
+
+func main() -> int:
+    seed(42)
+    for (int i = 0; i < 100; i++):
+        int r = randint(1, 6)
+        if r < 1 or r > 6: return 1
+    for (int i = 0; i < 100; i++):
+        float f = random_float()
+        if f < 0.0 or f >= 1.0: return 2
+    array[int] xs = [1, 2, 3, 4, 5]
+    int sum = 0
+    for x in xs: sum = sum + x
+    shuffle(xs)
+    int sum2 = 0
+    for x in xs: sum2 = sum2 + x
+    if sum != sum2: return 3
+    array[int] picked = sample([10, 20, 30, 40], 2)
+    if picked.size() != 2: return 4
+    if picked[0] == picked[1]: return 5
+    int c = choice([7, 7, 7])
+    if c != 7: return 6
+    printl("random ok")
+    return 0

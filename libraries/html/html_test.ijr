@@ -1,0 +1,10 @@
+import ijr::html
+
+func main() -> int:
+    str e = escape("<a href=\"x\">Tom & Jerry's</a>")
+    if e != "&lt;a href=&quot;x&quot;&gt;Tom &amp; Jerry&#x27;s&lt;/a&gt;": return 1
+    if unescape(e) != "<a href=\"x\">Tom & Jerry's</a>": return 2
+    if unescape("&#39;q&#39;") != "'q'": return 3
+    if unescape("plain") != "plain": return 4
+    printl("html ok")
+    return 0
