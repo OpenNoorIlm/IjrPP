@@ -22,3 +22,6 @@ jit_*.cpp
 /Chats/
 /ijr-installer
 /ijr-teacher
+
+# VS Code extension package
+/extension/*.vsix

@@ -5,10 +5,10 @@ import QtQuick.Layouts 1.15
 
 Window {
     id: root
-    width: 1160
-    height: 760
-    minimumWidth: 900
-    minimumHeight: 600
+    width: 1180
+    height: 780
+    minimumWidth: 920
+    minimumHeight: 620
     visible: true
     title: "Ijr++ Teacher"
     color: bg
@@ -17,6 +17,8 @@ Window {
     property color panel: "#151a24"
     property color panel2: "#0b0e14"
     property color accent: "#7c5cff"
+    property color accent2: "#3ddc97"
+    property color amber: "#f2c46d"
     property color txt: "#e9ecf5"
     property color muted: "#8b91a4"
     property color line: "#232838"
@@ -24,16 +26,13 @@ Window {
 
     function openLesson(i) {
         lesson = i
-        body.text = ijr.LessonBody(i)
+        bodyEdit.text = ijr.LessonBody(i)
         editor.text = ijr.LessonStarter(i)
         output.text = ""
         recs.text = ""
     }
 
-    Component.onCompleted: {
-        openLesson(0)
-        console.log("compiler:", ijr.CompilerInfo())
-    }
+    Component.onCompleted: openLesson(0)
 
     component ActionButton: Button {
         id: b
@@ -60,8 +59,8 @@ Window {
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0; color: "#121522" }
-            GradientStop { position: 1; color: "#0b0d13" }
+            GradientStop { position: 0; color: "#131628" }
+            GradientStop { position: 1; color: "#0a0c12" }
         }
     }
 
@@ -72,8 +71,18 @@ Window {
         // ---- sidebar ----
         Rectangle {
             Layout.fillHeight: true
-            Layout.preferredWidth: 270
+            Layout.preferredWidth: 272
             color: "#12141d"
+
+            Rectangle {
+                width: 4
+                height: parent.height
+                anchors.right: parent.right
+                gradient: Gradient {
+                    GradientStop { position: 0; color: root.accent }
+                    GradientStop { position: 1; color: root.accent2 }
+                }
+            }
 
             ColumnLayout {
                 anchors.fill: parent
@@ -83,7 +92,11 @@ Window {
                 RowLayout {
                     spacing: 10
                     Rectangle {
-                        width: 42; height: 42; radius: 12; color: root.accent
+                        width: 44; height: 44; radius: 13
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: root.accent }
+                            GradientStop { position: 1; color: "#4aa8ff" }
+                        }
                         Text { anchors.centerIn: parent; text: "Ijr"; color: "white"; font.bold: true; font.pixelSize: 16 }
                     }
                     Column {
@@ -95,6 +108,7 @@ Window {
                 Item { Layout.preferredHeight: 10 }
 
                 ListView {
+                    id: lessonList
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     model: ijr.LessonCount()
@@ -102,14 +116,21 @@ Window {
                     clip: true
                     delegate: Rectangle {
                         width: ListView.view.width
-                        height: 38
+                        height: 40
                         radius: 8
-                        color: index === root.lesson ? "#1f2435" : (ma.containsMouse ? "#191e2b" : "transparent")
+                        color: index === root.lesson ? "#211f38" : (ma.containsMouse ? "#191e2b" : "transparent")
                         Behavior on color { ColorAnimation { duration: 100 } }
+                        Rectangle {
+                            visible: index === root.lesson
+                            width: 3; height: 20; radius: 2
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: root.accent
+                        }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.left: parent.left
-                            anchors.leftMargin: 12
+                            anchors.leftMargin: 14
                             text: (index + 1) + ". " + ijr.LessonTitle(index)
                             color: index === root.lesson ? root.txt : root.muted
                             font.pixelSize: 14
@@ -120,7 +141,11 @@ Window {
                 }
 
                 Rectangle { Layout.fillWidth: true; height: 1; color: root.line }
-                Text { text: "SIMD target: " + ijr.SdkInfo(); color: root.muted; font.pixelSize: 11 }
+                RowLayout {
+                    spacing: 6
+                    Rectangle { width: 8; height: 8; radius: 4; color: root.accent2 }
+                    Text { text: "SIMD target: " + ijr.SdkInfo(); color: root.muted; font.pixelSize: 11 }
+                }
                 Text { text: "LANG.md has the full reference"; color: root.muted; font.pixelSize: 11 }
             }
         }
@@ -134,23 +159,42 @@ Window {
 
             RowLayout {
                 Layout.fillWidth: true
-                Text { text: ijr.LessonTitle(root.lesson); color: root.txt; font.pixelSize: 28; font.weight: Font.Bold }
+                ColumnLayout {
+                    spacing: 2
+                    Text { text: ijr.LessonTitle(root.lesson); color: root.txt; font.pixelSize: 28; font.weight: Font.Bold }
+                    Rectangle { width: 54; height: 3; radius: 2; color: root.accent }
+                }
                 Item { Layout.fillWidth: true }
                 ActionButton { text: "Reset"; onClicked: root.openLesson(root.lesson) }
                 ActionButton { text: "Check"; onClicked: { output.text = ijr.CheckCode(editor.text); recs.text = ijr.Recommend(editor.text) } }
                 ActionButton { text: "▶ Run"; primary: true; onClicked: { output.text = ijr.RunCode(editor.text); recs.text = ijr.Recommend(editor.text) } }
             }
 
-            TextArea {
-                id: body
-                readOnly: true
+            // lesson text
+            Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 96
-                color: root.muted
-                font.pixelSize: 13
-                wrapMode: TextArea.Wrap
-                padding: 12
-                background: Rectangle { color: root.panel; radius: 10; border.width: 1; border.color: root.line }
+                radius: 10
+                color: root.panel
+                border.width: 1
+                border.color: root.line
+                Flickable {
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    clip: true
+                    contentWidth: width
+                    contentHeight: bodyEdit.paintedHeight
+                    flickableDirection: Flickable.VerticalFlick
+                    TextEdit {
+                        id: bodyEdit
+                        width: parent.width
+                        readOnly: true
+                        color: root.muted
+                        font.pixelSize: 13
+                        wrapMode: TextEdit.Wrap
+                        textFormat: TextEdit.PlainText
+                    }
+                }
             }
 
             RowLayout {
@@ -170,19 +214,30 @@ Window {
                         anchors.fill: parent
                         anchors.margins: 12
                         spacing: 8
-                        Text { text: "Code"; color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold }
-                        ScrollView {
+                        RowLayout {
+                            spacing: 8
+                            Rectangle { width: 8; height: 8; radius: 4; color: root.accent }
+                            Text { text: "Code"; color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold }
+                            Item { Layout.fillWidth: true }
+                            Text { text: "ijr"; color: root.accent; font.pixelSize: 11; font.weight: Font.Bold }
+                        }
+                        Flickable {
+                            id: editorFlick
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
-                            TextArea {
+                            contentWidth: Math.max(width, editor.paintedWidth)
+                            contentHeight: Math.max(height, editor.paintedHeight)
+                            flickableDirection: Flickable.AutoFlickIfNeeded
+                            TextEdit {
                                 id: editor
+                                width: editorFlick.width
                                 color: "#dbe2f0"
                                 font.family: "monospace"
                                 font.pixelSize: 14
-                                wrapMode: TextArea.NoWrap
+                                wrapMode: TextEdit.NoWrap
                                 selectByMouse: true
-                                background: null
+                                selectionColor: root.accent
                             }
                         }
                     }
@@ -205,19 +260,26 @@ Window {
                             anchors.fill: parent
                             anchors.margins: 12
                             spacing: 8
-                            Text { text: "Output"; color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold }
-                            ScrollView {
+                            RowLayout {
+                                spacing: 8
+                                Rectangle { width: 8; height: 8; radius: 4; color: root.accent2 }
+                                Text { text: "Output"; color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold }
+                            }
+                            Flickable {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
-                                TextArea {
+                                contentWidth: width
+                                contentHeight: output.paintedHeight
+                                flickableDirection: Flickable.VerticalFlick
+                                TextEdit {
                                     id: output
+                                    width: parent.width
                                     readOnly: true
                                     color: "#cfe9da"
                                     font.family: "monospace"
                                     font.pixelSize: 12
-                                    wrapMode: TextArea.Wrap
-                                    background: null
+                                    wrapMode: TextEdit.Wrap
                                 }
                             }
                         }
@@ -234,18 +296,25 @@ Window {
                             anchors.fill: parent
                             anchors.margins: 12
                             spacing: 8
-                            Text { text: "Suggestions"; color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold }
-                            ScrollView {
+                            RowLayout {
+                                spacing: 8
+                                Rectangle { width: 8; height: 8; radius: 4; color: root.amber }
+                                Text { text: "Suggestions"; color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold }
+                            }
+                            Flickable {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
-                                TextArea {
+                                contentWidth: width
+                                contentHeight: recs.paintedHeight
+                                flickableDirection: Flickable.VerticalFlick
+                                TextEdit {
                                     id: recs
+                                    width: parent.width
                                     readOnly: true
-                                    color: "#f2d9a6"
+                                    color: root.amber
                                     font.pixelSize: 12
-                                    wrapMode: TextArea.Wrap
-                                    background: null
+                                    wrapMode: TextEdit.Wrap
                                 }
                             }
                         }

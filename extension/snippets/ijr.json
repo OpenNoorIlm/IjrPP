@@ -1,0 +1,194 @@
+{
+  "main": {
+    "prefix": "main",
+    "body": [
+      "func main() -> int:",
+      "    ${0:return 0}",
+      ""
+    ],
+    "description": "Program entry point"
+  },
+  "main with args": {
+    "prefix": "mainargs",
+    "body": [
+      "func main(args : array[str]) -> int:",
+      "    ${0:return 0}",
+      ""
+    ],
+    "description": "Entry point with command-line arguments"
+  },
+  "function": {
+    "prefix": "func",
+    "body": [
+      "func ${1:name}(${2:int(x)}) -> ${3:int}:",
+      "    ${0:return $2}",
+      ""
+    ],
+    "description": "Function declaration"
+  },
+  "class": {
+    "prefix": "class",
+    "body": [
+      "Public class ${1:Name}(${2:int(value)}):",
+      "    Public func ${3:method}(child: self) -> ${4:int}:",
+      "        ${0:return self.value}",
+      ""
+    ],
+    "description": "Class with a method"
+  },
+  "error class": {
+    "prefix": "errclass",
+    "body": [
+      "ERROR class ${1:Boom}(int(code)) -> str:",
+      "    Public func InMySelf(child: self, int(code)) -> str:",
+      "        return f\"${2:boom} {code}\"",
+      ""
+    ],
+    "description": "Error (exception) class"
+  },
+  "if": {
+    "prefix": "if",
+    "body": [
+      "if ${1:cond}:",
+      "    ${0:}",
+      ""
+    ],
+    "description": "If statement"
+  },
+  "if else": {
+    "prefix": "ife",
+    "body": [
+      "if ${1:cond}:",
+      "    ${2:}",
+      "else:",
+      "    ${0:}",
+      ""
+    ],
+    "description": "If / else"
+  },
+  "for": {
+    "prefix": "for",
+    "body": [
+      "for (int ${1:i} = 0; $1 < ${2:n}; $1++):",
+      "    ${0:}",
+      ""
+    ],
+    "description": "C-style for loop"
+  },
+  "for in": {
+    "prefix": "forin",
+    "body": [
+      "for ${1:x} in ${2:xs}:",
+      "    ${0:}",
+      ""
+    ],
+    "description": "Range-based for loop"
+  },
+  "while": {
+    "prefix": "while",
+    "body": [
+      "while ${1:cond}:",
+      "    ${0:}",
+      ""
+    ],
+    "description": "While loop"
+  },
+  "variable": {
+    "prefix": "var",
+    "body": ["${1:name} := ${0:value}"],
+    "description": "Inferred variable"
+  },
+  "typed variable": {
+    "prefix": "vart",
+    "body": ["${1:int} ${2:name} = ${0:value}"],
+    "description": "Typed variable"
+  },
+  "import": {
+    "prefix": "import",
+    "body": ["import ${1:ijr}::${0:module}"],
+    "description": "Import a module"
+  },
+  "include": {
+    "prefix": "include",
+    "body": ["include <${0:header}>"],
+    "description": "C/C++ include pass-through"
+  },
+  "risk try": {
+    "prefix": "risktry",
+    "body": [
+      "@Risk",
+      "Try func ${1:risky}(${2:int(n)}) -> ${3:int}:",
+      "    ${0:return $2}",
+      ""
+    ],
+    "description": "Risk-guarded function"
+  },
+  "else arm": {
+    "prefix": "elsearm",
+    "body": ["${1:expr} else (${0:return -1})"],
+    "description": "Exception fallback arm"
+  },
+  "property": {
+    "prefix": "property",
+    "body": [
+      "property ${1:x}: ${2:int} get: return ${3:_x} set(v): ${3:_x} = v",
+      ""
+    ],
+    "description": "Property with getter/setter"
+  },
+  "signal": {
+    "prefix": "signal",
+    "body": ["signal ${1:clicked}: ${2:int}"],
+    "description": "Signal field"
+  },
+  "generic class": {
+    "prefix": "genclass",
+    "body": [
+      "temp@type[T] class ${1:Box}(int(value)):",
+      "    Public func get(child: self) -> T:",
+      "        ${0:return self.value}",
+      ""
+    ],
+    "description": "Generic class"
+  },
+  "value generic": {
+    "prefix": "genvalue",
+    "body": [
+      "temp@int[N] func ${1:size}() -> int:",
+      "    ${0:return N}",
+      ""
+    ],
+    "description": "Value-generic function"
+  },
+  "simd": {
+    "prefix": "simd",
+    "body": [
+      "${1:a} : SIMD::int = ${2:2}",
+      "$SIMD ${3:v} := ${0:7}"
+    ],
+    "description": "SIMD lane vector + $SIMD binding"
+  },
+  "testbench": {
+    "prefix": "testbench",
+    "body": [
+      "import ijr::${1:lib}",
+      "",
+      "func main() -> int:",
+      "    if ${2:thing}() != ${3:0}:",
+      "        return 1",
+      "    return 0",
+      ""
+    ],
+    "description": "Testbench entry point"
+  },
+  "print": {
+    "prefix": "printl",
+    "body": ["printl(${0:value})"],
+    "description": "Print with newline"
+  },
+  "input": {
+    "prefix": "input",
+    "body": ["${1:int} ${2:a} = input_int(\"${3:a = }\")"],
+    "description": "Read input from the user"
+  }
+}

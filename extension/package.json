@@ -1,0 +1,163 @@
+{
+  "name": "ijrpp",
+  "displayName": "Ijr++",
+  "description": "Ijr++ language support: syntax highlighting, snippets, completion, run buttons, diagnostics and runtime configuration.",
+  "version": "0.4.0",
+  "publisher": "OpenNoorIlm",
+  "license": "GPL-3.0-only",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "keywords": [
+    "ijr",
+    "ijrpp",
+    "ijr++",
+    "language",
+    "compiler"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OpenNoorIlm/IjrPP.git"
+  },
+  "icon": "images/icon.png",
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onLanguage:ijr"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "ijr",
+        "aliases": [
+          "Ijr++",
+          "ijr"
+        ],
+        "extensions": [
+          ".ijr",
+          ".rsijr"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ijr",
+        "scopeName": "source.ijr",
+        "path": "./syntaxes/ijr.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "ijr",
+        "path": "./snippets/ijr.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "ijr.runFile",
+        "title": "Ijr++: Run File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "ijr.checkFile",
+        "title": "Ijr++: Check File",
+        "icon": "$(check)"
+      },
+      {
+        "command": "ijr.compileFile",
+        "title": "Ijr++: Compile File",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "ijr.configureRuntime",
+        "title": "Ijr++: Configure Runtime",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "ijr.detectRuntime",
+        "title": "Ijr++: Detect Runtime"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "ijr.runFile",
+          "when": "resourceLangId == ijr",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ijr.checkFile",
+          "when": "resourceLangId == ijr",
+          "group": "navigation@2"
+        },
+        {
+          "command": "ijr.configureRuntime",
+          "when": "resourceLangId == ijr",
+          "group": "navigation@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "ijr.runFile",
+          "when": "resourceLangId == ijr",
+          "group": "ijr@1"
+        },
+        {
+          "command": "ijr.checkFile",
+          "when": "resourceLangId == ijr",
+          "group": "ijr@2"
+        },
+        {
+          "command": "ijr.compileFile",
+          "when": "resourceLangId == ijr",
+          "group": "ijr@3"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Ijr++",
+      "properties": {
+        "ijr.compilerPath": {
+          "type": "string",
+          "default": "ijr-compile",
+          "description": "Path to the Ijr++ compiler (ijr-compile or ijr-parse). A bare name is looked up on PATH."
+        },
+        "ijr.compilerArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra arguments passed to the compiler (e.g. --simd-sdk amd)."
+        },
+        "ijr.outputDirectory": {
+          "type": "string",
+          "default": "",
+          "description": "Where compiled binaries go. Empty = next to the source file."
+        },
+        "ijr.useTerminal": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run programs in an integrated terminal (lets programs read input)."
+        },
+        "ijr.diagnosticsOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run `ijr-compile --check` on save and show errors in the Problems panel."
+        },
+        "ijr.runOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Compile and run the file every time it is saved."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package": "vsce package"
+  }
+}
