@@ -8,7 +8,10 @@
     { "include": "#sigils" },
     { "include": "#declarations" },
     { "include": "#keywords" },
+    { "include": "#literals" },
     { "include": "#builtins" },
+    { "include": "#calls" },
+    { "include": "#scoped" },
     { "include": "#types" },
     { "include": "#numbers" },
     { "include": "#strings" },
@@ -88,8 +91,12 @@
     "keywords": {
       "patterns": [
         {
-          "match": "\\b(if|else|while|for|break|continue|return|import|using|from|as|include|class|data|func|inherits|self|SELF|static|scoped|ref|out|signal|emit|property|new|alloc|free|delete|call|not|and|or|get|set)\\b",
+          "match": "\\b(if|else|while|for|break|continue|return|import|using|from|as|include|class|data|func|inherits|static|scoped|ref|out|signal|emit|property|new|alloc|free|delete|call|not|and|or|get|set)\\b",
           "name": "keyword.control.ijr"
+        },
+        {
+          "match": "\\bself\\b",
+          "name": "variable.language.self.ijr"
         },
         {
           "match": "\\b(Public|Private|Protected|Custom)\\b",
@@ -101,6 +108,13 @@
         }
       ]
     },
+    "literals": {
+      "patterns": [
+        { "match": "#error", "name": "keyword.other.error-literal.ijr" },
+        { "match": "\\b(true|false)\\b", "name": "constant.language.boolean.ijr" },
+        { "match": "\\bnull\\b", "name": "constant.language.null.ijr" }
+      ]
+    },
     "builtins": {
       "patterns": [
         {
@@ -110,6 +124,55 @@
         {
           "match": "\\b(str|int|float|bool)\\s*(?=\\()",
           "name": "support.function.conversion.ijr"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "punctuation.accessor.dot.ijr" },
+            "2": { "name": "entity.name.function.method.ijr" }
+          }
+        },
+        {
+          "match": "(->&?)\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "keyword.operator.pointer.ijr" },
+            "2": { "name": "entity.name.function.method.ijr" }
+          }
+        },
+        {
+          "match": "\\b([a-zA-Z_][A-Za-z0-9_]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "entity.name.function.call.ijr" }
+          }
+        },
+        {
+          "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "punctuation.accessor.dot.ijr" },
+            "2": { "name": "variable.other.property.ijr" }
+          }
+        }
+      ]
+    },
+    "scoped": {
+      "patterns": [
+        {
+          "match": "\\b([A-Z][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": { "name": "entity.name.type.ijr" },
+            "2": { "name": "variable.other.constant.ijr" }
+          }
+        },
+        {
+          "match": "\\b(new)\\s+([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.control.new.ijr" },
+            "2": { "name": "entity.name.type.ijr" }
+          }
         }
       ]
     },
@@ -127,6 +190,14 @@
     },
     "numbers": {
       "patterns": [
+        {
+          "match": "\\b(\\d+)\\s+(b')(\\d+|IDK)",
+          "captures": {
+            "1": { "name": "constant.numeric.integer.ijr" },
+            "2": { "name": "keyword.other.bitwidth.ijr" },
+            "3": { "name": "constant.numeric.integer.ijr" }
+          }
+        },
         { "match": "\\b[Bb]'[0-9]+", "name": "constant.numeric.binary.ijr" },
         { "match": "\\b\\d+\\.\\d+\\b", "name": "constant.numeric.float.ijr" },
         { "match": "\\b\\d+\\b", "name": "constant.numeric.integer.ijr" }

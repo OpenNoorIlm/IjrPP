@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" alt="Ijr++" width="112"></p>
+
 # Ijr++
 
 [![CI](https://github.com/OpenNoorIlm/IjrPP/actions/workflows/ci.yml/badge.svg)](https://github.com/OpenNoorIlm/IjrPP/actions/workflows/ci.yml)

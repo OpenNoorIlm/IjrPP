@@ -1,5 +1,7 @@
 # Ijr++ for VS Code
 
+![Ijr++](images/icon.png)
+
 Language support for [Ijr++](https://github.com/OpenNoorIlm/IjrPP), a small
 statically typed language that compiles to C++17.
 
