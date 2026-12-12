@@ -8,7 +8,19 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout fetches by SHA, which fails on SHA-256 repositories
+      # (this repo uses git's sha256 object format). A plain clone negotiates
+      # the object format correctly.
+      - name: Checkout
+        run: |
+          git clone --depth 1 "https://github.com/${{ github.repository }}.git" .
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --depth 1 origin "pull/${{ github.event.pull_request.number }}/head"
+            git checkout -q FETCH_HEAD
+          elif [ "${{ github.ref_name }}" != "${{ github.event.repository.default_branch }}" ]; then
+            git fetch --depth 1 origin "${{ github.ref_name }}"
+            git checkout -q FETCH_HEAD
+          fi
 
       - name: Install dependencies
         run: |
@@ -31,7 +43,16 @@ jobs:
   qt:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        run: |
+          git clone --depth 1 "https://github.com/${{ github.repository }}.git" .
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --depth 1 origin "pull/${{ github.event.pull_request.number }}/head"
+            git checkout -q FETCH_HEAD
+          elif [ "${{ github.ref_name }}" != "${{ github.event.repository.default_branch }}" ]; then
+            git fetch --depth 1 origin "${{ github.ref_name }}"
+            git checkout -q FETCH_HEAD
+          fi
 
       - name: Install dependencies
         run: |
