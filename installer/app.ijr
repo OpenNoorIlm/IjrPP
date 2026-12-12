@@ -152,6 +152,15 @@ func main() -> int:
     QObject::connect(bb, &QDialogButtonBox::rejected, dlg, &QDialog::reject)
     status->&setText(QString::fromStdString(StatusText(path->&text().toStdString())))
 
+    ` dev hook: save a screenshot and exit (used for the README)
+    char* shot = getenv("IJR_INSTALLER_SHOT")
+    if shot != nullptr:
+        dlg->&show()
+        QApplication::processEvents()
+        QApplication::processEvents()
+        dlg->&grab().save(QString::fromStdString(str(shot)))
+        exit(0)
+
     ` headless mode: IJR_INSTALLER_AUTORUN=<prefix> skips the dialog/messages
     char* autoRun = getenv("IJR_INSTALLER_AUTORUN")
     int dlgRc = 0

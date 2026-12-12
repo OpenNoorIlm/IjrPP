@@ -1,0 +1,12 @@
+` fizzbuzz.ijr - control flow, modulo, else-if.
+func main() -> int:
+    for (int i = 1; i <= 15; i++):
+        if i % 15 == 0:
+            printl("FizzBuzz")
+        else if i % 3 == 0:
+            printl("Fizz")
+        else if i % 5 == 0:
+            printl("Buzz")
+        else:
+            printl(i)
+    return 0

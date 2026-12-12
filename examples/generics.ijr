@@ -1,0 +1,14 @@
+` generics.ijr - type and value generics.
+temp@type[T] class Box(int(value)):
+    Public func get(child: self) -> T:
+        return self.value
+
+temp@int[N] func triple() -> int:
+    return N * 3
+
+func main() -> int:
+    Box[int] b
+    b.value = 14
+    printl(b.get())
+    printl(triple[3]())
+    return b.get() - 14

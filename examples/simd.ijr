@@ -1,0 +1,9 @@
+` simd.ijr - SIMD lane vectors, broadcast and elementwise arithmetic.
+func main() -> int:
+    a : SIMD::int = 2
+    b : SIMD::int = 40
+    c := a + b
+    printl(c)
+    $SIMD d := 7
+    printl(d * 6)
+    return c[0] - 42

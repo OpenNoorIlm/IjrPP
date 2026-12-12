@@ -1,0 +1,4 @@
+` hello.ijr - the smallest Ijr++ program.
+func main() -> int:
+    printl("Hello, Ijr++!")
+    return 0

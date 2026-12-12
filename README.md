@@ -1,6 +1,24 @@
 # Ijr++
 
-Ijr++ is a small, statically typed language that transpiles to C++17.
+[![CI](https://github.com/OpenNoorIlm/IjrPP/actions/workflows/ci.yml/badge.svg)](https://github.com/OpenNoorIlm/IjrPP/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/OpenNoorIlm/IjrPP)](https://github.com/OpenNoorIlm/IjrPP/releases)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+
+**A small, statically typed language that compiles to modern C++17.**
+It interops with C++ and Qt directly, and the generated code stays readable.
+
+![Ijr++ Installer](docs/installer.png)
+
+## Quick start
+
+    make
+    ./ijr-compile examples/hello.ijr && ./hello
+    make jip && ./jip --help
+
+Or install it with the Ijr-Installer (`installer/`, itself written in Ijr++).
+
+## How it works
+
 `ijr-parse` (also installed as the `ijr-compile` symlink) lexes and parses
 `.ijr` sources, resolves imports, runs semantic checks, emits C++, and hands
 that to `g++`.
