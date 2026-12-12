@@ -1,0 +1,543 @@
+` jip - the Ijr++ package installer, written in Ijr++.
+`
+`   jip install <root>::<name> [--index-url URL] [--registry SRC] [--target DIR] [--dry-run] [-v]
+`   jip install url::<cpp|py|c|ijr>::<url>      (ad-hoc URL, not in a registry)
+`   jip install url::<cpp|py|c|ijr>::<name>::<url>
+`   jip remove  <root>::<name> [--target DIR]
+`   jip list    [--target DIR]
+`   jip search  <term> [--registry SRC]
+`   jip init    [--target DIR]
+`
+` Roots: py (pip + cython) | cpp | c | ijr
+` Registry format:  <root>::<name>   <url>   # comment
+
+include <filesystem>
+include <fstream>
+include <iostream>
+include <map>
+include <string>
+include <vector>
+include <cstdio>
+include <cstdlib>
+
+func IsWindows() -> bool:
+    char* os = getenv("OS")
+    if os == nullptr:
+        return false
+    return str(os).find("Windows") != std::string::npos
+
+func NullDev() -> str:
+    if IsWindows():
+        return "NUL"
+    return "/dev/null"
+
+func TempFile(str(name)) -> str:
+    if IsWindows():
+        char* tmp = getenv("TEMP")
+        if tmp != nullptr:
+            return str(tmp) + "\\" + name
+        return name
+    return "/tmp/" + name
+
+` Quote one argument for the shell.
+func Q(str(s)) -> str:
+    if IsWindows():
+        return "\"" + s + "\""
+    str r = "'"
+    for (int i = 0; i < s.size(); i++):
+        if s.substr(i, 1) == "'":
+            r = r + "'\\''"
+        else:
+            r = r + s.substr(i, 1)
+    return r + "'"
+
+func StartsWith(str(s), str(p)) -> bool:
+    return s.rfind(p, 0) == 0
+
+func EndsWith(str(s), str(p)) -> bool:
+    if p.size() > s.size():
+        return false
+    return s.substr(s.size() - p.size()) == p
+
+func Error(str(msg)) -> nothing:
+    fprintf(stderr, "error: %s\n", msg.c_str())
+    exit(1)
+
+func Run(str(cmd), bool(dry), bool(verbose)) -> bool:
+    printl("  $ " + cmd)
+    std::cout.flush()
+    if dry:
+        return true
+    int rc = system(cmd.c_str())
+    if rc != 0 and verbose:
+        fprintf(stderr, "  ! command failed (rc=%d)\n", rc)
+    return rc == 0
+
+func Have(str(prog)) -> bool:
+    if IsWindows():
+        return system(("where " + prog + " >" + NullDev() + " 2>&1").c_str()) == 0
+    return system(("command -v " + prog + " >" + NullDev() + " 2>&1").c_str()) == 0
+
+` ---------------- files ----------------
+
+func ReadAll(str(path)) -> str:
+    std::ifstream* f = new std::ifstream(path)
+    if not f->&good():
+        delete f
+        return ""
+    str line = ""
+    str r = ""
+    while std::getline(*f, line):
+        r = r + line + "\n"
+    f->&close()
+    delete f
+    return r
+
+func WriteAll(str(path), str(text)) -> nothing:
+    FILE* f = fopen(path.c_str(), "w")
+    if f == nullptr:
+        return
+    fprintf(f, "%s", text.c_str())
+    fclose(f)
+
+func Exists(str(path)) -> bool:
+    return std::filesystem::exists(path)
+
+func IsDir(str(path)) -> bool:
+    return std::filesystem::is_directory(path)
+
+func MakeDirs(str(path)) -> nothing:
+    std::filesystem::create_directories(path)
+
+` Words separated by spaces/tabs.
+func SplitWords(str(line)) -> array[str]:
+    array[str] r = []
+    int i = line.find_first_not_of(" \t")
+    while i != -1:
+        int j = line.find_first_of(" \t", i)
+        if j == -1:
+            r.push_back(line.substr(i))
+            break
+        r.push_back(line.substr(i, j - i))
+        i = line.find_first_not_of(" \t", j)
+    return r
+
+` ---------------- registry ----------------
+
+func LibsRemote() -> str:
+    return "https://raw.githubusercontent.com/OpenNoorIlm/IjrPP/main/libs"
+
+func ReadSource(str(src)) -> str:
+    if StartsWith(src, "http://") or StartsWith(src, "https://"):
+        str tmp = TempFile("jip_src.tmp")
+        Run("curl -fsSL " + Q(src) + " -o " + Q(tmp), false, false)
+        return ReadAll(tmp)
+    return ReadAll(src)
+
+func LoadRegistry(str(src)) -> std::map[str, str]:
+    std::map[str, str] db
+    str text = ReadSource(src)
+    int start = 0
+    while start < text.size():
+        int nl = text.find("\n", start)
+        str line = ""
+        if nl == -1:
+            line = text.substr(start)
+            start = text.size()
+        else:
+            line = text.substr(start, nl - start)
+            start = nl + 1
+        int h = line.find("#")
+        if h != -1:
+            line = line.substr(0, h)
+        array[str] w = SplitWords(line)
+        if w.size() >= 2:
+            db[w[0]] = w[1]
+    return db
+
+class Opts:
+    Public str command
+    Public str spec
+    Public str index_url
+    Public str registry
+    Public str target
+    Public bool dry_run = false
+    Public bool verbose = false
+    Public bool cythonize = true
+
+func LoadDb(ref Opts(o)) -> std::map[str, str]:
+    std::map[str, str] db
+    if o.registry.size() > 0:
+        return LoadRegistry(o.registry)
+    str base = "libs"
+    if not Exists("libs"):
+        base = LibsRemote()
+    if o.verbose:
+        fprintf(stderr, "registry source: %s/registry\n", (base + "/registry").c_str())
+    array[str] roots = ["cpp", "c", "ijr"]
+    for rt in roots:
+        std::map[str, str] m = LoadRegistry(base + "/registry/" + rt + ".txt")
+        for kv in m:
+            db[kv.first] = kv.second
+    return db
+
+` ---------------- specs ----------------
+
+class Spec:
+    Public str root
+    Public str name
+    Public str url
+    Public bool from_url = false
+
+func UrlName(str(url)) -> str:
+    str u = url
+    while EndsWith(u, "/"):
+        u = u.substr(0, u.size() - 1)
+    int slash = u.rfind("/")
+    str n = u
+    if slash != -1:
+        n = u.substr(slash + 1)
+    if EndsWith(n, ".git"):
+        n = n.substr(0, n.size() - 4)
+    if EndsWith(n, ".tar.gz"):
+        n = n.substr(0, n.size() - 7)
+    if EndsWith(n, ".zip"):
+        n = n.substr(0, n.size() - 4)
+    if n.size() == 0:
+        n = "pkg"
+    return n
+
+func ParseSpec(str(s)) -> Spec:
+    Spec sp
+    int p = s.find("::")
+    if p == -1:
+        Error("expected <root>::<name>, e.g. cpp::something (got '" + s + "')")
+    sp.root = s.substr(0, p)
+    sp.name = s.substr(p + 2)
+    if sp.root == "url":
+        int u = sp.name.find("::")
+        if u == -1:
+            Error("url install needs url::<cpp|py|c|ijr>::<url>")
+        str realroot = sp.name.substr(0, u)
+        str rest = sp.name.substr(u + 2)
+        if realroot != "py" and realroot != "cpp" and realroot != "c" and realroot != "ijr":
+            Error("unknown url root '" + realroot + "' (use py, cpp, c or ijr)")
+        sp.root = realroot
+        sp.from_url = true
+        sp.url = rest
+        sp.name = UrlName(rest)
+        int n2 = rest.find("::")
+        if n2 != -1 and not StartsWith(rest, "http"):
+            sp.name = rest.substr(0, n2)
+            sp.url = rest.substr(n2 + 2)
+    if sp.root != "py" and sp.root != "cpp" and sp.root != "c" and sp.root != "ijr":
+        Error("unknown root '" + sp.root + "' (use py, cpp, c or ijr)")
+    if sp.name.size() == 0:
+        Error("empty package name")
+    return sp
+
+` ---------------- lockfile ----------------
+
+class Pkg:
+    Public str spec
+    Public str source
+    Public str dest
+
+func ReadLock(str(path)) -> array[Pkg]:
+    array[Pkg] v = []
+    str text = ReadAll(path)
+    int start = 0
+    while start < text.size():
+        int nl = text.find("\n", start)
+        str line = ""
+        if nl == -1:
+            line = text.substr(start)
+            start = text.size()
+        else:
+            line = text.substr(start, nl - start)
+            start = nl + 1
+        array[str] w = SplitWords(line)
+        if w.size() >= 3:
+            Pkg p
+            p.spec = w[0]
+            p.source = w[1]
+            p.dest = w[2]
+            v.push_back(p)
+    return v
+
+func WriteLock(str(path), entries : array[Pkg]) -> nothing:
+    str text = ""
+    for e in entries:
+        text = text + e.spec + " " + e.source + " " + e.dest + "\n"
+    WriteAll(path, text)
+
+func DefaultDest(ref Spec(sp), str(target)) -> str:
+    return target + "/libs/" + sp.root + "/" + sp.name
+
+` ---------------- the Cython pass for py:: packages ----------------
+
+func CythonizePy(str(pkgdir), bool(dry), bool(verbose)) -> nothing:
+    if not Exists(pkgdir) and not dry:
+        return
+    printl("  cythonize " + pkgdir + " (best effort)")
+    if not Have("cython"):
+        printl("  ! cython not found; leaving pure python")
+        return
+    if dry:
+        printl("  $ cython -3 <each .py> && gcc -shared -fPIC ... -o <each>.so")
+        return
+    for e in std::filesystem::directory_iterator(pkgdir):
+        if e.path().extension() != ".py":
+            continue
+        str py = e.path().string()
+        str stem = e.path().stem().string()
+        str c = py.substr(0, py.size() - 3) + ".c"
+        str so = py.substr(0, py.size() - 3) + ".so"
+        if not Run("cython -3 " + Q(py) + " -o " + Q(c), dry, verbose):
+            printl("  - " + stem + ": cython cannot compile it (kept .py)")
+            continue
+        if not Run("gcc -shared -fPIC $(python3-config --includes) " + Q(c) + " -o " + Q(so) + " $(python3-config --ldflags --embed)", dry, verbose):
+            printl("  - " + stem + ": gcc failed (kept .py)")
+            continue
+        str check = "python3 -c \"import sys; sys.path.insert(0, '" + pkgdir + "'); import " + stem + "\" >" + NullDev() + " 2>&1"
+        if system(check.c_str()) != 0:
+            if Exists(so):
+                std::filesystem::remove(so)
+            if Exists(c):
+                std::filesystem::remove(c)
+            printl("  - " + stem + ": compiled .so did not import (kept .py)")
+        else:
+            printl("  + " + stem + ": .py -> .so (converted)")
+
+` ---------------- fetch ----------------
+
+func Fetch(str(url), ref Spec(sp), str(dest), ref Opts(o)) -> nothing:
+    if not StartsWith(url, "http") and IsDir(url):
+        ` local directory (handy for testing / vendoring a checkout)
+        if sp.root == "ijr" and not sp.from_url:
+            Run("mkdir -p " + Q(dest) + " && find " + Q(url) + " -maxdepth 1 -name '*.ijr' ! -name '*_test.ijr' -exec cp {} " + Q(dest) + " \\;", o.dry_run, o.verbose)
+        else:
+            Run("mkdir -p " + Q(dest) + " && cp -r " + Q(url) + "/. " + Q(dest), o.dry_run, o.verbose)
+        return
+    if StartsWith(url, "http") and (EndsWith(url, ".git") or url.find("github.com") != std::string::npos):
+        Run("git clone --depth 1 " + Q(url) + " " + Q(dest), o.dry_run, o.verbose)
+        return
+    if EndsWith(url, ".tar.gz"):
+        Run("mkdir -p " + Q(dest) + " && curl -fsSL " + Q(url) + " | tar xz -C " + Q(dest) + " --strip-components=1", o.dry_run, o.verbose)
+        return
+    if EndsWith(url, ".zip"):
+        str z = TempFile("jip.zip")
+        Run("mkdir -p " + Q(dest) + " && curl -fsSL " + Q(url) + " -o " + Q(z) + " && unzip -o " + Q(z) + " -d " + Q(dest), o.dry_run, o.verbose)
+        return
+    Run("mkdir -p " + Q(dest) + " && curl -fsSL " + Q(url) + " -o " + Q(dest + "/download"), o.dry_run, o.verbose)
+
+` ---------------- commands ----------------
+
+func Install(ref Opts(o)) -> int:
+    Spec sp = ParseSpec(o.spec)
+    str target = o.target
+    if target.size() == 0:
+        target = "."
+    str dest = ""
+    if sp.root == "ijr" and not sp.from_url:
+        dest = target + "/libs/ijr"
+    else:
+        dest = target + "/libs/" + sp.root + "/" + sp.name
+    MakeDirs(target)
+    if sp.root != "py":
+        MakeDirs(dest)
+    str spec = sp.root + "::" + sp.name
+    str source = ""
+    if sp.root == "py":
+        str pkg = sp.name
+        if sp.from_url:
+            pkg = sp.url
+        str cmd = "python3 -m pip install " + Q(pkg) + " --target " + Q(dest) + " --upgrade"
+        if o.index_url.size() > 0:
+            cmd = cmd + " --index-url " + Q(o.index_url)
+        if not Run(cmd, o.dry_run, o.verbose):
+            fprintf(stderr, "error: pip install failed\n")
+            return 1
+        if o.cythonize:
+            CythonizePy(dest, o.dry_run, o.verbose)
+        source = "pip:" + pkg
+    else:
+        str url = sp.url
+        if not sp.from_url:
+            std::map[str, str] db = LoadDb(o)
+            if db.count(spec) == 0:
+                str where = " (libs/registry)"
+                if o.registry.size() > 0:
+                    where = " (" + o.registry + ")"
+                Error("'" + spec + "' not found in registry" + where)
+            url = db[spec]
+        source = url
+        Fetch(url, sp, dest, o)
+        if sp.root == "ijr" and not sp.from_url:
+            printl("  installed into " + dest + " (use `import ijr::" + sp.name + "`)")
+        else:
+            printl("  installed into " + dest + " (add -Xcc -I" + dest + "/include to ijr-compile if needed)")
+    if not o.dry_run:
+        array[Pkg] lock = ReadLock(target + "/jip.lock")
+        bool found = false
+        for p in lock:
+            if p.spec == spec:
+                p.source = source
+                p.dest = dest
+                found = true
+        if not found:
+            Pkg np
+            np.spec = spec
+            np.source = source
+            np.dest = dest
+            lock.push_back(np)
+        WriteLock(target + "/jip.lock", lock)
+    printl("  done: " + spec)
+    return 0
+
+func RemovePkg(ref Opts(o)) -> int:
+    Spec sp = ParseSpec(o.spec)
+    str target = o.target
+    if target.size() == 0:
+        target = "."
+    str spec = sp.root + "::" + sp.name
+    array[Pkg] lock = ReadLock(target + "/jip.lock")
+    array[Pkg] keep = []
+    bool removed = false
+    for p in lock:
+        if p.spec == spec:
+            removed = true
+            printl("  removing " + p.dest)
+            std::filesystem::remove_all(p.dest)
+        else:
+            keep.push_back(p)
+    WriteLock(target + "/jip.lock", keep)
+    if not removed:
+        fprintf(stderr, "not installed: %s\n", spec.c_str())
+        return 1
+    printl("  done: removed " + spec)
+    return 0
+
+func ListPkgs(ref Opts(o)) -> int:
+    str target = o.target
+    if target.size() == 0:
+        target = "."
+    array[Pkg] lock = ReadLock(target + "/jip.lock")
+    if lock.size() == 0:
+        printl("(no packages installed)")
+        return 0
+    printl("installed packages (" + target + "/jip.lock):")
+    for p in lock:
+        printl("  " + p.spec + "  <- " + p.source)
+    return 0
+
+func Search(ref Opts(o)) -> int:
+    std::map[str, str] db = LoadDb(o)
+    int hits = 0
+    for kv in db:
+        if kv.first.find(o.spec) != std::string::npos:
+            printl(kv.first + "  " + kv.second)
+            hits = hits + 1
+    if hits == 0:
+        printl("(no matches for '" + o.spec + "')")
+    return 0
+
+func Init(ref Opts(o)) -> int:
+    str target = o.target
+    if target.size() == 0:
+        target = "."
+    MakeDirs(target + "/vendor")
+    MakeDirs(target + "/stdlib")
+    if not Exists(target + "/jip.lock"):
+        WriteAll(target + "/jip.lock", "")
+    printl("initialized project in " + target + " (vendor/, stdlib/, jip.lock)")
+    return 0
+
+func Usage() -> nothing:
+    printl("jip - the Ijr++ package installer")
+    printl("")
+    printl("usage:")
+    printl("  jip install <root>::<name> [--index-url URL] [--registry SRC] [--target DIR] [--dry-run] [-v]")
+    printl("  jip install url::<cpp|py|c|ijr>::<url>      (ad-hoc URL, no registry needed)")
+    printl("  jip remove  <root>::<name> [--target DIR]")
+    printl("  jip list    [--target DIR]")
+    printl("  jip search  <term> [--registry SRC]")
+    printl("  jip init    [--target DIR]")
+    printl("")
+    printl("roots: py (pip + cython) | cpp | c | ijr")
+    printl("registry: --registry SRC overrides; default reads libs/registry/{cpp,c,ijr}.txt")
+    printl("          (local ./libs if present, else https://github.com/OpenNoorIlm/IjrPP/tree/main/libs)")
+    printl("examples:")
+    printl("  jip install py::torch --index-url https://pypi.org/simple")
+    printl("  jip install cpp::fmt")
+    printl("  jip install c::vulkan")
+    printl("  jip install ijr::math")
+    printl("  jip install url::cpp::https://github.com/fmtlib/fmt.git")
+
+func Need(args : array[str], int(i), str(what)) -> str:
+    if i >= args.size():
+        fprintf(stderr, "error: %s needs an argument\n", what.c_str())
+        exit(1)
+    return args[i]
+
+func main(args : array[str]) -> int:
+    Opts o
+    array[str] pos = []
+    int i = 0
+    while i < args.size():
+        str a = args[i]
+        if a == "--index-url":
+            i = i + 1
+            o.index_url = Need(args, i, "--index-url")
+        else if a == "--registry":
+            i = i + 1
+            o.registry = Need(args, i, "--registry")
+        else if a == "--target":
+            i = i + 1
+            o.target = Need(args, i, "--target")
+        else if a == "--dry-run" or a == "-n":
+            o.dry_run = true
+        else if a == "-v" or a == "--verbose":
+            o.verbose = true
+        else if a == "--no-cython":
+            o.cythonize = false
+        else if a == "-h" or a == "--help":
+            Usage()
+            return 0
+        else if a == "--version" or a == "-V":
+            printl("jip 0.4.0")
+            return 0
+        else if a.size() > 0 and StartsWith(a, "-"):
+            fprintf(stderr, "error: unknown option %s\n", a.c_str())
+            return 1
+        else:
+            pos.push_back(a)
+        i = i + 1
+    if pos.size() == 0:
+        Usage()
+        return 0
+    o.command = pos[0]
+    if pos.size() > 1:
+        o.spec = pos[1]
+    if o.command == "install":
+        if o.spec.size() == 0:
+            fprintf(stderr, "error: install needs <root>::<name>\n")
+            return 1
+        return Install(o)
+    if o.command == "remove" or o.command == "uninstall":
+        if o.spec.size() == 0:
+            fprintf(stderr, "error: remove needs <root>::<name>\n")
+            return 1
+        return RemovePkg(o)
+    if o.command == "list":
+        return ListPkgs(o)
+    if o.command == "search":
+        return Search(o)
+    if o.command == "init":
+        return Init(o)
+    if o.command == "help":
+        Usage()
+        return 0
+    fprintf(stderr, "error: unknown command '%s'\n", o.command.c_str())
+    Usage()
+    return 1

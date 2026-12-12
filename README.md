@@ -175,15 +175,20 @@ compiles and runs all of them.
 
 ## Packages
 
-`jip` installs packages by root: `ijr` (Ijr++ sources into `libs/ijr/`), `cpp`
-and `c` (headers/sources into `vendor/`), and `py` (pip). Registries live in
-`libs/registry/`.
+`jip` (itself written in Ijr++: `src/jip/jip.ijr`) installs packages by root:
+`ijr` (Ijr++ sources into `libs/ijr/`), `cpp` and `c` (into `libs/cpp/` and
+`libs/c/`), and `py` (pip). Registries live in `libs/registry/`.
 
     ./jip init
     ./jip install ijr::math
+    ./jip install url::cpp::https://github.com/fmtlib/fmt.git   # ad-hoc URL
     ./jip list
     ./jip search json
     ./jip remove ijr::math
+
+`url::<cpp|py|c|ijr>::<url>` (optionally `url::<root>::<name>::<url>`) skips the
+registry: git URLs are cloned, `.tar.gz`/`.zip` are fetched and unpacked, other
+URLs are downloaded, and `py` URLs go through pip.
 
 ## Ijr-Installer
 

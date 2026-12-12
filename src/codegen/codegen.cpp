@@ -469,7 +469,13 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
     }
     if (ret == "void" && f.name == "InMySelf") ret = "void";
 
+    // CLI entry point: `func main(args : array[str]) -> int` becomes
+    // int main(int argc, char** argv) with args built from argv[1..].
+    bool main_args = (f.name == "main" && f.params.size() == 1 &&
+                      !f.params[0].type.names.empty() && f.params[0].type.names[0] == "array");
+
     std::string params = param_list(f, true);   // skip the self param -> implicit this
+    if (main_args) params = "";
 
     // Named returns become locals; a bare `return` yields them.
     const std::vector<ParamNode>* saved_named = named_rets_;
@@ -478,6 +484,8 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
     simd_func_ = false;
     for (auto& d : f.decorators) if (d == "simd") simd_func_ = true;
     auto emit_named_decls = [&]() {
+        if (main_args)
+            line("std::vector<std::string> " + f.params[0].name + "(argv + 1, argv + argc);");
         for (auto& nr : f.named_rets)
             line(type_to_str(nr.type) + " " + nr.name + "{};");
     };
@@ -487,6 +495,8 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
     std::string head;
     if (f.name == "Del" && !classname.empty())
         head = "~" + classname + "()";
+    else if (main_args)
+        head = ret + " main(int argc, char** argv)";
     else
         head = (f.is_static ? "static " : std::string()) + ret + " " + cname + "(" + params + ")";
     if (!f.template_params.empty())
@@ -606,10 +616,23 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
             bool plain = !dynamic_cast<ScopedDecl*>(s.get()) && !dynamic_cast<RefDecl*>(s.get());
             std::string init = v->init ? expr_str(*v->init, true) : "";
             if (v->init) {
-                // Empty array literal: let the declared vector type drive it.
+                // Array literal: let the declared vector type drive it, so
+                // `array[str] xs = ["a", "b"]` doesn't rely on CTAD.
                 auto* al = dynamic_cast<ArrayLit*>(v->init.get());
-                if (al && al->items.empty() && al->types.empty() && has_type)
-                    init = "{}";
+                if (al && al->types.empty() && has_type &&
+                    v->type.names.size() > 0 && v->type.names[0] == "array" &&
+                    !v->type.generics.empty()) {
+                    if (al->items.empty()) {
+                        init = "{}";
+                    } else {
+                        std::string lit = "std::vector<" + type_to_str(*v->type.generics[0]) + ">{";
+                        for (size_t k = 0; k < al->items.size(); ++k) {
+                            if (k) lit += ", ";
+                            lit += expr_str(*al->items[k], false);
+                        }
+                        init = lit + "}";
+                    }
+                }
             }
             if (v->is_simd && !has_type && v->init)
                 init = "ijr::SIMD(" + init + ")";   // broadcast scalar / keep vector

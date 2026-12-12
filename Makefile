@@ -15,8 +15,9 @@ ijr-compile: $(OUT)
 $(OUT): $(SRC)
 	$(CXX) $(CXXFLAGS) -o $@ $^
 
-jip: src/jip/jip.cpp
-	$(CXX) $(CXXFLAGS) -o $@ $<
+# jip is written in Ijr++ too: the compiler builds it.
+jip: ijr-compile src/jip/jip.ijr
+	./ijr-compile src/jip/jip.ijr -o jip
 
 clean:
 	rm -f $(OUT) ijr-compile jip
@@ -165,7 +166,12 @@ jip-test: jip $(OUT)
 	printf 'import ijr::p\nfunc main() -> int:\n    return hi()\n' > /tmp/jiptest/proj/app.ijr; \
 	./$(OUT) --check /tmp/jiptest/proj/app.ijr; \
 	./jip remove ijr::p --target /tmp/jiptest/proj; \
-	./jip list --target /tmp/jiptest/proj | grep -q "no packages" && echo "JIP OK"
+	./jip list --target /tmp/jiptest/proj | grep -q "no packages"; \
+	mkdir -p /tmp/jiptest/urltest; printf 'int X;\n' > /tmp/jiptest/urltest/lib.h; \
+	./jip install url::cpp::/tmp/jiptest/urltest --target /tmp/jiptest/proj; \
+	test -f /tmp/jiptest/proj/libs/cpp/urltest/lib.h; \
+	./jip remove cpp::urltest --target /tmp/jiptest/proj; \
+	echo "JIP OK"
 
 # Compile and run every package's *_test.ijr in the Ijr++ standard library catalog.
 libraries-test: ijr-compile
