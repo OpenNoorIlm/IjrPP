@@ -339,7 +339,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
     for (auto& a : args) {
         if (a == "--version" || a == "-V") {
-            std::cout << "ijr++ 0.4.0 (ijr-parse / ijr-compile)\n";
+            std::cout << "ijr++ 0.5.0 (ijr-parse / ijr-compile)\n";
             return 0;
         }
         if (a == "--help" || a == "-h") {

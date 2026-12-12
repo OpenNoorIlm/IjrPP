@@ -3,6 +3,32 @@
 All notable changes to Ijr++ are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.5.0] - 2026-12
+
+### Added
+- Ijr-Teacher (`teacher/`): lessons, code execution and recommendations in
+  Ijr++, with a QML UI. `$QML` functions are exposed to QML through a
+  generated `IjrQmlBridge`.
+- VS Code / VS Code Insiders extension (`extension/`): syntax highlighting,
+  snippets, completion, hover, run/check/compile buttons, diagnostics on save
+  and runtime configuration.
+- Input builtins `input`, `inputl`, `input_int`, `input_float`; `print` and
+  `printl` are variadic.
+- `main(args : array[str])` gives command-line arguments to the entry point.
+- `jip` URL installs (`url::<root>::<url>`) and `jip` itself rewritten in
+  Ijr++ (`src/jip/jip.ijr`).
+- Ijr-Installer update/remove actions with `.ver` metadata (`version`,
+  `commit`), offline-safe updates.
+- Qt Quick projects (`--qt-qml`), Qt Designer `.ui` forms, and generic
+  `--cmake` project output.
+- Scoped names in expressions (`std::atoi`, `QObject::connect`), full block
+  lambdas, `include <...>` pass-through, `break`/`continue`, range `for`
+  loops, `else if`, and `--help` / `--version`.
+
+### Changed
+- `--simd-sdk intel|amd` enables `-mavx2` on x86, so SIMD lowers to real
+  AVX2 instructions.
+
 ## [0.4.0] - 2026-12
 
 ### Language
