@@ -561,7 +561,11 @@ func main() -> int:
 ```
 
 Native headers are only included when compiling for the matching
-architecture. `$SIMD` on a function also hints loop vectorization.
+architecture. On x86 hosts, `--simd-sdk intel`/`amd` also pass `-mavx2` (pick
+the one matching your CPU vendor), so `SIMD::int` arithmetic lowers to real
+256-bit AVX2 instructions (`vpaddd`, `vpmulld`, ...); without an SDK it still
+vectorizes to SSE2 where possible. `--native` additionally tunes for the exact
+CPU. `$SIMD` on a function also hints loop vectorization.
 
 ---
 

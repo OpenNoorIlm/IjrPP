@@ -207,6 +207,11 @@ void write_qt_project(const QtProjectOpts& o) {
     cmake += cmake_qt_find(o, components) + "\n";
     cmake += "add_executable(" + name + "\n" + exe_srcs + ")\n";
     cmake += "target_include_directories(" + name + " PRIVATE include)\n";
+    if (o.simd_sdk == "intel" || o.simd_sdk == "amd") {
+#if defined(__x86_64__) || defined(__i386__)
+        cmake += "target_compile_options(" + name + " PRIVATE -mavx2)\n";
+#endif
+    }
     if (o.qt_version == "6")
         cmake += "target_link_libraries(" + name + " PRIVATE Qt6::" + components + ")\n";
     else if (o.qt_version == "5")

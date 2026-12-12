@@ -154,6 +154,7 @@ int do_compile(const std::string& fname, const std::string& source_dir,
         qo.cpp        = cpp;
         qo.qt_folder  = o.qt_folder;
         qo.qt_version = o.qt_version;
+        qo.simd_sdk   = o.simd_sdk;
         qo.debug      = o.qt_debug;
         qo.console    = o.qt_console;
         qo.qml        = o.qt_qml;
@@ -208,6 +209,12 @@ int do_compile(const std::string& fname, const std::string& source_dir,
     if (o.debug) flags += " -O0 -g";
     else         flags += " -O" + std::to_string(o.opt) + " -DNDEBUG";
     if (o.native) flags += " -march=native";
+    // The SIMD SDK selects the matching ISA for the host architecture.
+    if (o.simd_sdk == "intel" || o.simd_sdk == "amd") {
+#if defined(__x86_64__) || defined(__i386__)
+        flags += " -mavx2";
+#endif
+    }
     for (auto& x : o.extra_cc) flags += " " + x;   // user flags forwarded to g++
 
     std::string linkflags;

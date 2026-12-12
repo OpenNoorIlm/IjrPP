@@ -15,6 +15,7 @@ struct QtProjectOpts {
     std::string project_dir;  // where the Qt project is written
     std::string qt_folder;    // Qt installation root (CMAKE_PREFIX_PATH hint)
     std::string qt_version;   // "5", "6" or "" (auto)
+    std::string simd_sdk;     // SIMD target forwarded to the CMake project
     bool debug = false;       // --debug vs --release
     bool console = false;     // QCoreApplication instead of QApplication
     bool qml = false;         // Qt Quick (QML) application instead of widgets

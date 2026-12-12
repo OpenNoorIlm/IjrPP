@@ -231,6 +231,19 @@ installer-test: installer
 	test -f /tmp/ijr_gui_home/.ver/version; \
 	echo "INSTALLER TEST OK"
 
+# Verify that SIMD types lower to real hardware instructions on x86.
+simd-test: ijr-compile
+	@set -e; mkdir -p /tmp/ijr_simd_test; \
+	printf 'func addv(SIMD::int(a), SIMD::int(b)) -> SIMD::int:\n    return a + b\n\nfunc main() -> int:\n    SIMD::int x = 3\n    SIMD::int y = 5\n    return addv(x, y)[0] - 8\n' > /tmp/ijr_simd_test/s.ijr; \
+	./ijr-compile /tmp/ijr_simd_test/s.ijr --simd-sdk amd -o /tmp/ijr_simd_test/s --no-cache >/dev/null; \
+	/tmp/ijr_simd_test/s; \
+	if [ "$$(uname -m)" = "x86_64" ]; then \
+	  objdump -d /tmp/ijr_simd_test/s | grep -q "vpaddd"; \
+	  echo "SIMD OK (AVX2 vpaddd emitted)"; \
+	else \
+	  echo "SIMD OK (portable path; no x86 asm check)"; \
+	fi
+
 vulkan: ijr-compile
 	@set -e; \
 	echo "=== build C++ Vulkan testbench ==="; \
@@ -246,4 +259,4 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test
