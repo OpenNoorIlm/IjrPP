@@ -107,9 +107,25 @@ std::string CodeGen::emit(Program& prog) {
         out << "#include " << (inc->system ? "<" : "\"") << inc->path
             << (inc->system ? ">" : "\"") << "\n";
     out << "// auto-generated from Ijr++\n\n";
-    // Built-in Ijr++ print/printl (emit to stdout).
-    out << "template<class T> void print(const T& v) { std::cout << v; }\n";
-    out << "template<class T> void printl(const T& v) { std::cout << v << '\\n'; }\n";
+    // Built-in Ijr++ print/printl (emit to stdout) - variadic.
+    out << "template<class... Ts> void print(const Ts&... vs) { ((std::cout << vs), ...); }\n";
+    out << "template<class... Ts> void printl(const Ts&... vs) { ((std::cout << vs), ...); std::cout << '\\n'; }\n";
+    // Built-in input helpers (read a line from stdin).
+    out << R"CPP(namespace ijr {
+inline std::string input_str(const std::string& prompt = "") {
+    if (!prompt.empty()) { std::cout << prompt; std::cout.flush(); }
+    std::string line; std::getline(std::cin, line); return line;
+}
+inline int input_int(const std::string& prompt = "") {
+    std::string s = input_str(prompt);
+    try { return std::stoi(s); } catch (...) { return 0; }
+}
+inline double input_float(const std::string& prompt = "") {
+    std::string s = input_str(prompt);
+    try { return std::stod(s); } catch (...) { return 0.0; }
+}
+}
+)CPP";
     // Ijr++ runtime: `#error` reads the current error message, set by the
     // catch handlers generated for `else` / @Risk Except.
     out << "namespace ijr { inline std::string& error() { static std::string e; return e; } }\n";
@@ -777,6 +793,15 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get()))
             if (id->name == "str" && c->args.size() == 1)
                 return "ijr::to_str(" + expr_str(*c->args[0], false) + ")";
+        // input()/input(prompt), inputl(prompt), input_int(...), input_float(...)
+        if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get())) {
+            if (id->name == "input" || id->name == "inputl" ||
+                id->name == "input_int" || id->name == "input_float") {
+                std::string fn = (id->name == "input" || id->name == "inputl") ? "input_str" : id->name;
+                std::string arg = c->args.empty() ? "\"\"" : expr_str(*c->args[0], false);
+                return "ijr::" + fn + "(" + arg + ")";
+            }
+        }
         // Template function with explicit args: f[int](x) -> f<int>(x).
         if (auto* ix = dynamic_cast<IndexExpr*>(c->callee.get()))
             if (auto* id = dynamic_cast<IdentExpr*>(ix->obj.get()))

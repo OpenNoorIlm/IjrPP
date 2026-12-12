@@ -58,7 +58,7 @@ The front end can also be used on its own:
 
 ## A taste of the language
 
-See `docs/Ijr++.md` for the full reference. Indentation-based blocks,
+See `LANG.md` for the full language reference. Indentation-based blocks,
 backtick comments (`#` is not a comment):
 
 ```

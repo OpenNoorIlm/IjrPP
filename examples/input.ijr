@@ -1,0 +1,6 @@
+` input.ijr - read two numbers and add them.
+func main() -> int:
+    int a = input_int("a = ")
+    int b = input_int("b = ")
+    printl("a + b = ", a + b)
+    return 0

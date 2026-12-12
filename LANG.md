@@ -1,0 +1,971 @@
+# The Ijr++ Language
+
+Everything about Ijr++ in one place: the syntax, the standard snippets, how to
+compile, and the tools that ship with it.
+
+Ijr++ is a small, statically typed language that transpiles to C++17. The
+compiler is `ijr-parse` (also installed as `ijr-compile`): it parses `.ijr`
+sources, resolves imports, checks them, emits C++, and `g++` turns that into a
+native binary. Because the output is ordinary C++, Ijr++ programs can include
+and call C and C++ headers, Qt classes, and the standard library directly.
+
+- Version: see [`VERSION`](VERSION)
+- License: GPL-3.0 (see [`LICENSE`](LICENSE))
+- Reference index: this file, the [README](README.md), [`docs/runtime.md`](docs/runtime.md)
+
+---
+
+## 1. Getting Ijr++
+
+Build from source:
+
+```sh
+make          # ./ijr-parse and the ./ijr-compile symlink
+make jip      # the package manager
+```
+
+Or install with the Ijr-Installer:
+
+```sh
+./ijr-installer                      # GUI (Install / Update / Remove)
+source ~/IjrPP/env.sh                 # afterwards, to get ijr/jip on PATH
+```
+
+Prebuilt binaries are on the GitHub releases page.
+
+---
+
+## 2. Hello, world
+
+Create `hello.ijr`:
+
+```ijr
+func main() -> int:
+    printl("Hello, Ijr++!")
+    return 0
+```
+
+Compile and run:
+
+```sh
+./ijr-compile hello.ijr     # produces ./hello
+./hello
+```
+
+`main` is the entry point. It may also take the command-line arguments:
+
+```ijr
+func main(args : array[str]) -> int:
+    for a in args:
+        printl(a)
+    return args.size()
+```
+
+which becomes a real `int main(int argc, char** argv)` in C++.
+
+---
+
+## 3. Program anatomy
+
+- Blocks are indentation-based (spaces). A line ending in `:` opens a block.
+- Comments start with a backtick and run to the end of the line:
+
+      ` this is a comment
+      x := 1   ` and so is this
+
+  `#` is **not** a comment (`#error` is a sigil).
+- Statements are one per line. There is no `;` statement separator and
+  expressions cannot continue on the next line.
+- A program is a sequence of top-level declarations: `import`, `using`,
+  `include`, `class`, `data`, `ERROR class`, `func`, plus statements only
+  inside functions.
+- Top-level code does not run by itself; put it in `main` (or any function).
+
+A `.ijr` file can also be a library: just declarations, no `main`. A `.rsijr`
+file is a testbench: it imports a library and asserts things (see §19).
+
+Keywords are reserved, including `from`, `to` is not, `new`, `in` is not,
+`self`, `ref`, `out`, `signal`, `emit`, `property`, `include`, `simd`,
+`array`, `alloc`, `free`, `delete`, `Risk`, `Try`, `Except`, `call`, `not`,
+`and`, `or`, `break`, `continue`, `import`, `using`, `class`, `data`, `func`,
+`return`, `for`, `while`, `if`, `else`, `inherits`, `static`, `scoped`,
+`Public`, `Private`, `Protected`, `Custom`, `FLOAT`, `INT`, `BOOL`, `ERROR`.
+
+---
+
+## 4. Values and types
+
+| Ijr++ | Meaning | C++ |
+|---|---|---|
+| `int` | integer | `int` |
+| `float` | floating point | `float`/`double` |
+| `str` | text | `std::string` |
+| `bool` | `true` / `false` | `bool` |
+| `void`, `nothing` | no value | `void` |
+| `T*` | pointer | `T*` |
+| `array[T]` | growable array | `std::vector<T>` |
+| `Foo[int, str]` | generic | `Foo<int, std::string>` |
+| `int\|str` | type union | `ijr::Dyn` |
+| `Dyn` | dynamic value | `ijr::Dyn` |
+| `Any` | anything | `ijr::Any` |
+| `IjrBig` | arbitrary-width integer | `ijr::IjrBig` |
+| `SIMD::T` | SIMD lane vector | `ijr::SIMD<T>` |
+
+Literals: `42`, `3.14`, `"text"`, `f"text {expr}"`, `true`, `false`, `null`.
+
+Fixed-width numbers use the `$b'` sigil after a value:
+
+```ijr
+func main() -> int:
+    a := 3 b'8          ` int8_t
+    b := 300 b'64       ` int64_t
+    c := 1 b'IDK        ` arbitrary-width IjrBig
+    printl(a, " ", b, " ", c)
+    return 0
+```
+
+`Dyn` is a variant of `int`, `double`, `std::string` and `bool`; it supports
+`+ - * / %`, comparisons and `str()`. `Any` wraps `std::any` and can hold any
+type, including your classes.
+
+Type unions are allowed in return types, variables, parameters, fields,
+properties and generic arguments. At runtime they are `Dyn`:
+
+```ijr
+func pick(bool(flag)) -> int|str:
+    if flag:
+        return 7
+    return "seven"
+
+func main() -> int:
+    Dyn a = pick(true)
+    Dyn b = pick(false)
+    printl(a, " ", b)
+    return 0
+```
+
+---
+
+## 5. Variables
+
+```ijr
+func main() -> int:
+    a := 10              ` inferred
+    b : int = 20         ` explicit
+    int c = 30           ` type first
+    int d                ` default-initialized
+    scoped int e = 5     ` scoped (RAII) declaration
+    ref int r = a        ` a reference
+    r = 99
+    $DYN x = 1           ` force Dyn
+    $ANY y = "anything"  ` force Any
+    $SIMD v := 7         ` SIMD binding (scalar broadcasts)
+
+    array[int] xs = [1, 2, 3]
+    array[str] names = ["a", "b"]
+    printl(a, " ", b, " ", c, " ", d, " ", e, " ", x, " ", y, " ", v[0])
+    printl(xs.size(), " ", names[1])
+    return 0
+```
+
+Reassignment uses `=`:
+
+```ijr
+func main() -> int:
+    int n = 10
+    n = n + 5
+    n = n * 2
+    n = n - 1
+    printl(n)          ` 29
+    return 0
+```
+
+---
+
+## 6. Operators
+
+- Arithmetic: `+ - * / // %`
+- Comparison: `== != < > <= >=`
+- Logic: `and or not`
+- Ternary: `cond ? a : b`
+- Member access: `a.b`, pointer member access `p->&m`, dereference `*p`,
+  address-of `&x`
+- Indexing `a[i]`, calls `f(a, b)`, lambdas `|x| x * 2`
+- Scoped names: `std::atoi`, `Qt::AlignCenter`, `QObject::connect`
+- Array literals `[1, 2, 3]`, tuples `(a, b)`
+
+`/` on integers is C++ integer division; `//` is the same. `%` is modulo.
+
+---
+
+## 7. Control flow
+
+```ijr
+func classify(int(n)) -> str:
+    if n < 0:
+        return "negative"
+    else if n == 0:
+        return "zero"
+    else if n < 10:
+        return "small"
+    else:
+        return "large"
+
+func main() -> int:
+    printl(classify(-5), " ", classify(0), " ", classify(5), " ", classify(50))
+
+    int i = 0
+    while i < 3:
+        printl("while ", i)
+        i = i + 1
+
+    ` C-style for
+    for (int j = 0; j < 3; j++):
+        printl("for ", j)
+
+    ` range-based for
+    array[int] xs = [10, 20, 30]
+    for x in xs:
+        printl("in ", x)
+
+    ` break / continue
+    for (int k = 0; k < 10; k++):
+        if k == 2:
+            continue
+        if k == 5:
+            break
+        printl("k ", k)
+
+    ` ternary
+    return i > 0 ? 0 : 1
+```
+
+Loop increment forms in the C-style header: `i++`, `i--`, `i**` (double),
+`i+2`, `i-2`, `i*2`, `i//2`, and `i\2` (which means `i = 2 / i`).
+
+---
+
+## 8. Functions
+
+```ijr
+func add(int(a), int(b)) -> int:
+    return a + b
+
+func add2(a : int, b : int) -> int:
+    return a + b
+
+` expression body
+func square(int(x)) -> int: x * x
+
+func main() -> int:
+    printl(add(1, 2), " ", add2(3, 4), " ", square(5))
+    return 0
+```
+
+Parameter forms:
+
+```ijr
+func demo($const str(name), ref int(r), out int(o), int@(x, y), int(z = 5), int(rest)...) -> nothing:
+    o = x + y + z
+```
+
+- `$const T(x)` -> `const T&`
+- `ref T(x)` / `out T(x)` -> `T&`
+- `T@(a, b)` -> grouped fields
+- `T(x = expr)` -> default argument
+- `T(xs)...` -> variadic tail, collected as `array[T]`, must be last
+
+Multiple return values and destructuring:
+
+```ijr
+func divmod(int(a), int(b)) -> auto:
+    int q = a / b
+    int r = a - q * b
+    return q, r
+
+func main() -> int:
+    (q, r) := divmod(17, 5)
+    printl(q, " ", r)
+    return 0
+```
+
+Named returns (a bare `return` yields them):
+
+```ijr
+func minmax(int(a), int(b)) -> (int(lo), int(hi)):
+    if a < b:
+        lo = a
+        hi = b
+    else:
+        lo = b
+        hi = a
+    return
+
+func main() -> int:
+    (lo, hi) := minmax(4, 9)
+    printl(lo, " ", hi)
+    return 0
+```
+
+---
+
+## 9. Classes and objects
+
+```ijr
+Public class Animal(int(legs)):
+    Public str name = "animal"
+    Public func speak(child: self) -> str:
+        return "..."
+
+Public class Dog(inherits: Animal):
+    Public func speak(child: self) -> str:
+        return "woof"
+
+func main() -> int:
+    Dog d
+    d.legs = 4
+    d.name = "rex"
+    printl(d.speak(), " ", d.name, " ", d.legs)
+    return 0
+```
+
+- Class parameters become members (`int(legs)` -> `d.legs`).
+- Methods take exactly one `child: self` parameter (skipped in C++: it becomes
+  `this`); static methods take none.
+- `inherits: A, B` supports multiple inheritance.
+- Constructors are `func InMySelf(child: self, ...)`, destructors
+  `func Del(child: self)`, and `super()` calls the base implementation.
+- Members can have access modifiers `Public`, `Private`, `Protected`,
+  `Custom`; a class-level modifier sets the default.
+- Static members: `Public static int total = 0`, `Public static func add(int(a), int(b)) -> int:`.
+- Operator overloading: name a method `+`, `-`, `*`, `/`, `==`, `<`, `[]`, ...
+
+```ijr
+class Num():
+    Public int v = 0
+    Public func +(child: self, Num(other)) -> Num:
+        Num r
+        r.v = self.v + other.v
+        return r
+
+func main() -> int:
+    Num a
+    Num b
+    a.v = 3
+    b.v = 4
+    Num c = a + b
+    printl(c.v)
+    return 0
+```
+
+### Properties
+
+```ijr
+class Pt:
+    int _x
+    property x: int get: return _x set(v): _x = v
+
+func main() -> int:
+    Pt p
+    p.x = 17
+    printl(p.x)
+    return 0
+```
+
+### Signals
+
+```ijr
+class Btn:
+    signal clicked: int
+    func press(child: self, int(x)) -> nothing:
+        emit clicked(x)
+
+func main() -> int:
+    Btn b
+    int total = 0
+    b.clicked.connect(|v| total = total + v)
+    b.press(5)
+    b.press(7)
+    printl(total)          ` 12
+    return 0
+```
+
+### `$` decorators
+
+```ijr
+$balloc class Config():
+    Public int v = 0
+
+$alloc class Registry():
+    Public int n = 0
+
+$move class Buffer():
+    Public int size = 0
+```
+
+- `$balloc` - one instance, allocated at program start
+- `$alloc` - lazy singleton; `$alloc(end="del")` deletes it at exit
+- `$move` - emits default move constructor/assignment
+- `$SIMD` - marks a class/function as SIMD-oriented
+
+Meta annotations such as `@inline`, `@nodiscard`, `@deprecated`, `@noexcept`,
+`@pure`, `@constexpr` are accepted on declarations.
+
+---
+
+## 10. Error handling
+
+```ijr
+ERROR class Boom(int(code)) -> str:
+    Public func InMySelf(child: self, int(code)) -> str:
+        return f"boom {code}"
+
+@Risk
+Try func risky(int(code)) -> int:
+    if code < 0:
+        call @ERROR Boom(code)
+    return code
+
+func safe(int(code)) -> int:
+    return risky(code) else (return -1)
+
+func main() -> int:
+    printl(safe(5), " ", safe(-1))
+    return 0
+```
+
+- `ERROR class` declares an exception type (`inherits: Exception` by default,
+  or `inherits: SomeBase`).
+- `call @ERROR E(args)` throws it; `@Risk Try` marks the guarded function.
+- `expr else (arm)` catches and runs the fallback arm.
+- `#error` inside the arm is the caught error value.
+- `@Risk Except` marks a handler function.
+
+---
+
+## 11. Lambdas and closures
+
+```ijr
+func main() -> int:
+    dbl := |n| n * 2
+    add := |a, b| a + b
+    int base = 3
+    bump := |v| v + base               ` captures base by reference
+    blocklam := |x|: return x + 1      ` block body
+    printl(dbl(5), " ", add(3, 4), " ", bump(1), " ", blocklam(41))
+    return 0
+```
+
+Generated as C++ generic lambdas (`[&](auto ...)`).
+
+---
+
+## 12. Input and output
+
+```ijr
+func main() -> int:
+    str name = inputl("name: ")          ` prompt + read a line
+    int a = input_int("a = ")            ` read a line as int
+    int b = input_int("b = ")
+    float f = input_float("f = ")        ` read a line as float
+    print("sum: ")                      ` no newline
+    printl(a + b, " ", f, " ", name)     ` with newline
+    return 0
+```
+
+- `input()` / `input(prompt)` - read one line as `str`
+- `inputl(prompt)` - the labelled form (prompt printed first)
+- `input_int(prompt)` / `input_float(prompt)` - read and convert (0 on bad input)
+- `print(...)` / `printl(...)` - write values to stdout, variadic
+- Conversions: `str(x)`, `int(x)`, `float(x)`, `bool(x)`, and `x.bits()`
+
+Example session:
+
+```sh
+$ printf '2\n3\n' | ./input
+a = b = a + b = 5
+```
+
+---
+
+## 13. Pointers and memory
+
+```ijr
+class Pair(int(a), int(b)):
+    Public func sum(child: self) -> int:
+        return self.a + self.b
+
+func main() -> int:
+    Pair* p = new Pair()
+    p->&a = 5
+    p->&b = 7
+    Pair copy = *p
+    printl(copy.a, " ", copy.b, " ", copy.sum())
+    delete p
+    return 0
+```
+
+- `alloc(T)` allocates a `T`, with an `else` fallback: `alloc(T) else printl(#error)`
+- `new T(args)` allocates and constructs
+- `delete p` frees
+- `p->&member` accesses a member through a pointer, `*p` dereferences
+- `null` is the null pointer
+
+---
+
+## 14. Modules and imports
+
+```ijr
+import ijr::math                 ` Ijr++ module (merged into the program)
+import cpp::vector               ` C++ header: #include <vector>
+import c::stdio <h>             ` C header: #include <stdio.h>
+using @std                      ` namespace shortcut
+```
+
+- `ijr::` modules are searched in `stdlib/`, `libs/ijr/`, the source
+  directory, and installed packages. A module can live in a subdirectory:
+  `import ijr::pkg::util` looks for `pkg/util.ijr`.
+- `cpp::` / `c::` imports become C++ includes.
+- `ext::` is also a root (external includes).
+- `include <header>` / `include "header"` at top level passes the include
+  straight through to the generated C++ - use it to reach the standard
+  library, Qt, and so on:
+  
+      include <QApplication>
+      include <cstdio>
+
+---
+
+## 15. SIMD
+
+```ijr
+func main() -> int:
+    a : SIMD::int = 2            ` broadcast 2 over every lane
+    b : SIMD::int = 3
+    c := a + b                  ` elementwise
+    c[0] = 10                   ` lane access
+    $SIMD d := 7                ` SIMD binding
+    s : SIMD::IDK = "hi"        ` dynamic element type
+    printl(c, " ", d, " ", s)
+    return 0
+```
+
+`--simd-sdk` selects the target:
+
+```sh
+./ijr-compile prog.ijr --simd-sdk intel   # 8 lanes, x86 intrinsics header
+./ijr-compile prog.ijr --simd-sdk amd
+./ijr-compile prog.ijr --simd-sdk arm     # 4 lanes, NEON header
+./ijr-compile prog.ijr --simd-sdk riscv   # 4 lanes, RISC-V vector header
+./ijr-compile prog.ijr --simd-sdk none    # portable (default)
+```
+
+Native headers are only included when compiling for the matching
+architecture. `$SIMD` on a function also hints loop vectorization.
+
+---
+
+## 16. Compiling
+
+The compiler is one binary with two faces:
+
+```sh
+./ijr-compile file.ijr                    # compile to ./file
+./ijr-compile file.ijr -o out             # explicit output
+./ijr-compile file.ijr -O3 --native       # optimization
+./ijr-compile file.ijr --fast             # -O3 + -march=native
+./ijr-compile file.ijr --debug            # -O0 -g
+./ijr-compile file.ijr --no-cache          # rebuild
+./ijr-compile file.ijr --keep-cpp          # keep the generated C++
+./ijr-compile file.ijr -Xcc -std=c++20     # extra g++ flags
+./ijr-compile file.ijr --link -lvulkan     # extra linker flags
+./ijr-compile file.ijr --simd-sdk intel    # SIMD target
+./ijr-compile lib.ijr tb.rsijr             # run a testbench
+./ijr-compile lib.ijr tb.rsijr --internal-error
+./ijr-compile file.ijr --internal-error    # run under ASan+UBSan+leak check
+```
+
+Front-end actions (via `ijr-parse` or the symlink):
+
+```sh
+./ijr-parse --dump-ast file.ijr
+./ijr-parse --check file.ijr
+./ijr-parse --emit-cpp file.ijr
+./ijr-parse --resolve file.ijr
+./ijr-parse --help
+./ijr-parse --version
+```
+
+### Qt projects
+
+```sh
+./ijr-compile app.ijr --qt-project -o MyApp        # emit a Qt Creator project
+./ijr-compile app.ijr --outbuild-qt -o MyApp
+./ijr-compile app.ijr --inbuilt-qt --qt-folder /opt/Qt/6.7.0/gcc_64
+./ijr-compile app.ijr --inbuilt-qt --qt-folder /usr --qt-version 5
+```
+
+`--outbuild-qt` writes C++ sources, headers, `CMakeLists.txt`, a Qt Designer
+form (`ui/mainwindow.ui`) and a starter window; `--inbuilt-qt` builds it with
+CMake against the Qt installation given by `--qt-folder`. Extra flags:
+`--qt-version 5|6`, `--qt-name <name>`, `--qt-console`, `--qt-qml`,
+`--release` / `--debug`.
+
+A minimal Qt program (widgets):
+
+```ijr
+include <QLabel>
+
+func main() -> int:
+    QLabel* l = new QLabel("Hello, Qt!")
+    l->&show()
+    return 0
+```
+
+```sh
+./ijr-compile qt_hello.ijr --inbuilt-qt --qt-folder /usr
+```
+
+`--cmake` emits a plain CMake project instead of building:
+
+```sh
+./ijr-compile app.ijr --cmake -o build/app
+```
+
+---
+
+## 17. Package manager: jip
+
+`jip` (written in Ijr++) installs packages by root:
+
+```sh
+./jip init
+./jip install ijr::math
+./jip install cpp::fmt
+./jip install py::numpy --index-url https://pypi.org/simple
+./jip list
+./jip search json
+./jip remove ijr::math
+```
+
+Ad-hoc URLs (no registry entry needed):
+
+```sh
+./jip install url::cpp::https://github.com/fmtlib/fmt.git
+./jip install url::cpp::mylib::https://example.com/lib.tar.gz
+./jip install url::ijr::https://github.com/you/ijrlib.git
+./jip install url::py::https://example.com/pkg.whl
+```
+
+- git/GitHub URLs are cloned, `.tar.gz`/`.zip` are unpacked, other URLs are
+  downloaded, `py` URLs go through pip.
+- `ijr::` packages install into `libs/ijr/`, `cpp`/`c` into `libs/cpp/` and
+  `libs/c/`, `py` via pip.
+- Registries live in `libs/registry/{c,cpp,ijr}.txt`; override with
+  `--registry FILE`. `--target DIR` selects the project.
+
+---
+
+## 18. Standard library catalog
+
+`libraries/` (see `libraries/catalog.txt`): each package is a directory of
+`.ijr` modules with a `<name>_test.ijr`.
+
+- `ijr::math` - `absi`, `absf`, `mini`, `maxi`, `minf`, `maxf`, `clampi`,
+  `signi`, `gcd`, `lcm`, `isqrt`, `ipow`, `is_prime`, `gcd_all`
+- `ijr::str` - `repeat`, `starts_with`, `ends_with`, `trim`, `trim_left`,
+  `trim_right`, `pad_left`, `pad_right`, `count_char`, `split`, `join`,
+  `replace`, `to_upper`, `to_lower`
+- `ijr::collections` - generic `Stack[T]`, `Queue[T]`, `contains`,
+  `index_of`, `reverse`
+
+```ijr
+import ijr::math
+
+func main() -> int:
+    printl(gcd(12, 18))     ` 6
+    return 0
+```
+
+Run the library tests with `make libraries-test`.
+
+---
+
+## 19. Testing
+
+`tests/` has the suite: grammar/sema/codegen/module unit tests, e2e programs,
+`brute` (every feature), and testbenches.
+
+A `.rsijr` testbench is an ordinary Ijr program that imports a library and
+asserts (it just runs under `ijr-compile lib.ijr tb.rsijr`):
+
+```ijr
+import ijr::math
+
+func main() -> int:
+    if gcd(12, 18) != 6:
+        return 1
+    return 0
+```
+
+```sh
+./ijr-compile lib.ijr tb.rsijr              ` run
+./ijr-compile lib.ijr tb.rsijr --internal-error
+```
+
+Exit code 0 means success; a nonzero code identifies the failing assertion.
+
+Run the full suite:
+
+```sh
+make test sema codegen module importmerge e2e internal-error external-error \
+     compile testbench fromimport brute leak-check leak-check-internal \
+     clean-check jip-test libraries-test
+make qt-test installer-test       # needs Qt dev packages
+```
+
+---
+
+## 20. Classic programs
+
+### Add two numbers typed by the user
+
+```ijr
+func main() -> int:
+    int a = input_int("First number: ")
+    int b = input_int("Second number: ")
+    printl(a, " + ", b, " = ", a + b)
+    return 0
+```
+
+```sh
+$ printf '2\n3\n' | ./add
+First number: Second number: 2 + 3 = 5
+```
+
+### FizzBuzz
+
+```ijr
+func main() -> int:
+    for (int i = 1; i <= 15; i++):
+        if i % 15 == 0:
+            printl("FizzBuzz")
+        else if i % 3 == 0:
+            printl("Fizz")
+        else if i % 5 == 0:
+            printl("Buzz")
+        else:
+            printl(i)
+    return 0
+```
+
+### Factorial
+
+```ijr
+func factorial(int(n)) -> int:
+    int r = 1
+    for (int i = 2; i <= n; i++):
+        r = r * i
+    return r
+
+func main() -> int:
+    printl(factorial(6))       ` 720
+    return 0
+```
+
+### Fibonacci
+
+```ijr
+func fib(int(n)) -> int:
+    int a = 0
+    int b = 1
+    for (int i = 0; i < n; i++):
+        int t = a + b
+        a = b
+        b = t
+    return a
+
+func main() -> int:
+    for (int i = 0; i < 10; i++):
+        print(fib(i), " ")
+    printl("")
+    return 0
+```
+
+### GCD
+
+```ijr
+func gcd(int(a), int(b)) -> int:
+    while b != 0:
+        int t = b
+        b = a % b
+        a = t
+    return a
+
+func main() -> int:
+    printl(gcd(48, 18))        ` 6
+    return 0
+```
+
+### Prime check
+
+```ijr
+func is_prime(int(n)) -> bool:
+    if n < 2:
+        return false
+    int d = 2
+    while d * d <= n:
+        if n % d == 0:
+            return false
+        d = d + 1
+    return true
+
+func main() -> int:
+    for (int i = 1; i <= 20; i++):
+        if is_prime(i):
+            print(i, " ")
+    printl("")
+    return 0
+```
+
+### Sum and max of an array
+
+```ijr
+func main() -> int:
+    array[int] xs = [4, 8, 1, 9, 3]
+    int s = 0
+    int m = xs[0]
+    for x in xs:
+        s = s + x
+        if x > m:
+            m = x
+    printl("sum ", s, " max ", m)
+    return 0
+```
+
+### Reverse a string and check a palindrome
+
+```ijr
+func reverse(str(s)) -> str:
+    str r = ""
+    for (int i = s.size() - 1; i >= 0; i--):
+        r = r + s.substr(i, 1)
+    return r
+
+func is_palindrome(str(s)) -> bool:
+    return s == reverse(s)
+
+func main() -> int:
+    printl(reverse("hello"))
+    printl(is_palindrome("racecar"), " ", is_palindrome("ijr"))
+    return 0
+```
+
+### A class: a stack
+
+```ijr
+class Stack():
+    Private array[int] items
+
+    Public func push(child: self, int(v)) -> nothing:
+        self.items.push_back(v)
+
+    Public func pop(child: self) -> int:
+        int v = self.items[self.items.size() - 1]
+        self.items.pop_back()
+        return v
+
+    Public func size(child: self) -> int:
+        return self.items.size()
+
+func main() -> int:
+    Stack st
+    st.push(3)
+    st.push(4)
+    printl(st.pop(), " ", st.size())
+    return 0
+```
+
+### Generics
+
+```ijr
+temp@type[T] class Box(int(value)):
+    Public func get(child: self) -> T:
+        return self.value
+
+temp@int[N] func triple() -> int:
+    return N * 3
+
+func main() -> int:
+    Box[int] b
+    b.value = 14
+    printl(b.get(), " ", triple[3]())
+    return 0
+```
+
+### SIMD
+
+```ijr
+func main() -> int:
+    a : SIMD::int = 2
+    b : SIMD::int = 40
+    c := a + b
+    printl(c)
+    return c[0] - 42
+```
+
+### Errors
+
+```ijr
+ERROR class Bad(int(code)) -> str:
+    Public func InMySelf(child: self, int(code)) -> str:
+        return f"bad {code}"
+
+@Risk
+Try func parse(int(n)) -> int:
+    if n < 0:
+        call @ERROR Bad(n)
+    return n
+
+func main() -> int:
+    printl(parse(3) else (return -1))
+    return parse(-3) else (return 0)
+```
+
+---
+
+## 21. Gotchas and limitations
+
+- No `;`: one statement per line, and expressions cannot span lines.
+- No character literals (`'a'`); use `s.substr(i, 1)` or numeric codes.
+- `else if` works, but there is no `elif` keyword.
+- Square brackets for generics: `Foo[int]`, not `Foo<int>`.
+- `from` is a keyword, so it can't be a parameter or variable name; `double`
+  is a C++ keyword and can't be an Ijr identifier either.
+- Forward declarations only cover single-name types; external template types
+  (`std::map`, `QList`) are fine as long as you include their header.
+- The C++ runtime is emitted into each program, so generated files are
+  self-contained but not tiny.
+- No garbage collector: `array`, `str`, classes use C++ ownership; pointers
+  from `alloc`/`new` must be `delete`d.
+
+---
+
+## 22. Where things live
+
+```
+src/lexer     tokens + lexer
+src/parser    AST + parser (ast.hpp, parser.cpp)
+src/sema      semantic checks (the Ijr++ rules)
+src/codegen   AST -> C++ (the runtime helpers are emitted here)
+src/module    import resolution + merging
+src/jip       jip, the package manager (jip.ijr)
+src/qt        Qt project generation
+src/main.cpp  the CLI driver
+tests/        grammar, sema, codegen, module, e2e, brute, tb
+libraries/    the Ijr++ standard library catalog
+installer/    the Ijr-Installer (written in Ijr++)
+libs/         package registries
+benchmarks/   Ijr++ vs hand-written C++ benchmarks
+examples/     small sample programs
+```
