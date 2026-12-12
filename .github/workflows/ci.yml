@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ make qtbase5-dev qtdeclarative5-dev
+
+      - name: Build the compiler
+        run: make
+
+      - name: Build jip
+        run: make jip
+
+      - name: Run the test suite
+        run: |
+          make test sema codegen module importmerge e2e \
+               internal-error external-error compile testbench fromimport \
+               brute leak-check leak-check-internal clean-check jip-test \
+               libraries-test
+
+  qt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ make cmake qtbase5-dev qtdeclarative5-dev
+
+      - name: Build
+        run: make
+
+      - name: Qt projects and the installer
+        run: make qt-test installer-test
