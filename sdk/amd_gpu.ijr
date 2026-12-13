@@ -95,13 +95,52 @@ func Fail() -> array[float]:
 ` mtype selects the GPU cache policy of the output mapping (0 = default):
 ` AMDGPU_VM_MTYPE_UC (uncached, safe readback), _CC (cache coherent),
 ` _WC (write combined), _NC (non-coherent), _RW (read-write).
-func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), int(mtype = 0)) -> array[float]:
-    if mtype == 0:
-        mtype = AMDGPU_VM_MTYPE_UC
+` ---------------- persistent GPU session ----------------
+` The device, buffers, address-space mappings, context and BO list are
+` opened once per process and reused by every dispatch - per call only
+` the inputs, the IB, the shader and the fence reset. (Every GpuMap used
+` to redo ~30 ioctls, which dominated the actual compute.)
+
+class GpuState():
+    Public static int fd = -1
+    Public static int ctxId = 0
+    Public static int boList = -1
+    Public static __u64 va = 0
+    Public static int size = 4096
+    Public static int mtype = -1
+    Public static int ibHandle = -1
+    Public static int shHandle = -1
+    Public static int fenceHandle = -1
+    Public static int outHandle = -1
+    Public static int aHandle = -1
+    Public static int bHandle = -1
+    Public static void* ibMap = null
+    Public static void* shMap = null
+    Public static void* fenceMap = null
+    Public static void* outMap = null
+    Public static void* aMap = null
+    Public static void* bMap = null
+
+` (Re)map the output buffer with the requested cache policy.
+func GpuOutMap(int(mtype)) -> int:
+    if GpuState::mtype == mtype:
+        return 0
+    int page = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE | AMDGPU_VM_PAGE_EXECUTABLE | mtype
+    if GpuState::mtype >= 0:
+        GemVa(GpuState::fd, GpuState::outHandle, GpuState::va + 8192, GpuState::size, 0)
+    if GemVa(GpuState::fd, GpuState::outHandle, GpuState::va + 8192, GpuState::size, page) != 0:
+        return 1
+    GpuState::mtype = mtype
+    return 0
+
+` Open the session (idempotent). Returns 0 on success.
+func GpuOpen() -> int:
+    if GpuState::fd >= 0:
+        return 0
     int fd = open("/dev/dri/renderD128", O_RDWR)
     if fd < 0:
         printl("cannot open /dev/dri/renderD128")
-        return Fail()
+        return 1
 
     drm_amdgpu_info info
     memset(&info, 0, sizeof(info))
@@ -112,68 +151,114 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     info.query = AMDGPU_INFO_DEV_INFO
     if ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &info) != 0:
         printl("device info failed")
-        return Fail()
+        return 1
 
-    ` ---- buffers: IB, shader, fence ----
-    int size = 4096
-    int ibHandle = GemCreate(fd, size)
-    if ibHandle < 0: return Fail()
-    int shHandle = GemCreate(fd, size)
-    if shHandle < 0: return Fail()
-    int fenceHandle = GemCreate(fd, size)
-    if fenceHandle < 0: return Fail()
-    int outHandle = GemCreate(fd, size)
-    if outHandle < 0: return Fail()
-    int aHandle = GemCreate(fd, size)
-    if aHandle < 0: return Fail()
-    int bHandle = GemCreate(fd, size)
-    if bHandle < 0: return Fail()
-    void* ibMap = IbMap(fd, ibHandle, size)
-    void* shMap = IbMap(fd, shHandle, size)
-    void* fenceMap = IbMap(fd, fenceHandle, size)
-    void* outMap = IbMap(fd, outHandle, size)
-    void* aMap = IbMap(fd, aHandle, size)
-    void* bMap = IbMap(fd, bHandle, size)
-    if ibMap == MAP_FAILED or shMap == MAP_FAILED or fenceMap == MAP_FAILED or outMap == MAP_FAILED or aMap == MAP_FAILED or bMap == MAP_FAILED:
+    ` ---- buffers: IB, shader, fence, output, a, b ----
+    int size = GpuState::size
+    GpuState::ibHandle = GemCreate(fd, size)
+    GpuState::shHandle = GemCreate(fd, size)
+    GpuState::fenceHandle = GemCreate(fd, size)
+    GpuState::outHandle = GemCreate(fd, size)
+    GpuState::aHandle = GemCreate(fd, size)
+    GpuState::bHandle = GemCreate(fd, size)
+    if GpuState::ibHandle < 0 or GpuState::shHandle < 0 or GpuState::fenceHandle < 0 or GpuState::outHandle < 0 or GpuState::aHandle < 0 or GpuState::bHandle < 0:
+        printl("gem create failed")
+        return 1
+    GpuState::ibMap = IbMap(fd, GpuState::ibHandle, size)
+    GpuState::shMap = IbMap(fd, GpuState::shHandle, size)
+    GpuState::fenceMap = IbMap(fd, GpuState::fenceHandle, size)
+    GpuState::outMap = IbMap(fd, GpuState::outHandle, size)
+    GpuState::aMap = IbMap(fd, GpuState::aHandle, size)
+    GpuState::bMap = IbMap(fd, GpuState::bHandle, size)
+    if GpuState::ibMap == MAP_FAILED or GpuState::shMap == MAP_FAILED or GpuState::fenceMap == MAP_FAILED or GpuState::outMap == MAP_FAILED or GpuState::aMap == MAP_FAILED or GpuState::bMap == MAP_FAILED:
         printl("mmap failed")
-        return Fail()
-    __u64 zero = 0
-    memcpy(fenceMap, &zero, 8)
-    memcpy(outMap, &zero, 8)
-    int na = inA.size()
-    int cap = 64
-    if kind == "sum" or kind == "dot": cap = 1024   ` reductions read the whole buffer serially
-    if na > cap: na = cap
-    if na > 0: memcpy(aMap, &inA[0], na * 4)
-    int nb = inB.size()
-    if nb > cap: nb = cap
-    if nb > 0: memcpy(bMap, &inB[0], nb * 4)
+        return 1
 
     ` ---- map into the GPU address space ----
     int align = dev.virtual_address_alignment
     if align < 4096:
         align = 4096
     __u64 va = (dev.virtual_address_offset + 1048576 + align - 1) / align * align
+    GpuState::va = va
     int page = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE | AMDGPU_VM_PAGE_EXECUTABLE
-    if GemVa(fd, ibHandle, va, size, page) != 0:
+    if GemVa(fd, GpuState::ibHandle, va, size, page) != 0:
         printl("gem va map (ib) failed")
-        return Fail()
-    if GemVa(fd, shHandle, va + 12288, size, page) != 0:
+        return 1
+    if GemVa(fd, GpuState::shHandle, va + 12288, size, page) != 0:
         printl("gem va map (shader) failed")
+        return 1
+    if GemVa(fd, GpuState::aHandle, va + 16384, size, page) != 0:
+        printl("gem va map (a) failed")
+        return 1
+    if GemVa(fd, GpuState::bHandle, va + 20480, size, page) != 0:
+        printl("gem va map (b) failed")
+        return 1
+
+    ` ---- context + BO list ----
+    drm_amdgpu_ctx ctx
+    memset(&ctx, 0, sizeof(ctx))
+    drm_amdgpu_ctx_in ctxin
+    memset(&ctxin, 0, sizeof(ctxin))
+    ctxin.op = AMDGPU_CTX_OP_ALLOC_CTX
+    memcpy(&ctx, &ctxin, sizeof(ctxin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_CTX, &ctx) != 0:
+        printl("ctx alloc failed")
+        return 1
+    int ctxId = 0
+    memcpy(&ctxId, &ctx, 4)
+    GpuState::ctxId = ctxId
+
+    array[drm_amdgpu_bo_list_entry] entries
+    for h in [GpuState::ibHandle, GpuState::shHandle, GpuState::fenceHandle, GpuState::outHandle, GpuState::aHandle, GpuState::bHandle]:
+        drm_amdgpu_bo_list_entry en
+        memset(&en, 0, sizeof(en))
+        en.bo_handle = h
+        entries.push_back(en)
+    drm_amdgpu_bo_list bolist
+    memset(&bolist, 0, sizeof(bolist))
+    drm_amdgpu_bo_list_in blin
+    memset(&blin, 0, sizeof(blin))
+    blin.operation = AMDGPU_BO_LIST_OP_CREATE
+    blin.bo_number = entries.size()
+    blin.bo_info_size = sizeof(drm_amdgpu_bo_list_entry)
+    blin.bo_info_ptr = uintptr_t(&entries[0])
+    memcpy(&bolist, &blin, sizeof(blin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_BO_LIST, &bolist) != 0:
+        printl("bo list create failed")
+        return 1
+    int boList = 0
+    memcpy(&boList, &bolist, 4)
+    GpuState::boList = boList
+
+    GpuState::fd = fd
+    return 0
+
+` One dispatch. kind selects the shader; see the kinds below.
+func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), int(mtype = 0)) -> array[float]:
+    if mtype == 0:
+        mtype = AMDGPU_VM_MTYPE_UC
+    if GpuOpen() != 0:
         return Fail()
-    if GemVa(fd, outHandle, va + 8192, size, page | mtype) != 0:
+    if GpuOutMap(mtype) != 0:
         printl("gem va map (output) failed")
         return Fail()
-    if GemVa(fd, aHandle, va + 16384, size, page) != 0:
-        printl("gem va map (a) failed")
-        return Fail()
-    if GemVa(fd, bHandle, va + 20480, size, page) != 0:
-        printl("gem va map (b) failed")
-        return Fail()
+    __u64 va = GpuState::va
     __u64 shaderVa = va + 12288
     __u64 outVa = va + 8192
     __u64 aVa = va + 16384
     __u64 bVa = va + 20480
+
+    ` ---- fresh fence + inputs ----
+    __u64 zero = 0
+    memcpy(GpuState::fenceMap, &zero, 8)
+    int na = inA.size()
+    int cap = 64
+    if kind == "sum" or kind == "dot": cap = 1024   ` reductions read the whole buffer serially
+    if na > cap: na = cap
+    if na > 0: memcpy(GpuState::aMap, &inA[0], na * 4)
+    int nb = inB.size()
+    if nb > cap: nb = cap
+    if nb > 0: memcpy(GpuState::bMap, &inB[0], nb * 4)
 
     ` ---- the shader: one lane per element ----
     ` Lowered from Ijr $kernel source by the compiler (sdk/gen_kernels.ijr):
@@ -220,21 +305,21 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     else if kind == "dot":
         at.scalar = args[0]   ` element count
         shader = Isa_dotk(at)
-    else if kind == "addlane":
-        shader = Isa_addlane(at)
-    else if kind == "mullane":
-        shader = Isa_mullane(at)
     else if kind == "popc":
         shader = Isa_popc(at)
     else if kind == "clz":
         shader = Isa_clzk(at)
     else if kind == "ctz":
         shader = Isa_ctzk(at)
+    else if kind == "addlane":
+        shader = Isa_addlane(at)
+    else if kind == "mullane":
+        shader = Isa_mullane(at)
     else:
         return Fail()
     for (int i = shader.size(); i < 64; i++):
         shader.push_back(-1082064896)
-    memcpy(shMap, &shader[0], shader.size() * 4)
+    memcpy(GpuState::shMap, &shader[0], shader.size() * 4)
 
     ` ---- the IB ----
     array[int] ib
@@ -253,140 +338,77 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     EmitSetSh(ib, 533, [0])                     ` RESOURCE_LIMITS
     EmitSetSh(ib, 534, [0])                     ` TMPRING_SIZE (0xB858 on GFX9)
     EmitDispatch(ib, 1, 1, 1, 69)                 ` COMPUTE_SHADER_EN | FORCE_START | ORDER_MODE
-    memcpy(ibMap, &ib[0], ib.size() * 4)
+    memcpy(GpuState::ibMap, &ib[0], ib.size() * 4)
 
-    ` ---- context + BO list ----
-    drm_amdgpu_ctx ctx
-    memset(&ctx, 0, sizeof(ctx))
-    drm_amdgpu_ctx_in ctxin
-    memset(&ctxin, 0, sizeof(ctxin))
-    ctxin.op = AMDGPU_CTX_OP_ALLOC_CTX
-    memcpy(&ctx, &ctxin, sizeof(ctxin))
-    if ioctl(fd, DRM_IOCTL_AMDGPU_CTX, &ctx) != 0:
-        printl("ctx alloc failed")
+    ` ---- submit ----
+    drm_amdgpu_cs_chunk_ib ibdata
+    memset(&ibdata, 0, sizeof(ibdata))
+    ibdata.va_start = va
+    ibdata.ib_bytes = ib.size() * 4
+    ibdata.ip_type = AMDGPU_HW_IP_GFX
+    ibdata.ip_instance = 0
+    ibdata.ring = 0
+    drm_amdgpu_cs_chunk_fence fencedata
+    memset(&fencedata, 0, sizeof(fencedata))
+    fencedata.handle = GpuState::fenceHandle
+    fencedata.offset = 0
+    drm_amdgpu_cs_chunk ibchunk
+    memset(&ibchunk, 0, sizeof(ibchunk))
+    ibchunk.chunk_id = AMDGPU_CHUNK_ID_IB
+    ibchunk.length_dw = sizeof(ibdata) / 4
+    ibchunk.chunk_data = uintptr_t(&ibdata)
+    drm_amdgpu_cs_chunk fencechunk
+    memset(&fencechunk, 0, sizeof(fencechunk))
+    fencechunk.chunk_id = AMDGPU_CHUNK_ID_FENCE
+    fencechunk.length_dw = sizeof(fencedata) / 4
+    fencechunk.chunk_data = uintptr_t(&fencedata)
+    array[__u64] chunks
+    chunks.push_back(uintptr_t(&ibchunk))
+    chunks.push_back(uintptr_t(&fencechunk))
+
+    drm_amdgpu_cs cs
+    memset(&cs, 0, sizeof(cs))
+    drm_amdgpu_cs_in csin
+    memset(&csin, 0, sizeof(csin))
+    csin.ctx_id = GpuState::ctxId
+    csin.bo_list_handle = GpuState::boList
+    csin.num_chunks = chunks.size()
+    csin.chunks = uintptr_t(&chunks[0])
+    memcpy(&cs, &csin, sizeof(csin))
+    if ioctl(GpuState::fd, DRM_IOCTL_AMDGPU_CS, &cs) != 0:
+        printl("cs submit failed: errno ", errno)
         return Fail()
-    int ctxId = 0
-    memcpy(&ctxId, &ctx, 4)
+    __u64 csFence = 0
+    memcpy(&csFence, &cs, 8)
 
-    array[drm_amdgpu_bo_list_entry] entries
-    for h in [ibHandle, shHandle, fenceHandle, outHandle, aHandle, bHandle]:
-        drm_amdgpu_bo_list_entry en
-        memset(&en, 0, sizeof(en))
-        en.bo_handle = h
-        entries.push_back(en)
-    drm_amdgpu_bo_list bolist
-    memset(&bolist, 0, sizeof(bolist))
-    drm_amdgpu_bo_list_in blin
-    memset(&blin, 0, sizeof(blin))
-    blin.operation = AMDGPU_BO_LIST_OP_CREATE
-    blin.bo_number = entries.size()
-    blin.bo_info_size = sizeof(drm_amdgpu_bo_list_entry)
-    blin.bo_info_ptr = uintptr_t(&entries[0])
-    memcpy(&bolist, &blin, sizeof(blin))
-    if ioctl(fd, DRM_IOCTL_AMDGPU_BO_LIST, &bolist) != 0:
-        printl("bo list create failed")
+    ` ---- wait ----
+    timespec ts
+    clock_gettime(CLOCK_MONOTONIC, &ts)
+    __u64 timeout = __u64(ts.tv_sec) * 1000000000 + __u64(ts.tv_nsec) + 5000000000
+    drm_amdgpu_wait_cs waitArgs
+    memset(&waitArgs, 0, sizeof(waitArgs))
+    drm_amdgpu_wait_cs_in waitin
+    memset(&waitin, 0, sizeof(waitin))
+    waitin.handle = csFence
+    waitin.timeout = timeout
+    waitin.ip_type = AMDGPU_HW_IP_GFX
+    waitin.ip_instance = 0
+    waitin.ring = 0
+    waitin.ctx_id = GpuState::ctxId
+    memcpy(&waitArgs, &waitin, sizeof(waitin))
+    if ioctl(GpuState::fd, DRM_IOCTL_AMDGPU_WAIT_CS, &waitArgs) != 0:
+        printl("wait cs failed: errno ", errno)
         return Fail()
-    int boList = 0
-    memcpy(&boList, &bolist, 4)
-
-    ` ---- submit: one dispatch for everything (matmul loops rows on the GPU) ----
-    for (int pass = 0; pass < 1; pass++):
-        ` ---- submit ----
-        drm_amdgpu_cs_chunk_ib ibdata
-        memset(&ibdata, 0, sizeof(ibdata))
-        ibdata.va_start = va
-        ibdata.ib_bytes = ib.size() * 4
-        ibdata.ip_type = AMDGPU_HW_IP_GFX
-        ibdata.ip_instance = 0
-        ibdata.ring = 0
-        drm_amdgpu_cs_chunk_fence fencedata
-        memset(&fencedata, 0, sizeof(fencedata))
-        fencedata.handle = fenceHandle
-        fencedata.offset = 0
-        drm_amdgpu_cs_chunk ibchunk
-        memset(&ibchunk, 0, sizeof(ibchunk))
-        ibchunk.chunk_id = AMDGPU_CHUNK_ID_IB
-        ibchunk.length_dw = sizeof(ibdata) / 4
-        ibchunk.chunk_data = uintptr_t(&ibdata)
-        drm_amdgpu_cs_chunk fencechunk
-        memset(&fencechunk, 0, sizeof(fencechunk))
-        fencechunk.chunk_id = AMDGPU_CHUNK_ID_FENCE
-        fencechunk.length_dw = sizeof(fencedata) / 4
-        fencechunk.chunk_data = uintptr_t(&fencedata)
-        array[__u64] chunks
-        chunks.push_back(uintptr_t(&ibchunk))
-        chunks.push_back(uintptr_t(&fencechunk))
-
-        drm_amdgpu_cs cs
-        memset(&cs, 0, sizeof(cs))
-        drm_amdgpu_cs_in csin
-        memset(&csin, 0, sizeof(csin))
-        csin.ctx_id = ctxId
-        csin.bo_list_handle = boList
-        csin.num_chunks = chunks.size()
-        csin.chunks = uintptr_t(&chunks[0])
-        memcpy(&cs, &csin, sizeof(csin))
-        if ioctl(fd, DRM_IOCTL_AMDGPU_CS, &cs) != 0:
-            printl("cs submit failed: errno ", errno)
-            return Fail()
-        __u64 csFence = 0
-        memcpy(&csFence, &cs, 8)
-
-        ` ---- wait ----
-        timespec ts
-        clock_gettime(CLOCK_MONOTONIC, &ts)
-        __u64 timeout = __u64(ts.tv_sec) * 1000000000 + __u64(ts.tv_nsec) + 5000000000
-        drm_amdgpu_wait_cs waitArgs
-        memset(&waitArgs, 0, sizeof(waitArgs))
-        drm_amdgpu_wait_cs_in waitin
-        memset(&waitin, 0, sizeof(waitin))
-        waitin.handle = csFence
-        waitin.timeout = timeout
-        waitin.ip_type = AMDGPU_HW_IP_GFX
-        waitin.ip_instance = 0
-        waitin.ring = 0
-        waitin.ctx_id = ctxId
-        memcpy(&waitArgs, &waitin, sizeof(waitin))
-        if ioctl(fd, DRM_IOCTL_AMDGPU_WAIT_CS, &waitArgs) != 0:
-            printl("wait cs failed: errno ", errno)
-            return Fail()
-        __u64 status = 0
-        memcpy(&status, &waitArgs, 8)
-        __u64 seq = 0
-        memcpy(&seq, fenceMap, 8)
-        printl("dispatch fence: ", seq)
-        if status != 0 or seq == 0:
-            printl("dispatch did not complete")
-            return Fail()
+    __u64 status = 0
+    memcpy(&status, &waitArgs, 8)
+    __u64 seq = 0
+    memcpy(&seq, GpuState::fenceMap, 8)
+    if status != 0 or seq == 0:
+        printl("dispatch did not complete")
+        return Fail()
     array[float] cvec
     cvec.resize(64)
-    memcpy(&cvec[0], outMap, 256)
-    ` ---- cleanup ----
-    ctxin.op = AMDGPU_CTX_OP_FREE_CTX
-    ctxin.ctx_id = ctxId
-    memcpy(&ctx, &ctxin, sizeof(ctxin))
-    ioctl(fd, DRM_IOCTL_AMDGPU_CTX, &ctx)
-    blin.operation = AMDGPU_BO_LIST_OP_DESTROY
-    blin.list_handle = boList
-    memcpy(&bolist, &blin, sizeof(blin))
-    ioctl(fd, DRM_IOCTL_AMDGPU_BO_LIST, &bolist)
-    GemVa(fd, ibHandle, va, size, 0)
-    GemVa(fd, shHandle, va + 12288, size, 0)
-    GemVa(fd, outHandle, va + 8192, size, 0)
-    GemVa(fd, aHandle, va + 16384, size, 0)
-    GemVa(fd, bHandle, va + 20480, size, 0)
-    munmap(ibMap, size)
-    munmap(shMap, size)
-    munmap(fenceMap, size)
-    munmap(outMap, size)
-    munmap(aMap, size)
-    munmap(bMap, size)
-    drm_gem_close closeArgs
-    memset(&closeArgs, 0, sizeof(closeArgs))
-    for h in [ibHandle, shHandle, fenceHandle, outHandle, aHandle, bHandle]:
-        closeArgs.handle = h
-        ioctl(fd, DRM_IOCTL_GEM_CLOSE, &closeArgs)
-    close(fd)
+    memcpy(&cvec[0], GpuState::outMap, 256)
     return cvec
 
 
