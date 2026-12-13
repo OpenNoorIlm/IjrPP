@@ -320,6 +320,9 @@ amd-probe: ijr-compile
 	/tmp/ijr_amd_probe; echo "AMD PROBE OK"
 
 # AMD GPU memory bring-up: GEM alloc + CPU roundtrip + GPU VA map.
+amd-memspace: ijr-compile
+	@set -e; ./ijr-compile sdk/amd_memspace.ijr -o /tmp/ijr_amd_memspace -Xcc -I/usr/include/libdrm >/dev/null; /tmp/ijr_amd_memspace; echo "AMD MEMSPACE OK"
+
 amd-mem: ijr-compile
 	@set -e; ./ijr-compile sdk/amd_mem.ijr -o /tmp/ijr_amd_mem -Xcc -I/usr/include/libdrm >/dev/null; \
 	/tmp/ijr_amd_mem; echo "AMD MEM OK"

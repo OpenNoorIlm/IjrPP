@@ -54,7 +54,9 @@ func IbMap(int(fd), int(handle), int(size)) -> void*:
     memcpy(&mmout, &mm, sizeof(mmout))
     return mmap(null, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, mmout.addr_ptr)
 
-func GemCreate(int(fd), int(size)) -> int:
+` Allocate a GEM buffer. domains selects the memory: 0 = GTT (CPU
+` visible), AMDGPU_GEM_DOMAIN_VRAM for dedicated GPU memory.
+func GemCreate(int(fd), int(size), int(domains = 0)) -> int:
     drm_amdgpu_gem_create create
     memset(&create, 0, sizeof(create))
     drm_amdgpu_gem_create_in cin
@@ -62,6 +64,8 @@ func GemCreate(int(fd), int(size)) -> int:
     cin.bo_size = size
     cin.alignment = 4096
     cin.domains = AMDGPU_GEM_DOMAIN_GTT
+    if domains != 0:
+        cin.domains = domains
     cin.domain_flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED
     memcpy(&create, &cin, sizeof(cin))
     if ioctl(fd, DRM_IOCTL_AMDGPU_GEM_CREATE, &create) != 0:

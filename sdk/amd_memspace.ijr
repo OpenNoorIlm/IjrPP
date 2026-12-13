@@ -1,0 +1,42 @@
+` amd_memspace.ijr - GPU memory domains: GTT (system) vs VRAM (dedicated).
+` Allocates the same buffer in both domains, maps each into the CPU address
+` space and round-trips a pattern. No Vulkan, no ROCm.
+import ijr::amd_gpu
+
+func RoundTrip(int(fd), int(handle), int(size), str(what)) -> int:
+    void* m = IbMap(fd, handle, size)
+    if m == MAP_FAILED:
+        printl(what, ": mmap failed")
+        return 1
+    for (int i = 0; i < 16; i++):
+        int v = i * 7 + 3
+        memcpy(m + i * 4, &v, 4)
+    for (int i = 0; i < 16; i++):
+        int v = 0
+        memcpy(&v, m + i * 4, 4)
+        if v != i * 7 + 3:
+            printl(what, ": mismatch at ", i, ": ", v)
+            return 2
+    munmap(m, size)
+    printl(what, ": roundtrip ok")
+    return 0
+
+func main() -> int:
+    int fd = open("/dev/dri/renderD128", O_RDWR)
+    if fd < 0:
+        printl("cannot open /dev/dri/renderD128")
+        return 1
+    int size = 4096
+    int gtt = GemCreate(fd, size, AMDGPU_GEM_DOMAIN_GTT)
+    if gtt < 0:
+        printl("gtt allocation failed")
+        return 2
+    int vram = GemCreate(fd, size, AMDGPU_GEM_DOMAIN_VRAM)
+    if vram < 0:
+        printl("vram allocation failed")
+        return 3
+    if RoundTrip(fd, gtt, size, "gtt") != 0: return 4
+    if RoundTrip(fd, vram, size, "vram") != 0: return 5
+    close(fd)
+    printl("amd memspace ok (gtt + vram)")
+    return 0
