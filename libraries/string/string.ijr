@@ -1,0 +1,137 @@
+` ijr::string - character constants and Template (ported from Python 3.14's string).
+` Python exposes module-level constants; Ijr has no globals, so they are
+` static fields of StringConst. Libraries are self-contained (no cross-imports).
+
+class StringConst():
+    Public static str ascii_lowercase = "abcdefghijklmnopqrstuvwxyz"
+    Public static str ascii_uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    Public static str ascii_letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    Public static str digits = "0123456789"
+    Public static str hexdigits = "0123456789abcdefABCDEF"
+    Public static str octdigits = "01234567"
+    Public static str punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+    Public static str whitespace = " \t\n\r\v\f"
+    Public static str printable = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~ \t\n\r\v\f"
+
+func string_is(str(s), str(sub)) -> bool:
+    if sub.size() == 0: return true
+    for (int i = 0; i + sub.size() <= s.size(); i++):
+        if s.substr(i, sub.size()) == sub: return true
+    return false
+
+` ASCII-uppercase every character of s.
+func string_upper(str(s)) -> str:
+    str r = ""
+    for (int k = 0; k < s.size(); k++):
+        str c = s.substr(k, 1)
+        int i = StringConst::ascii_lowercase.find_first_of(c)
+        if i >= 0:
+            r = r + StringConst::ascii_uppercase.substr(i, 1)
+        else:
+            r = r + c
+    return r
+
+` ASCII-lowercase every character of s.
+func string_lower(str(s)) -> str:
+    str r = ""
+    for (int k = 0; k < s.size(); k++):
+        str c = s.substr(k, 1)
+        int i = StringConst::ascii_uppercase.find_first_of(c)
+        if i >= 0:
+            r = r + StringConst::ascii_lowercase.substr(i, 1)
+        else:
+            r = r + c
+    return r
+
+` Split s on every occurrence of sep (empty parts kept, like Python's split).
+func string_split(str(s), str(sep)) -> array[str]:
+    array[str] parts
+    if sep.size() == 0:
+        parts.push_back(s)
+        return parts
+    str cur = ""
+    int i = 0
+    while i < s.size():
+        if s.substr(i, sep.size()) == sep:
+            parts.push_back(cur)
+            cur = ""
+            i = i + sep.size()
+        else:
+            cur = cur + s.substr(i, 1)
+            i = i + 1
+    parts.push_back(cur)
+    return parts
+
+` Capitalize every word: "hello world" -> "Hello World".
+func capwords(str(s), str(sep = " ")) -> str:
+    array[str] parts = string_split(s, sep)
+    str r = ""
+    for (int i = 0; i < parts.size(); i++):
+        if i > 0: r = r + sep
+        str w = parts[i]
+        if w.size() > 0:
+            r = r + string_upper(w.substr(0, 1)) + string_lower(w.substr(1, w.size() - 1))
+    return r
+
+` ---- Template ($name / ${name} substitution, $$ escapes) ----
+
+func template_ident_char(str(c)) -> bool:
+    return string_is(StringConst::ascii_letters + StringConst::digits + "_", c)
+
+func template_lookup(array[str](keys), array[str](values), str(name)) -> str:
+    for (int i = 0; i < keys.size(); i++):
+        if keys[i] == name and i < values.size(): return values[i]
+    return "$" + name
+
+class Template():
+    Public str text = ""
+
+    ` The $names used by the template, in order of first appearance.
+    Public func identifiers(child: self) -> array[str]:
+        array[str] names
+        int i = 0
+        while i < self.text.size():
+            str c = self.text.substr(i, 1)
+            if c != "$":
+                i = i + 1
+                continue
+            if i + 1 < self.text.size() and self.text.substr(i + 1, 1) == "$":
+                i = i + 2
+                continue
+            int j = i + 1
+            bool braced = j < self.text.size() and self.text.substr(j, 1) == "{"
+            if braced: j = j + 1
+            int start = j
+            while j < self.text.size() and template_ident_char(self.text.substr(j, 1)):
+                j = j + 1
+            str name = self.text.substr(start, j - start)
+            if name.size() > 0: names.push_back(name)
+            if braced and j < self.text.size() and self.text.substr(j, 1) == "}": j = j + 1
+            i = j
+        return names
+
+    ` Substitute $name / ${name} from keys/values; unknown names stay as written.
+    Public func substitute(child: self, array[str](keys), array[str](values)) -> str:
+        str res = ""
+        int i = 0
+        while i < self.text.size():
+            str c = self.text.substr(i, 1)
+            if c != "$":
+                res = res + c
+                i = i + 1
+                continue
+            if i + 1 < self.text.size() and self.text.substr(i + 1, 1) == "$":
+                res = res + "$"
+                i = i + 2
+                continue
+            int j = i + 1
+            bool braced = j < self.text.size() and self.text.substr(j, 1) == "{"
+            if braced: j = j + 1
+            int start = j
+            while j < self.text.size() and template_ident_char(self.text.substr(j, 1)):
+                j = j + 1
+            str name = self.text.substr(start, j - start)
+            res = res + template_lookup(keys, values, name)
+            if braced and j < self.text.size() and self.text.substr(j, 1) == "}": j = j + 1
+            i = j
+        return res

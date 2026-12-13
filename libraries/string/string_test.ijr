@@ -1,0 +1,16 @@
+import ijr::string
+
+func main() -> int:
+    if StringConst::digits != "0123456789": return 1
+    if StringConst::ascii_uppercase.size() != 26: return 2
+    if capwords("hello world") != "Hello World": return 3
+    if capwords("a-b-c", "-") != "A-B-C": return 4
+    Template t
+    t.text = "hi $name, ${place}$$!"
+    array[str] ids = t.identifiers()
+    if ids.size() != 2 or ids[0] != "name" or ids[1] != "place": return 5
+    str s = t.substitute(["name", "place"], ["ada", "home"])
+    if s != "hi ada, home$!": return 6
+    if t.substitute(["name"], ["x"]) != "hi x, $place$!": return 7
+    printl("string ok")
+    return 0
