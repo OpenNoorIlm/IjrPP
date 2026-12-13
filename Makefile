@@ -14,8 +14,8 @@ ijr-compile: $(OUT)
 	ln -sf $(OUT) ijr-compile
 	ln -sf $(OUT) ijr-interpreter
 
-$(OUT): $(SRC)
-	$(CXX) $(CXXFLAGS) -o $@ $^
+$(OUT): $(SRC) VERSION
+	$(CXX) $(CXXFLAGS) -o $@ $(SRC)
 
 # jip is written in Ijr++ too: the compiler builds it.
 jip: ijr-compile src/jip/jip.ijr

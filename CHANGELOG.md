@@ -3,6 +3,27 @@
 All notable changes to Ijr++ are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.8.0] - 2026-12-13
+
+### Added
+- Layout control: `$align(N)` on classes and fields, `$packed` classes,
+  `$bits(N)` bitfields and the compile-time queries `sizeof`, `alignof`,
+  `offsetof`.
+- Linkage and ABI: `$section("name")` (functions and static fields),
+  `$export` (C linkage + default visibility), `$cc(...)` calling
+  conventions and `$naked` functions.
+- Concurrency: `$atomic x += n / -= n / = n` (GCC `__atomic` builtins),
+  `$fence[(acquire|release|acq_rel|seq_cst)]`, `$thread t = f(args)` /
+  `$join t` (std::thread) and `$syscall(n, args...)` (the raw `syscall`
+  instruction on Linux x86-64).
+- Exact instructions: `$insn(popcnt|clz|ctz|bswap|pause|nop|rdtsc, x)`.
+- `$comptime T x = e` compile-time constants (`constexpr`).
+
+### Fixed
+- The interpreter now gives static class fields real storage (reads used to
+  return a fresh copy of the initializer and writes were lost) and
+  `&obj.field` produces a reference into the field.
+
 ## [0.7.0] - 2026-12-13
 
 ### Added
