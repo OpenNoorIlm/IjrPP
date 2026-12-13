@@ -68,7 +68,7 @@ These five rules decide every feature question for the language:
 | bit-level operations | have (`& | ^ ~ << >>`, `b'` widths) |
 | intrinsics / exact CPU instructions | planned (`$insn("...", ...)` mapped per backend) |
 | sections, linkage, exports | done (`$section("...")`, `$export` = C linkage + default visibility) |
-| calling conventions, naked functions | planned (`$cc(...)`, `$naked`) |
+| calling conventions, naked functions | done (`$cc(...)`, `$naked`) |
 | memory / execution fences | done (`$fence[(acquire\|release\|acq_rel\|seq_cst)]`) |
 | direct syscalls | done (`$syscall(n, args...)`, raw `syscall` on x86-64 Linux) |
 | register-aware code | via `$kernel` lowering today |

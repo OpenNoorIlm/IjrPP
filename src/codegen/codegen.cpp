@@ -619,6 +619,17 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
     for (auto& d : f.decorators)
         if (d == "export")
             head = "extern \"C\" __attribute__((visibility(\"default\"))) " + head;
+    for (auto& d : f.decorators) {
+        if (d == "naked")
+            head = "__attribute__((naked)) " + head;
+        else if (d.rfind("cc(", 0) == 0) {
+            std::string cc = d.substr(3, d.size() - 4);
+            std::string attr = cc == "sysv" ? "sysv_abi" : cc == "ms" ? "ms_abi" :
+                               cc == "fast" ? "fastcall" : cc == "std" ? "stdcall" :
+                               cc == "cdecl" ? "cdecl" : cc + "_abi";
+            head = "__attribute__((" + attr + ")) " + head;
+        }
+    }
     if (!f.template_params.empty())
         line(template_str(f.template_params));
     if (f.risk_try) {

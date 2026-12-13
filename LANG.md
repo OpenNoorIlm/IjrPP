@@ -463,6 +463,9 @@ $move class Buffer():
 - `$section("name")` - place a function or static field in a linker section
 - `$export` - C linkage and default visibility for a free function (a stable
   ABI surface, e.g. for dlsym or C callers)
+- `$cc(sysv|ms|fast|std|cdecl)` - calling convention of a function
+- `$naked` - no prologue/epilogue; the body must be instruction-only
+  (`$insn`/`$syscall`) or the behavior is undefined
 
 Layout queries are compile-time, matching the compiled representation:
 `sizeof(T)`, `alignof(T)`, `offsetof(T, field)`.

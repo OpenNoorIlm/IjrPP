@@ -290,6 +290,19 @@ void Parser::parse_top_decl() {
             advance(); advance();
             decors.push_back("kernel");
         } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
+                   peek(1).text == "naked") {
+            // $naked: no prologue/epilogue (entry stubs, hand-written bodies).
+            advance(); advance();
+            decors.push_back("naked");
+        } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
+                   peek(1).text == "cc") {
+            // $cc(sysv|ms|fast|std|cdecl): calling convention.
+            advance(); advance();
+            expect(TokenKind::LPAREN, "(");
+            std::string cc = expect_ident("calling convention").text;
+            expect(TokenKind::RPAREN, ")");
+            decors.push_back("cc(" + cc + ")");
+        } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
                    peek(1).text == "export") {
             // $export func f(): C linkage, default visibility (ABI surface).
             advance(); advance();
