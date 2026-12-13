@@ -100,6 +100,7 @@ class Device():
     Public func(Tensor, Tensor, int, int, int) -> Tensor gpuMatmul = null
     Public func(Tensor, Tensor) -> float gpuDot = null
     Public func(Tensor) -> float gpuSum = null
+    Public func(Tensor, Tensor) -> Tensor gpuVecadd = null
 
     ` The pure-Ijr CPU backend (always available).
     Public static func cpu() -> Device:
@@ -162,12 +163,16 @@ class Device():
     ` ---------------- compute ops ----------------
 
     Public func vecadd(child: self, Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuVecadd != null:
+                c.copy_from(self.gpuVecadd(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         if self.backend == "cpu":
             CpuVecadd(a, b, c)
-        else if self.backend == "simd" or self.backend == "hybrid":
-            SimdVecadd(a, b, c)
         else:
-            NoGpu(self.backend)
+            SimdVecadd(a, b, c)
 
     Public func scale(child: self, Tensor(a), float(s), ref Tensor(c)) -> nothing:
         if self.backend == "cpu":

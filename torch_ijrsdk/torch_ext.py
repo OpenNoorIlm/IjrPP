@@ -72,8 +72,14 @@ class IjrSoftmax(torch.autograd.Function):
         return y * (g - gy)
 
 
+_registered = None
+
+
 def register():
     """Idempotently register the ops in the torch_ijrsdk namespace."""
+    global _registered
+    if _registered is not None:
+        return _registered
     lib = torch.library.Library("torch_ijrsdk", "FRAGMENT")
     lib.define("matmul(Tensor a, Tensor b) -> Tensor")
     lib.define("vecadd(Tensor a, Tensor b) -> Tensor")
@@ -81,4 +87,5 @@ def register():
     lib.impl("matmul", IjrMatmul.apply)
     lib.impl("vecadd", IjrVecadd.apply)
     lib.impl("softmax", IjrSoftmax.apply)
+    _registered = lib
     return lib

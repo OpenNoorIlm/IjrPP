@@ -1,0 +1,55 @@
+"""test_torch_ext.py - the Torch extension ops (needs real PyTorch).
+
+Run after `make torchsdk-bridge`:  python -m torch_ijrsdk.test_torch_ext
+"""
+
+import torch
+
+import torch_ijrsdk
+
+lib = torch_ijrsdk.register()
+
+
+def close(name, got, want, tol=0.001):
+    if not torch.allclose(got, want, atol=tol, rtol=0.01):
+        print(name, "mismatch:", got, "!=", want)
+        return 1
+    return 0
+
+
+def main():
+    a = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+    b = torch.tensor([[0.5, -1.0], [2.0, 0.25]])
+    if close("matmul", torch.ops.torch_ijrsdk.matmul(a, b), a @ b) != 0: return 1
+    if close("vecadd", torch.ops.torch_ijrsdk.vecadd(a, b), a + b) != 0: return 2
+    want_sm = torch.softmax(a.flatten(), dim=0).reshape(a.shape)
+    if close("softmax", torch.ops.torch_ijrsdk.softmax(a), want_sm, 0.01) != 0: return 3
+
+    # autograd: compare against Torch's own backward on the same graph
+    x = torch.tensor([[1.0, 2.0], [3.0, 4.0]], requires_grad=True)
+    y = torch.tensor([[0.5, -1.0], [2.0, 0.25]], requires_grad=True)
+    torch.ops.torch_ijrsdk.matmul(x, y).sum().backward()
+    x2 = x.detach().clone().requires_grad_(True)
+    y2 = y.detach().clone().requires_grad_(True)
+    (x2 @ y2).sum().backward()
+    if close("matmul grad a", x.grad, x2.grad) != 0: return 4
+    if close("matmul grad b", y.grad, y2.grad) != 0: return 5
+
+    p = torch.tensor([1.0, 2.0], requires_grad=True)
+    q = torch.tensor([3.0, 4.0], requires_grad=True)
+    torch.ops.torch_ijrsdk.vecadd(p, q).sum().backward()
+    if not torch.equal(p.grad, torch.ones(2)) or not torch.equal(q.grad, torch.ones(2)): return 6
+
+    s = torch.tensor([0.5, -0.3, 1.2], requires_grad=True)
+    gw = torch.tensor([1.0, 2.0, -0.5])
+    (torch.ops.torch_ijrsdk.softmax(s) * gw).sum().backward()
+    s2 = s.detach().clone().requires_grad_(True)
+    (torch.softmax(s2, dim=0) * gw).sum().backward()
+    if close("softmax grad", s.grad, s2.grad, 0.01) != 0: return 7
+
+    print("torch ext ok (abi", torch_ijrsdk.ABI_VERSION, ")")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

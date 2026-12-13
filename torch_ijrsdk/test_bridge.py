@@ -30,6 +30,15 @@ def main():
     if check("softmax", ti.softmax((F * 2)(0.0, 0.0), 2), [0.5, 0.5]) != 0: return 4
     if abs(ti.dot(a, a, 4) - 30.0) > 0.001: return 5
     if abs(ti.tsum(a, 4) - 10.0) > 0.001: return 6
+    # the AMD GPU backend, when this machine has the device
+    if ti.set_backend(1) == 0:
+        try:
+            if check("gpu matmul", ti.matmul(a, b, 2, 2, 2), [1.0, 2.0, 3.0, 4.0]) != 0: return 7
+            if ti.backend() != 1: return 8
+            print("gpu ok")
+        except RuntimeError as e:
+            print("gpu unavailable:", e)
+        ti.set_backend(0)
     print("bridge ok (abi", ti.ABI_VERSION, ")")
     return 0
 

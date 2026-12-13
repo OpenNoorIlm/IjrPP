@@ -31,6 +31,9 @@ lib.ijrsdk_dot.argtypes = [PF, PF, ctypes.c_int]
 lib.ijrsdk_dot.restype = F
 lib.ijrsdk_sum.argtypes = [PF, ctypes.c_int]
 lib.ijrsdk_sum.restype = F
+lib.ijrsdk_set_backend.argtypes = [ctypes.c_int]
+lib.ijrsdk_set_backend.restype = ctypes.c_int
+lib.ijrsdk_backend.restype = ctypes.c_int
 
 ABI_VERSION = lib.ijrsdk_abi_version()
 
@@ -65,6 +68,15 @@ def softmax(a, n):
     if st != 0:
         raise RuntimeError("ijrsdk_softmax failed: %d" % st)
     return c
+
+
+def set_backend(which):
+    """0 = CPU (default), 1 = GPU (the AMD backend). Returns the status."""
+    return lib.ijrsdk_set_backend(which)
+
+
+def backend():
+    return lib.ijrsdk_backend()
 
 
 def dot(a, b, n):

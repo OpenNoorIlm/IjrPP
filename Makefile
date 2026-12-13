@@ -316,11 +316,17 @@ notebook-test: ijr-compile
 
 # IjrSDK: AI compute SDK written in Ijr++ (CPU backend first).
 # IjrSDK as a shared library (C ABI) + the Python bridge test.
-torchsdk-bridge: ijr-compile
+torchsdk-bridge: ijr-compile sdk/gen_kernels.ijr
 	@set -e; ./ijr-compile torch_ijrsdk/bridge.ijr -o torch_ijrsdk/libijrsdk.so \
-		--module-path . -Xcc -fPIC --link -shared >/dev/null; \
+		--module-path sdk -Xcc -fPIC -Xcc -I/usr/include/libdrm --link -shared >/dev/null; \
 	python3 -m torch_ijrsdk.test_bridge; \
 	echo "BRIDGE OK"
+
+# The Torch-side ops (needs PyTorch; a .venv with torch is used if present).
+torch-ext-test: torchsdk-bridge
+	@set -e; if [ -x .venv/bin/python ]; then .venv/bin/python -m torch_ijrsdk.test_torch_ext; \
+	else python3 -m torch_ijrsdk.test_torch_ext; fi; \
+	echo "TORCH EXT OK"
 
 # The Torch-style prototype written entirely in Ijr (fast tests).
 torch-test: ijr-compile
