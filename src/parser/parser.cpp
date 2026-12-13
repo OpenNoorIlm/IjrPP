@@ -1294,6 +1294,15 @@ void Parser::parse_callerr_args(std::vector<ExprPtr>& args) {
 }
 
 ExprPtr Parser::parse_primary() {
+    // $typename(T) - the type's Ijr name, as a string.
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "typename") {
+        advance(); advance();
+        expect(TokenKind::LPAREN, "(");
+        auto e = std::make_unique<TypeNameExpr>();
+        e->type = parse_type_ref(true);
+        expect(TokenKind::RPAREN, ")");
+        return e;
+    }
     // $insn(name[, arg]) - an exact instruction intrinsic (popcnt, pause...).
     if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "insn") {
         advance(); advance();

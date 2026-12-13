@@ -992,6 +992,8 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         }
         return callee + "(" + exprs_csv(c->args) + ")";
     }
+    if (auto* tn = dynamic_cast<TypeNameExpr*>(&e))
+        return "std::string(\"" + tn->type.to_str() + "\")";
     if (auto* in = dynamic_cast<InsnExpr*>(&e)) {
         std::string a = in->arg ? expr_str(*in->arg, false) : std::string();
         if (in->name == "popcnt") return "__builtin_popcountll(" + a + ")";

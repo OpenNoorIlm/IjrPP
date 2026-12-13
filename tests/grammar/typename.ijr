@@ -1,0 +1,10 @@
+` $typename(T) - the type's Ijr name as a string.
+class Point():
+    Public int x = 0
+
+func main() -> int:
+    if $typename(int) != "int": return 1
+    if $typename(array[float]) != "array[float]": return 2
+    if $typename(Point) != "Point": return 3
+    if $typename(int*) != "int*": return 4
+    return 0

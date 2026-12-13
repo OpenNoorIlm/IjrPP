@@ -103,7 +103,8 @@ interpreter emulates them).*
 
 **P5 - meta and compile time.** `$comptime` blocks and values, richer
 generics (value templates exist), reflection over types. *Started:
-`$comptime T x = e` declarations are `constexpr` on the compiled backend.*
+`$comptime T x = e` declarations are `constexpr` on the compiled backend,
+and `$typename(T)` gives a type's Ijr name as a string.*
 
 **P6 - ABI and ecosystem.** Import cycles, header interop polish, stable ABI
 for the runtime, package catalog growth (the Python 3.14 stdlib port).

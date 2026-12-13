@@ -922,6 +922,7 @@ struct InterpImpl {
         }
         if (auto* x = dynamic_cast<const TernaryExpr*>(&e))
             return truthy(eval(*x->cond, env)) ? eval(*x->then_e, env) : eval(*x->else_e, env);
+        if (auto* x = dynamic_cast<const TypeNameExpr*>(&e)) return mkStr(x->type.to_str());
         if (auto* x = dynamic_cast<const InsnExpr*>(&e)) {
             unsigned long long v = x->arg ? (unsigned long long)asInt(eval(*x->arg, env)) : 0;
             if (x->name == "popcnt") return mkInt(__builtin_popcountll(v));

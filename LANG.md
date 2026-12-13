@@ -183,6 +183,7 @@ func main() -> int:
     $join t              ` wait for it
     int pid = $syscall(39)  ` direct kernel syscall (x86-64 Linux: getpid)
     int n = $insn(popcnt, 0xF0)  ` exact instruction: popcnt, clz, ctz, bswap, pause, nop, rdtsc
+    str t = $typename(array[int])  ` reflection: the type's Ijr name ("array[int]")
 
     array[int] xs = [1, 2, 3]
     array[str] names = ["a", "b"]

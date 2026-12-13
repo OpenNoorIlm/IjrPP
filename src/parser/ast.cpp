@@ -111,6 +111,7 @@ void SyscallExpr::dump(int d) const {
     for (auto& a : args) if (a) a->dump(d + 1);
     indent(d); std::cout << ")\n";
 }
+void TypeNameExpr::dump(int d) const { indent(d); std::cout << "(typename " << type.to_str() << ")\n"; }
 void InsnExpr::dump(int d) const {
     indent(d); std::cout << "(insn " << name;
     if (arg) { std::cout << "\n"; arg->dump(d + 1); indent(d); }

@@ -81,6 +81,7 @@ struct TupleExpr  : Expr { std::vector<ExprPtr> items; void dump(int d) const ov
 struct LambdaExpr : Expr { std::vector<std::string> params; std::vector<StmtPtr> body; void dump(int d) const override; };  // |x, y| expr or |x|: block
 struct SyscallExpr : Expr { std::vector<ExprPtr> args; void dump(int d) const override; };  // $syscall(n, args...)
 struct InsnExpr : Expr { std::string name; ExprPtr arg; void dump(int d) const override; };  // $insn(name[, arg])
+struct TypeNameExpr : Expr { TypeNode type; void dump(int d) const override; };  // $typename(T)
 
 // ---------- Statements ----------
 struct Stmt;
