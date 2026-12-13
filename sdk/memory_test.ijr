@@ -1,0 +1,27 @@
+` memory_test.ijr - memory and cache controls.
+import ijr::memory
+
+func main() -> int:
+    int line = CacheLineSize()
+    if line <= 0: return 1
+    if PageSize() <= 0: return 2
+    if AlignUp(1, 64) != 64: return 3
+    if AlignUp(64, 64) != 64: return 4
+    if AlignUp(65, 64) != 128: return 5
+    if MemSpace::vram != 2 or MemSpace::shared != 4: return 6
+    if CachePolicy::uncached != 1: return 7
+
+    void* p = PageAlloc(4096)
+    if p == null: return 8
+    if uintptr_t(p) % uintptr_t(PageSize()) != 0: return 9
+    Zero(p, 4096)
+    Prefetch(p, 0)
+    Prefetch(p, 1)
+    Fence()
+    HugePages(p, 4096)
+    int locked = Lock(p, 4096)
+    if locked == 0:
+        if Unlock(p, 4096) != 0: return 10
+    PageFree(p, 4096)
+    printl("memory controls ok (cache line ", line, ", page ", PageSize(), ")")
+    return 0

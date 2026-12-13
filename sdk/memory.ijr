@@ -1,0 +1,75 @@
+` ijr::memory - explicit memory and cache control.
+`
+` Where data lives, how it is cached, and the primitives to control it:
+` CPU cache line / page geometry, aligned allocation, prefetching and
+` fences; memory spaces and cache policies shared with the GPU backend.
+include <unistd.h>
+include <cstring>
+include <sys/mman.h>
+
+` ---------------- where memory lives ----------------
+
+class MemSpace():
+    Public static int system = 0
+    Public static int ram = 1
+    Public static int vram = 2      ` GPU dedicated memory
+    Public static int gtt = 3       ` GPU-visible system memory
+    Public static int shared = 4    ` workgroup-shared (LDS on the GPU)
+
+` ---------------- how it is cached ----------------
+
+class CachePolicy():
+    Public static int normal = 0
+    Public static int uncached = 1      ` bypass the caches (MMIO, readback)
+    Public static int writeCombined = 2 ` write-combining for streaming stores
+    Public static int coherent = 3      ` bypass L1, stay L2-coherent
+
+` ---------------- CPU memory and caches ----------------
+
+` Bytes per L1 data-cache line (the unit of false sharing).
+func CacheLineSize() -> int:
+    return int(sysconf(_SC_LEVEL1_DCACHE_LINESIZE))
+
+func PageSize() -> int:
+    return int(sysconf(_SC_PAGESIZE))
+
+` Round n up to a multiple of a (alignment for cache lines, pages, DMA).
+func AlignUp(int(n), int(a)) -> int:
+    return (n + a - 1) / a * a
+
+` Page-aligned, zeroed memory - page alignment satisfies every cache-line,
+` DMA and GPU alignment. Free with PageFree(p, bytes).
+func PageAlloc(int(bytes)) -> void*:
+    void* p = mmap(null, AlignUp(bytes, PageSize()), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    if p == MAP_FAILED:
+        return null
+    return p
+
+func PageFree(void*(p), int(bytes)) -> nothing:
+    munmap(p, AlignUp(bytes, PageSize()))
+
+` Hint the prefetcher: rw 0 = read, 1 = write.
+func Prefetch(void*(p), int(rw)) -> nothing:
+    if rw == 1:
+        __builtin_prefetch(p, 1)
+    else:
+        __builtin_prefetch(p, 0)
+
+` Full fence: compiler and CPU (no store/load moves across it).
+func Fence() -> nothing:
+    __sync_synchronize()
+
+` Ask the OS to back memory with huge pages (TLB pressure).
+func HugePages(void*(p), int(bytes)) -> int:
+    return madvise(p, bytes, MADV_HUGEPAGE)
+
+` Pin memory so it is never swapped (DMA buffers).
+func Lock(void*(p), int(bytes)) -> int:
+    return mlock(p, bytes)
+
+func Unlock(void*(p), int(bytes)) -> int:
+    return munlock(p, bytes)
+
+` Zero memory - the compiler's best memset, not a byte loop.
+func Zero(void*(p), int(bytes)) -> nothing:
+    memset(p, 0, bytes)

@@ -347,6 +347,10 @@ ai-1k: ijr-compile
 sdk/gen_kernels.ijr: tests/grammar/kernel.ijr ijr-compile
 	./ijr-compile tests/grammar/kernel.ijr --emit-gpu > $@
 
+# Memory and cache controls (spaces, policies, aligned alloc, prefetch, fences).
+memory-test: ijr-compile
+	@set -e; ./ijr-compile sdk/memory_test.ijr -o /tmp/ijr_memory_test >/dev/null; /tmp/ijr_memory_test; echo "MEMORY OK"
+
 # AMD GPU compute backend module (reusable GpuVecadd, 2 runs).
 amd-gpu: ijr-compile sdk/gen_kernels.ijr
 	@set -e; ./ijr-compile sdk/amd_gpu_test.ijr -o /tmp/ijr_amd_gpu -Xcc -I/usr/include/libdrm >/dev/null; \
