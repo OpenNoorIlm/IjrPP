@@ -730,6 +730,21 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
         else if (auto* del = dynamic_cast<DeleteStmt*>(s.get())) {
             out << "delete (" << expr_str(*del->operand, true) << ");\n";
         }
+        else if (auto* fe = dynamic_cast<FenceStmt*>(s.get())) {
+            std::string ord = "__ATOMIC_SEQ_CST";
+            if (fe->order == "acquire") ord = "__ATOMIC_ACQUIRE";
+            else if (fe->order == "release") ord = "__ATOMIC_RELEASE";
+            else if (fe->order == "acq_rel") ord = "__ATOMIC_ACQ_REL";
+            else if (fe->order != "seq_cst") throw std::runtime_error("unknown fence order '" + fe->order + "'");
+            out << "__atomic_thread_fence(" << ord << ");\n";
+        }
+        else if (auto* at = dynamic_cast<AtomicStmt*>(s.get())) {
+            std::string tgt = "(&(" + expr_str(*at->target, true) + "))";
+            std::string val = expr_str(*at->value, true);
+            if (at->op == "+=") out << "__atomic_add_fetch(" << tgt << ", " << val << ", __ATOMIC_SEQ_CST);\n";
+            else if (at->op == "-=") out << "__atomic_sub_fetch(" << tgt << ", " << val << ", __ATOMIC_SEQ_CST);\n";
+            else out << "__atomic_store_n(" << tgt << ", " << val << ", __ATOMIC_SEQ_CST);\n";
+        }
         else if (dynamic_cast<BreakStmt*>(s.get())) {
             out << "break;\n";
         }

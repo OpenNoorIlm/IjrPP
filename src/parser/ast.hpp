@@ -119,6 +119,9 @@ struct CallErrStmt: Stmt { bool warning = false; TypeNode type; std::vector<Expr
 struct DeleteStmt : Stmt { ExprPtr operand;                 void dump(int d) const override; };
 struct BreakStmt    : Stmt {                                   void dump(int d) const override; };
 struct ContinueStmt : Stmt {                                   void dump(int d) const override; };
+// $fence[(order)] - memory fence; $atomic x += n / x -= n / x = n.
+struct FenceStmt  : Stmt { std::string order = "seq_cst";      void dump(int d) const override; };
+struct AtomicStmt : Stmt { ExprPtr target; std::string op; ExprPtr value; void dump(int d) const override; };
 
 struct IfStmt : Stmt {
     ExprPtr cond;

@@ -179,6 +179,13 @@ void DeleteStmt::dump(int d) const {
     indent(d); std::cout << ")\n";
 }
 void BreakStmt::dump(int d) const { indent(d); std::cout << "(break)\n"; }
+void FenceStmt::dump(int d) const { indent(d); std::cout << "(fence " << order << ")\n"; }
+void AtomicStmt::dump(int d) const {
+    indent(d); std::cout << "(atomic " << op << "\n";
+    if (target) target->dump(d + 1);
+    if (value) value->dump(d + 1);
+    indent(d); std::cout << ")\n";
+}
 void ContinueStmt::dump(int d) const { indent(d); std::cout << "(continue)\n"; }
 void IfStmt::dump(int d) const {
     indent(d); std::cout << "(if\n";

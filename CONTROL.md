@@ -36,7 +36,7 @@ These five rules decide every feature question for the language:
 | function pointers | have (`func(int) -> int`) |
 | variadic user functions | planned |
 | bitfields | done (`$bits(n)` on fields) |
-| atomics, fences | planned (`$atomic`, `$fence`) |
+| atomics, fences | done (`$atomic x += n`, `$fence[(order)]`) |
 | `restrict` / noalias | planned (`$restrict`) |
 | alignment, packing, offsetof | done (`$align(n)` on classes/fields, `$packed`, `sizeof`/`alignof`/`offsetof`) |
 | `goto` / computed goto | planned (`$goto`) |
@@ -69,7 +69,7 @@ These five rules decide every feature question for the language:
 | intrinsics / exact CPU instructions | planned (`$insn("...", ...)` mapped per backend) |
 | sections, linkage, exports | done (`$section("...")`, `$export` = C linkage + default visibility) |
 | calling conventions, naked functions | planned (`$cc(...)`, `$naked`) |
-| memory / execution fences | planned (`$fence`) |
+| memory / execution fences | done (`$fence[(acquire\|release\|acq_rel\|seq_cst)]`) |
 | direct syscalls | planned (`$syscall(n, args...)`) |
 | register-aware code | via `$kernel` lowering today |
 

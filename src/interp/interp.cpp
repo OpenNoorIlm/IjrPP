@@ -325,6 +325,24 @@ struct InterpImpl {
             throw RuntimeErr{err, s.line};
         }
         if (auto* d = dynamic_cast<const DeleteStmt*>(&s)) { (void)d; return mkNull(); }
+        if (dynamic_cast<const FenceStmt*>(&s)) return mkNull();   // single-threaded: nothing to order
+        if (auto* at = dynamic_cast<const AtomicStmt*>(&s)) {
+            if (at->op == "=") {
+                Value v = eval(*at->value, env);
+                assign(*at->target, v, env);
+                return v;
+            }
+            Value cur = eval(*at->target, env);
+            Value v = eval(*at->value, env);
+            int sign = at->op == "+=" ? 1 : -1;
+            Value nv;
+            if (cur.k == VK::Float || v.k == VK::Float)
+                nv = mkFloat(asFloat(cur) + sign * asFloat(v));
+            else
+                nv = mkInt(asInt(cur) + sign * asInt(v));
+            assign(*at->target, nv, env);
+            return nv;
+        }
         if (dynamic_cast<const BreakStmt*>(&s)) throw BreakSig{};
         if (dynamic_cast<const ContinueStmt*>(&s)) throw ContinueSig{};
         if (auto* i = dynamic_cast<const IfStmt*>(&s)) {

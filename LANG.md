@@ -176,6 +176,8 @@ func main() -> int:
     $SIMD v := 7         ` SIMD binding (scalar broadcasts)
     $volatile int reg = 0  ` volatile memory (MMIO, driver state)
     $volatile int* mmio = &reg
+    $atomic reg += 1     ` lock-free read-modify-write (integer/pointer)
+    $fence(acquire)      ` memory fence: acquire | release | acq_rel | seq_cst
 
     array[int] xs = [1, 2, 3]
     array[str] names = ["a", "b"]

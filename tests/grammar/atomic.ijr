@@ -1,0 +1,29 @@
+` $fence / $atomic - the concurrency primitives.
+` On the compiled backend $fence is a real CPU memory fence and $atomic is
+` a lock-free read-modify-write (GCC __atomic builtins). The interpreter
+` runs single-threaded, so fences are no-ops there and atomics are plain
+` updates - the same observable result.
+
+class Counter():
+    Public int hits = 0
+
+func main() -> int:
+    int x = 0
+    $atomic x += 5
+    $atomic x -= 2
+    if x != 3: return 1
+    $atomic x = 10
+    if x != 10: return 2
+
+    Counter c
+    $atomic c.hits += 1
+    $atomic c.hits += 1
+    if c.hits != 2: return 3
+
+    $fence
+    $fence(acquire)
+    $fence(release)
+    $fence(acq_rel)
+    $fence(seq_cst)
+
+    return 0

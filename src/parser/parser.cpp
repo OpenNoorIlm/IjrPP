@@ -752,6 +752,29 @@ StmtPtr Parser::parse_statement() {
         declare(v->name);
         return v;
     }
+    // $fence           full (seq_cst) fence
+    // $fence(acquire)  acquire | release | acq_rel | seq_cst
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "fence") {
+        advance(); advance();
+        auto f = std::make_unique<FenceStmt>();
+        if (match(TokenKind::LPAREN)) {
+            f->order = expect_ident("fence order").text;
+            expect(TokenKind::RPAREN, ")");
+        }
+        return f;
+    }
+    // $atomic x += n   /   $atomic x -= n   /   $atomic x = n
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "atomic") {
+        advance(); advance();
+        auto a = std::make_unique<AtomicStmt>();
+        a->target = parse_unary();
+        if (match(TokenKind::PLUS)) { expect(TokenKind::EQ, "="); a->op = "+="; }
+        else if (match(TokenKind::MINUS)) { expect(TokenKind::EQ, "="); a->op = "-="; }
+        else if (match(TokenKind::EQ)) a->op = "=";
+        else throw std::runtime_error("$atomic needs +=, -= or = at line " + std::to_string(peek().line));
+        a->value = parse_expr();
+        return a;
+    }
     // $DYN x = e  /  $ANY x = e   (explicit dynamic flavor)
     if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
         (peek(1).text == "DYN" || peek(1).text == "ANY")) {
