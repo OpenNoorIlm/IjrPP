@@ -84,9 +84,10 @@ registration in IjrSDK and callbacks everywhere.
 
 **P2 - memory and layout control.** Pointer arithmetic and casts, `$align`,
 `$packed`, `alignof`/`offsetof`, bitfields, `$section`, `$export`. This is
-what drivers, allocators and binary formats need. *Started: `$align(n)` on
-classes and fields, `$packed`, and `sizeof`/`alignof`/`offsetof` work
-(tests/grammar/layout.ijr).*
+what drivers, allocators and binary formats need. *Done: `$align(n)`,
+`$packed`, `$bits(n)` bitfields, `sizeof`/`alignof`/`offsetof`,
+`$section("...")` and `$export` (tests/grammar/layout.ijr, section.ijr,
+export.ijr).*
 
 **P3 - concurrency and hardware.** `$atomic` operations, `$fence`, `$thread`,
 direct `$syscall`. The primitive set an OS or driver needs.
