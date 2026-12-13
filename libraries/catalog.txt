@@ -20,6 +20,7 @@ base64       libraries/base64       # b64encode/decode + urlsafe variants
 html         libraries/html         # escape / unescape HTML entities
 csv          libraries/csv          # parse/join CSV records (RFC 4180 quoting)
 string       libraries/string       # character constants, capwords, Template ($name / ${name})
+shlex        libraries/shlex        # shell-style split and quote
 fnmatch      libraries/fnmatch      # shell-style wildcards: * ? [seq] [!seq]
 calendar     libraries/calendar     # isleap, leapdays, weekday, monthrange, month grid
 fractions    libraries/fractions    # rational arithmetic on [numerator, denominator] pairs

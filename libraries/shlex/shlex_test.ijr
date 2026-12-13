@@ -1,0 +1,17 @@
+import ijr::shlex
+
+func main() -> int:
+    array[str] w = shlex_split("gcc -O2 -o out in.c")
+    if w.size() != 5 or w[0] != "gcc" or w[3] != "out" or w[4] != "in.c": return 1
+    array[str] q = shlex_split("echo 'a b' \"c d\"")
+    if q.size() != 3 or q[1] != "a b" or q[2] != "c d": return 2
+    array[str] e = shlex_split("a\\ b c")
+    if e.size() != 2 or e[0] != "a b": return 3
+    if shlex_split("").size() != 0: return 4
+    if shlex_quote("plain") != "plain": return 5
+    if shlex_quote("a b") != "'a b'": return 6
+    if shlex_quote("it's") != "'it'\"'\"'s'": return 7
+    array[str] back = shlex_split(shlex_quote("x y z"))
+    if back.size() != 1 or back[0] != "x y z": return 8
+    printl("shlex ok")
+    return 0
