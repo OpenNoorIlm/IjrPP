@@ -1,0 +1,8 @@
+` array[auto] - the element type is deduced from the initializer.
+func main() -> int:
+    array[auto] xs = [1, 2, 3]
+    if xs.size() != 3: return 1
+    if xs[1] != 2: return 2
+    array[auto] names = ["a", "b"]
+    if names[1] != "b": return 3
+    return 0

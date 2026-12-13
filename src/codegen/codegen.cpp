@@ -745,6 +745,16 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
                 tn = base;
             }
             bool plain = !dynamic_cast<ScopedDecl*>(s.get()) && !dynamic_cast<RefDecl*>(s.get());
+            // array[auto] xs = [...] : C++17 CTAD deduces the element type.
+            bool autoVec = has_type && v->type.names.size() > 0 && v->type.names[0] == "array" &&
+                           !v->type.generics.empty() && v->type.generics[0]->names.size() == 1 &&
+                           v->type.generics[0]->names[0] == "auto" &&
+                           v->init && dynamic_cast<ArrayLit*>(v->init.get());
+            if (autoVec) {
+                if (dynamic_cast<ArrayLit*>(v->init.get())->items.empty())
+                    throw std::runtime_error("array[auto] cannot deduce from an empty literal - name the element type");
+                tn = "std::vector";
+            }
             std::string init = v->init ? expr_str(*v->init, true) : "";
             if (v->init) {
                 // Array literal: let the declared vector type drive it, so
@@ -756,7 +766,8 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
                     if (al->items.empty()) {
                         init = "{}";
                     } else {
-                        std::string lit = "std::vector<" + type_to_str(*v->type.generics[0]) + ">{";
+                        std::string lit = autoVec ? "std::vector{"
+                            : "std::vector<" + type_to_str(*v->type.generics[0]) + ">{";
                         for (size_t k = 0; k < al->items.size(); ++k) {
                             if (k) lit += ", ";
                             lit += expr_str(*al->items[k], false);
