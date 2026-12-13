@@ -315,9 +315,26 @@ notebook-test: ijr-compile
 	echo "NOTEBOOK TEST OK"
 
 # IjrSDK: AI compute SDK written in Ijr++ (CPU backend first).
+# IjrSDK as a shared library (C ABI) + the Python bridge test.
+torchsdk-bridge: ijr-compile
+	@set -e; ./ijr-compile torch_ijrsdk/bridge.ijr -o torch_ijrsdk/libijrsdk.so \
+		--module-path . -Xcc -fPIC --link -shared >/dev/null; \
+	python3 -m torch_ijrsdk.test_bridge; \
+	echo "BRIDGE OK"
+
+# The Torch-style prototype written entirely in Ijr (fast tests).
 torch-test: ijr-compile
-	@set -e; ./ijr-compile torch/torch_test.ijr -o /tmp/ijr_torch_test --module-path . >/dev/null; /tmp/ijr_torch_test; \
+	@set -e; for t in torch/torch_test.ijr torch/autograd_test.ijr; do \
+		./ijr-compile $$t -o /tmp/ijr_torch_test --module-path . >/dev/null; \
+		/tmp/ijr_torch_test; \
+	done; \
 	echo "TORCH OK"
+
+# The prototype's training demos (slow: value-semantics autograd).
+torch-proto: ijr-compile
+	@set -e; ./ijr-compile torch/nn_test.ijr -o /tmp/ijr_torch_nn --module-path . >/dev/null; /tmp/ijr_torch_nn; \
+	./ijr-compile torch/torch_train.ijr -o /tmp/ijr_torch_train --module-path . >/dev/null; /tmp/ijr_torch_train; \
+	echo "TORCH PROTO OK"
 
 sdk-test: ijr-compile
 	@set -e; ./ijr-compile sdk/sdk_test.ijr -o /tmp/ijr_sdk_test >/dev/null; /tmp/ijr_sdk_test; \

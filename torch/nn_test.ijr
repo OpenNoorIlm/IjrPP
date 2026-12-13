@@ -1,0 +1,59 @@
+` nn_test.ijr - layers, losses and both optimizers.
+import ijr::torch
+import ijr::nn
+import ijr::optim
+
+` Learn XOR with the given optimizer; returns the final total loss.
+func TrainXor(bool(adam), int(epochs)) -> float:
+    TMLP net
+    net.add_layer(2, 8, 1)
+    net.add_layer(8, 2, 2)
+    TSgd sg
+    sg.lr = 0.05
+    sg.momentum = 0.5
+    TAdam ad
+    ad.lr = 0.03
+    array[float] xs = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0]
+    array[int] ys = [0, 1, 1, 0]
+    array[int] xsh = [1, 2]
+    float total = 0.0
+    for (int ep = 0; ep < epochs; ep++):
+        for (int s = 0; s < 4; s++):
+            array[float] xv = [xs[s * 2], xs[s * 2 + 1]]
+            TTensor res = net.forward(TFromData(xv, xsh), 1)
+            TTensor loss = TCrossEntropy(res, ys[s])
+            loss.backward()
+            array[TTensor] ps = net.params()
+            if adam:
+                net.set_params(ad.step(ps))
+            else:
+                net.set_params(sg.step(ps))
+    for (int s = 0; s < 4; s++):
+        array[float] xv = [xs[s * 2], xs[s * 2 + 1]]
+        TTensor res = net.forward(TFromData(xv, xsh), 1)
+        total = total + TCrossEntropy(res, ys[s]).get(0)
+    return total
+
+func main() -> int:
+    ` a linear layer's forward has the right shape
+    TLinear l
+    l.setup(3, 4, 7)
+    array[int] sh = [2, 3]
+    array[float] xv = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    TTensor x = TFromData(xv, sh)
+    TTensor y = l.forward(x, 2)
+    if y.numel() != 8 or y.size(0) != 2 or y.size(1) != 4: return 1
+    ` mse of equal tensors is zero
+    TTensor one = TOnes(sh)
+    if TMse(one, one).get(0) != 0.0: return 2
+    ` training reduces the loss
+    float sgdLoss = TrainXor(false, 300)
+    if sgdLoss > 0.5:
+        printl("sgd loss ", sgdLoss)
+        return 3
+    float adamLoss = TrainXor(true, 300)
+    if adamLoss > 0.5:
+        printl("adam loss ", adamLoss)
+        return 4
+    printl("nn ok (sgd ", sgdLoss, ", adam ", adamLoss, ")")
+    return 0

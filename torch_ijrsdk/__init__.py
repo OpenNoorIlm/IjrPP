@@ -1,0 +1,92 @@
+"""torch_ijrsdk - a PyTorch backend over IjrSDK.
+
+Torch stays Torch. This package loads the IjrSDK shared library
+(libijrsdk.so, built from bridge.ijr written in Ijr++) and registers
+Torch ops that dispatch their compute to it - the same shape as
+torch_vulkan or torch_xla, just with IjrSDK underneath instead of
+Vulkan/XLA.
+
+The SDK kernels are pure Ijr++: the CPU backend always works, and the
+GPU backend talks to the AMD driver directly (no Vulkan, no ROCm).
+"""
+
+import ctypes
+import os
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_LIB_PATH = os.environ.get("IJRSDK_LIB", os.path.join(_HERE, "libijrsdk.so"))
+
+F = ctypes.c_float
+PF = ctypes.POINTER(ctypes.c_float)
+
+lib = ctypes.CDLL(_LIB_PATH)
+lib.ijrsdk_abi_version.restype = ctypes.c_int
+lib.ijrsdk_matmul.argtypes = [PF, PF, PF, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+lib.ijrsdk_matmul.restype = ctypes.c_int
+lib.ijrsdk_vecadd.argtypes = [PF, PF, PF, ctypes.c_int]
+lib.ijrsdk_vecadd.restype = ctypes.c_int
+lib.ijrsdk_softmax.argtypes = [PF, PF, ctypes.c_int]
+lib.ijrsdk_softmax.restype = ctypes.c_int
+lib.ijrsdk_dot.argtypes = [PF, PF, ctypes.c_int]
+lib.ijrsdk_dot.restype = F
+lib.ijrsdk_sum.argtypes = [PF, ctypes.c_int]
+lib.ijrsdk_sum.restype = F
+
+ABI_VERSION = lib.ijrsdk_abi_version()
+
+
+def _fptr(buf):
+    """A float pointer for a ctypes array or a Torch tensor (CPU, float32)."""
+    if hasattr(buf, "data_ptr"):          # torch.Tensor
+        return ctypes.cast(buf.data_ptr(), PF)
+    return ctypes.cast(buf, PF)
+
+
+def matmul(a, b, rows, inner, cols):
+    """C = A @ B through IjrSDK; returns a flat ctypes float array."""
+    c = (F * (rows * cols))()
+    st = lib.ijrsdk_matmul(_fptr(a), _fptr(b), c, rows, inner, cols)
+    if st != 0:
+        raise RuntimeError("ijrsdk_matmul failed: %d" % st)
+    return c
+
+
+def vecadd(a, b, n):
+    c = (F * n)()
+    st = lib.ijrsdk_vecadd(_fptr(a), _fptr(b), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_vecadd failed: %d" % st)
+    return c
+
+
+def softmax(a, n):
+    c = (F * n)()
+    st = lib.ijrsdk_softmax(_fptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_softmax failed: %d" % st)
+    return c
+
+
+def dot(a, b, n):
+    return lib.ijrsdk_dot(_fptr(a), _fptr(b), n)
+
+
+def tsum(a, n):
+    return lib.ijrsdk_sum(_fptr(a), n)
+
+
+# ---- the Torch extension (registered when torch is importable) ----
+try:
+    import torch
+except ImportError:
+    torch = None
+if torch is not None and not hasattr(torch, "autograd"):
+    # a namespace directory named torch (not PyTorch)
+    torch = None
+
+if torch is not None:
+    import torch_ijrsdk.torch_ext as ext
+    register = ext.register
+else:
+    def register():
+        raise RuntimeError("torch is not installed")

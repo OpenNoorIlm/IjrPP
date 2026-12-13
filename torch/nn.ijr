@@ -1,0 +1,81 @@
+` ijr::nn - layers and losses for torch_ijrsdk.
+import ijr::torch
+
+` A dense layer: y = x @ w + b, x(rows x ins), w(ins x outs), b(outs).
+class TLinear():
+    Public TTensor w
+    Public TTensor b
+    Public int ins = 0
+    Public int outs = 0
+
+    Public func setup(child: self, int(nin), int(nout), int(seed)) -> nothing:
+        self.ins = nin
+        self.outs = nout
+        array[int] wsh = [nin, nout]
+        self.w = TRand(wsh, seed, 0.5)
+        self.w.set_grad(true)
+        array[int] bsh = [nout]
+        self.b = TZeros(bsh)
+        self.b.set_grad(true)
+
+    Public func forward(child: self, TTensor(x), int(rows)) -> TTensor:
+        TTensor y = x.matmul(self.w, rows, self.ins, self.outs)
+        return y.add_row(self.b, rows, self.outs)
+
+    Public func params(child: self) -> array[TTensor]:
+        array[TTensor] ps = [self.w, self.b]
+        return ps
+
+` A multi-layer perceptron: dense layers with relu between them.
+class TMLP():
+    Public array[TLinear] layers
+
+    Public func add_layer(child: self, int(nin), int(nout), int(seed)) -> nothing:
+        TLinear l
+        l.setup(nin, nout, seed)
+        self.layers.push_back(l)
+
+    Public func forward(child: self, TTensor(x), int(rows)) -> TTensor:
+        TTensor h = x
+        for (int i = 0; i < self.layers.size(); i++):
+            h = self.layers[i].forward(h, rows)
+            if i + 1 < self.layers.size():
+                h = h.relu()
+        return h
+
+    Public func params(child: self) -> array[TTensor]:
+        array[TTensor] ps
+        for (int i = 0; i < self.layers.size(); i++):
+            array[TTensor] lp = self.layers[i].params()
+            for (int k = 0; k < lp.size(); k++):
+                ps.push_back(lp[k])
+        return ps
+
+    ` Write updated parameter tensors back (in params() order).
+    Public func set_params(child: self, array[TTensor](ps)) -> nothing:
+        int k = 0
+        for (int i = 0; i < self.layers.size(); i++):
+            self.layers[i].w = ps[k]
+            self.layers[i].b = ps[k + 1]
+            k = k + 2
+
+` ---------------- losses ----------------
+
+` Mean squared error over every element.
+func TMse(TTensor(pred), TTensor(target)) -> TTensor:
+    TTensor d = pred.sub(target)
+    TTensor sq = d.mul(d)
+    return sq.sum().mul_scalar(1.0 / float(pred.numel()))
+
+` Cross-entropy of one sample: logits (classes) and the true class index.
+func TCrossEntropy(TTensor(logits), int(cls)) -> TTensor:
+    TTensor p = logits.softmax()
+    array[float] ohv
+    ohv.resize(logits.numel())
+    for (int i = 0; i < ohv.size(); i++):
+        if i == cls:
+            ohv[i] = 1.0
+        else:
+            ohv[i] = 0.0
+    TTensor oh = TFromData(ohv, logits.shape_of())
+    return p.log().mul(oh).sum().mul_scalar(-1.0)

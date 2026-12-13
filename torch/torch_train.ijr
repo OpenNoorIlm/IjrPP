@@ -1,0 +1,45 @@
+` torch_train.ijr - train a 2 -> 8 -> 2 MLP on XOR with torch_ijrsdk.
+import ijr::torch
+import ijr::nn
+import ijr::optim
+
+func main() -> int:
+    TMLP net
+    net.add_layer(2, 8, 1)
+    net.add_layer(8, 2, 2)
+    TSgd opt
+    opt.lr = 0.3
+    opt.momentum = 0.9
+
+    array[float] xs = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0]
+    array[int] ys = [0, 1, 1, 0]
+    array[int] xsh = [1, 2]
+
+    for (int ep = 0; ep < 400; ep++):
+        for (int s = 0; s < 4; s++):
+            array[float] xv = [xs[s * 2], xs[s * 2 + 1]]
+            TTensor x = TFromData(xv, xsh)
+            TTensor res = net.forward(x, 1)
+            TTensor loss = TCrossEntropy(res, ys[s])
+            loss.backward()
+            array[TTensor] nps = opt.step(net.params())
+            net.set_params(nps)
+        if ep % 100 == 0:
+            float total = 0.0
+            for (int s = 0; s < 4; s++):
+                array[float] xv = [xs[s * 2], xs[s * 2 + 1]]
+                TTensor res = net.forward(TFromData(xv, xsh), 1)
+                TTensor loss = TCrossEntropy(res, ys[s])
+                total = total + loss.get(0)
+            printl("epoch ", ep, "  loss ", total / 4.0)
+
+    int wrong = 0
+    for (int s = 0; s < 4; s++):
+        array[float] xv = [xs[s * 2], xs[s * 2 + 1]]
+        TTensor res = net.forward(TFromData(xv, xsh), 1)
+        int pred = 0
+        if res.get(1) > res.get(0): pred = 1
+        if pred != ys[s]: wrong = wrong + 1
+    printl("torch_train: ", wrong, " wrong of 4")
+    if wrong > 0: return 1
+    return 0

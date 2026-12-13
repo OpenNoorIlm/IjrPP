@@ -1,0 +1,96 @@
+` ijr::optim - optimizers for torch_ijrsdk.
+` step() returns the updated parameter tensors; the caller writes them back
+` into the model (Ijr classes are value types, so updates flow by value).
+import ijr::torch
+
+` SGD with optional momentum.
+class TSgd():
+    Public float lr = 0.1
+    Public float momentum = 0.0
+    Public array[array[float]] vel
+
+    Public func step(child: self, array[TTensor](ps)) -> array[TTensor]:
+        array[TTensor] nps
+        for (int i = 0; i < ps.size(); i++):
+            TTensor p = ps[i]
+            array[float] g = p.grads()
+            if g.size() != p.numel():
+                g = TFillOf(0.0, p.numel())
+            array[float] v
+            v.resize(g.size())
+            if i < self.vel.size():
+                array[float] old = self.vel[i]
+                for (int k = 0; k < g.size(); k++):
+                    v[k] = self.momentum * old[k] + g[k]
+                self.vel[i] = v
+            else:
+                for (int k = 0; k < g.size(); k++):
+                    v[k] = g[k]
+                self.vel.push_back(v)
+            array[float] nv
+            nv.resize(g.size())
+            for (int k = 0; k < g.size(); k++):
+                nv[k] = p.get(k) - self.lr * v[k]
+            nps.push_back(p.with_vals(nv))
+        return nps
+
+` Adam: bias-corrected first and second moments.
+class TAdam():
+    Public float lr = 0.01
+    Public float beta1 = 0.9
+    Public float beta2 = 0.999
+    Public float eps = 0.00000001
+    Public array[array[float]] m
+    Public array[array[float]] v
+    Public int t = 0
+
+    Public func step(child: self, array[TTensor](ps)) -> array[TTensor]:
+        self.t = self.t + 1
+        float c1 = 1.0 - TPow(self.beta1, self.t)
+        float c2 = 1.0 - TPow(self.beta2, self.t)
+        array[TTensor] nps
+        for (int i = 0; i < ps.size(); i++):
+            TTensor p = ps[i]
+            array[float] g = p.grads()
+            if g.size() != p.numel():
+                g = TFillOf(0.0, p.numel())
+            array[float] mi
+            mi.resize(g.size())
+            array[float] vi
+            vi.resize(g.size())
+            if i < self.m.size():
+                array[float] om = self.m[i]
+                array[float] ov = self.v[i]
+                for (int k = 0; k < g.size(); k++):
+                    mi[k] = self.beta1 * om[k] + (1.0 - self.beta1) * g[k]
+                    vi[k] = self.beta2 * ov[k] + (1.0 - self.beta2) * g[k] * g[k]
+                self.m[i] = mi
+                self.v[i] = vi
+            else:
+                for (int k = 0; k < g.size(); k++):
+                    mi[k] = (1.0 - self.beta1) * g[k]
+                    vi[k] = (1.0 - self.beta2) * g[k] * g[k]
+                self.m.push_back(mi)
+                self.v.push_back(vi)
+            array[float] nv
+            nv.resize(g.size())
+            for (int k = 0; k < g.size(); k++):
+                float mh = mi[k] / c1
+                float vh = vi[k] / c2
+                nv[k] = p.get(k) - self.lr * mh / (TSqrt(vh) + self.eps)
+            nps.push_back(p.with_vals(nv))
+        return nps
+
+func TPow(float(x), int(n)) -> float:
+    float r = 1.0
+    for (int i = 0; i < n; i++):
+        r = r * x
+    return r
+
+func TSqrt(float(x)) -> float:
+    if x <= 0.0:
+        return 0.0
+    float g = x / 2.0
+    for (int i = 0; i < 24; i++):
+        g = (g + x / g) / 2.0
+    return g

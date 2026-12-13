@@ -1,0 +1,57 @@
+` ijr::bridge - the C ABI of IjrSDK for foreign runtimes (Torch, ...).
+` Build it as a shared library:
+`   ./ijr-compile torch_ijrsdk/bridge.ijr -o libijrsdk.so \
+`       --module-path . -Xcc -fPIC --link -shared
+` Every entry point is $export (C linkage): plain pointers in, status out.
+` Buffers are contiguous float arrays; shapes are passed explicitly.
+import ijr::sdk
+
+func BridgeIn(float*(p), int(n)) -> Tensor:
+    Tensor t
+    t.resize(n)
+    for (int i = 0; i < n; i++):
+        t.set(i, p[i])
+    return t
+
+func BridgeOut(Tensor(t), float*(p)) -> nothing:
+    for (int i = 0; i < t.size(); i++):
+        p[i] = t.get(i)
+
+` c(rows x cols) = a(rows x inner) * b(inner x cols).
+$export func ijrsdk_matmul(float*(a), float*(b), float*(c), int(rows), int(inner), int(cols)) -> int:
+    if rows < 0 or inner < 0 or cols < 0: return 1
+    Device d = Device::cpu()
+    Tensor r = d.matmul(BridgeIn(a, rows * inner), BridgeIn(b, inner * cols), rows, inner, cols)
+    BridgeOut(r, c)
+    return 0
+
+` c = a + b, n elements.
+$export func ijrsdk_vecadd(float*(a), float*(b), float*(c), int(n)) -> int:
+    if n < 0: return 1
+    Device d = Device::cpu()
+    Tensor r
+    d.vecadd(BridgeIn(a, n), BridgeIn(b, n), r)
+    BridgeOut(r, c)
+    return 0
+
+` c = softmax(a), n elements.
+$export func ijrsdk_softmax(float*(a), float*(c), int(n)) -> int:
+    if n < 0: return 1
+    Device d = Device::cpu()
+    Tensor r = d.softmax(BridgeIn(a, n))
+    BridgeOut(r, c)
+    return 0
+
+` Dot product of a and b (n elements each).
+$export func ijrsdk_dot(float*(a), float*(b), int(n)) -> float:
+    Device d = Device::cpu()
+    return d.dot(BridgeIn(a, n), BridgeIn(b, n))
+
+` Sum of a (n elements).
+$export func ijrsdk_sum(float*(a), int(n)) -> float:
+    Device d = Device::cpu()
+    return d.sum(BridgeIn(a, n))
+
+` ABI version: bump when the exported signatures change.
+$export func ijrsdk_abi_version() -> int:
+    return 1

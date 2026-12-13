@@ -1,0 +1,62 @@
+` autograd_test.ijr - numeric gradient check for every backward rule.
+` GradCheck compares d(sum(f(x)))/dx from backward() with central
+` differences, element by element.
+import ijr::torch
+
+func GradCheck(str(name), TTensor(inp), func(TTensor) -> TTensor(f)) -> int:
+    inp.set_grad(true)
+    TTensor res = f(inp)
+    res.backward()
+    float h = 0.001
+    for (int i = 0; i < inp.numel(); i++):
+        float orig = inp.get(i)
+        inp.set(i, orig + h)
+        float hv = f(inp).sum().get(0)
+        inp.set(i, orig - h)
+        float lv = f(inp).sum().get(0)
+        inp.set(i, orig)
+        float num = (hv - lv) / (2.0 * h)
+        float ana = inp.grad(i)
+        float diff = ana - num
+        if diff < 0.0: diff = -diff
+        float tol = 0.01
+        if diff > tol * (1.0 + TAbsVal(num)):
+            printl(name, " mismatch at ", i, ": analytic ", ana, " numeric ", num)
+            return 1
+    return 0
+
+func TAbsVal(float(x)) -> float:
+    if x < 0.0: return -x
+    return x
+
+func main() -> int:
+    array[int] two = [2]
+    array[float] av = [0.7, -0.3]
+    TTensor a = TFromData(av, two)
+    array[float] bv = [1.3, 0.4]
+    TTensor b = TFromData(bv, two)
+    if GradCheck("add", a, |t| t.add(b)) != 0: return 1
+    if GradCheck("sub", a, |t| t.sub(b)) != 0: return 2
+    if GradCheck("mul", a, |t| t.mul(b)) != 0: return 3
+    if GradCheck("mul-b", b, |t| a.mul(t)) != 0: return 4
+    if GradCheck("div", a, |t| t.div(b)) != 0: return 5
+    if GradCheck("relu", a, |t| t.relu()) != 0: return 6
+    if GradCheck("exp", a, |t| t.exp()) != 0: return 7
+    if GradCheck("log", b, |t| t.log()) != 0: return 8
+    if GradCheck("neg", a, |t| t.neg()) != 0: return 9
+    if GradCheck("mul_scalar", a, |t| t.mul_scalar(2.5)) != 0: return 10
+    if GradCheck("softmax", a, |t| t.softmax()) != 0: return 11
+    if GradCheck("sum", a, |t| t.sum()) != 0: return 12
+    if GradCheck("dot", a, |t| t.dot(b)) != 0: return 13
+    if GradCheck("dot-b", b, |t| a.dot(t)) != 0: return 14
+    array[int] sq = [2, 2]
+    array[float] mv = [0.5, -0.2, 0.3, 0.8]
+    TTensor m = TFromData(mv, sq)
+    if GradCheck("matmul", m, |t| t.matmul(b, 2, 2, 2)) != 0: return 15
+    ` add_row: 2x2 + b
+    if GradCheck("add_row", m, |t| t.add_row(b, 2, 2)) != 0: return 16
+    if GradCheck("add_row-b", b, |t| m.add_row(t, 2, 2)) != 0: return 17
+    ` a chained expression through several ops
+    if GradCheck("chain", a, |t| t.mul(b).relu().exp().sum()) != 0: return 18
+    printl("autograd ok")
+    return 0

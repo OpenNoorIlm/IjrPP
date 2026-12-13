@@ -1,16 +1,264 @@
 ` ijr::torch - torch_ijrsdk: a Torch-style tensor API over IjrSDK.
 ` Every compute op goes through the SDK Device; this layer never talks to
 ` hardware itself. Shapes are row-major and stored with the tensor.
+`
+` Autograd: Ijr classes are value types, so a gradient written into a copy
+` of a tensor would never reach the variable the user holds. The tape
+` therefore lives in shared storage (TGraph's static arrays) keyed by a
+` tensor id: copies share the id, so loss.backward() fills the gradient of
+` every node in the graph, and w.grad() reads it back from any copy.
 import ijr::sdk
 
 ERROR class TorchError(str(text)) -> str:
     Public func InMySelf(child: self, str(text)) -> str:
         return text
 
+` ---------------- the autograd tape ----------------
+
+` Node ops: 0 leaf, 1 add, 2 sub, 3 mul, 4 div, 5 matmul, 6 relu,
+` 7 softmax, 8 sum, 9 dot, 10 exp, 11 log, 12 neg, 13 mul_scalar.
+class TGraph():
+    Public static array[int] op
+    Public static array[int] pa        ` parent a (-1 for a leaf)
+    Public static array[int] pb        ` parent b (-1 for a leaf)
+    Public static array[array[float]] g   ` accumulated gradient per node
+    Public static array[array[float]] sa  ` saved operand a (for backward)
+    Public static array[array[float]] sb  ` saved operand b (for backward)
+    Public static array[int] x0           ` extra ints (matmul rows/inner/cols)
+    Public static array[int] x1
+    Public static array[int] x2
+    Public static int next = 0
+
+` Allocate a tape slot (a leaf node) and return its id.
+func TLeaf() -> int:
+    int id = TGraph::next
+    TGraph::next = id + 1
+    TGraph::op.push_back(0)
+    TGraph::pa.push_back(-1)
+    TGraph::pb.push_back(-1)
+    array[float] e
+    TGraph::g.push_back(e)
+    TGraph::sa.push_back(e)
+    TGraph::sb.push_back(e)
+    TGraph::x0.push_back(0)
+    TGraph::x1.push_back(0)
+    TGraph::x2.push_back(0)
+    return id
+
+` Allocate an op node with parents a and b.
+func TNode(int(k), int(a), int(b)) -> int:
+    int id = TLeaf()
+    TGraph::op[id] = k
+    TGraph::pa[id] = a
+    TGraph::pb[id] = b
+    return id
+
+` Accumulate v into the gradient of node id.
+func TGadd(int(id), array[float](v)) -> nothing:
+    array[float] cur = TGraph::g[id]
+    if cur.size() != v.size():
+        cur.resize(v.size())
+    for (int k = 0; k < v.size(); k++):
+        cur[k] = cur[k] + v[k]
+    TGraph::g[id] = cur
+
+func TGrad(int(id)) -> array[float]:
+    return TGraph::g[id]
+
+` Drop the tape but keep the first `keep` ids (parameters created first).
+func TReset(int(keep)) -> nothing:
+    TGraph::next = keep
+    TGraph::op.resize(keep)
+    TGraph::pa.resize(keep)
+    TGraph::pb.resize(keep)
+    TGraph::g.resize(keep)
+    TGraph::sa.resize(keep)
+    TGraph::sb.resize(keep)
+    TGraph::x0.resize(keep)
+    TGraph::x1.resize(keep)
+    TGraph::x2.resize(keep)
+
+func TopoVisit(int(id), ref array[int](order), ref array[bool](seen)) -> nothing:
+    if seen[id]: return
+    seen[id] = true
+    int a = TGraph::pa[id]
+    int b = TGraph::pb[id]
+    if a >= 0: TopoVisit(a, order, seen)
+    if b >= 0: TopoVisit(b, order, seen)
+    order.push_back(id)
+
+` ---------------- flat-array helpers ----------------
+
+func TAddEl(array[float](a), array[float](b)) -> array[float]:
+    array[float] r
+    r.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        r[i] = a[i] + b[i]
+    return r
+
+func TSubEl(array[float](a), array[float](b)) -> array[float]:
+    array[float] r
+    r.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        r[i] = a[i] - b[i]
+    return r
+
+func TMulEl(array[float](a), array[float](b)) -> array[float]:
+    array[float] r
+    r.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        r[i] = a[i] * b[i]
+    return r
+
+func TDivEl(array[float](a), array[float](b)) -> array[float]:
+    array[float] r
+    r.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        r[i] = a[i] / b[i]
+    return r
+
+func TNegEl(array[float](a)) -> array[float]:
+    array[float] r
+    r.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        r[i] = -a[i]
+    return r
+
+` Transpose a flat r x c matrix.
+func TTrans(array[float](m), int(r), int(c)) -> array[float]:
+    array[float] t
+    t.resize(r * c)
+    for (int i = 0; i < r; i++):
+        for (int j = 0; j < c; j++):
+            t[j * r + i] = m[i * c + j]
+    return t
+
+` C(m x n) = A(m x k) * B(k x n), flat row-major.
+func TMm(array[float](a), array[float](b), int(m), int(k), int(n)) -> array[float]:
+    array[float] c
+    c.resize(m * n)
+    for (int r = 0; r < m; r++):
+        for (int q = 0; q < n; q++):
+            float acc = 0.0
+            for (int t = 0; t < k; t++):
+                acc = acc + a[r * k + t] * b[t * n + q]
+            c[r * n + q] = acc
+    return c
+
+func TFillOf(float(v), int(n)) -> array[float]:
+    array[float] r
+    r.resize(n)
+    for (int i = 0; i < n; i++):
+        r[i] = v
+    return r
+
+` Backward for one node: push dL/d(node) into its parents.
+func TProp(int(id)) -> nothing:
+    int k = TGraph::op[id]
+    if k == 0: return
+    array[float] g = TGraph::g[id]
+    if g.size() == 0: return
+    int a = TGraph::pa[id]
+    int b = TGraph::pb[id]
+    array[float] A = TGraph::sa[id]
+    array[float] B = TGraph::sb[id]
+    if k == 1:
+        TGadd(a, g)
+        TGadd(b, g)
+    else if k == 2:
+        TGadd(a, g)
+        TGadd(b, TNegEl(g))
+    else if k == 3:
+        TGadd(a, TMulEl(g, B))
+        TGadd(b, TMulEl(g, A))
+    else if k == 4:
+        TGadd(a, TDivEl(g, B))
+        TGadd(b, TNegEl(TDivEl(TMulEl(g, A), TMulEl(B, B))))
+    else if k == 5:
+        int rows = TGraph::x0[id]
+        int inner = TGraph::x1[id]
+        int cols = TGraph::x2[id]
+        TGadd(a, TMm(g, TTrans(B, inner, cols), rows, cols, inner))
+        TGadd(b, TMm(TTrans(A, rows, inner), g, inner, rows, cols))
+    else if k == 6:
+        array[float] mask
+        mask.resize(A.size())
+        for (int i = 0; i < A.size(); i++):
+            if A[i] > 0.0:
+                mask[i] = g[i]
+            else:
+                mask[i] = 0.0
+        TGadd(a, mask)
+    else if k == 7:
+        ` A is the softmax output y: dx = y * (g - sum(g*y))
+        float s = 0.0
+        for (int i = 0; i < A.size(); i++):
+            s = s + g[i] * A[i]
+        array[float] dx
+        dx.resize(A.size())
+        for (int i = 0; i < A.size(); i++):
+            dx[i] = A[i] * (g[i] - s)
+        TGadd(a, dx)
+    else if k == 8:
+        array[float] dx
+        dx.resize(A.size())
+        for (int i = 0; i < A.size(); i++):
+            dx[i] = g[0]
+        TGadd(a, dx)
+    else if k == 9:
+        float s = g[0]
+        TGadd(a, TMulEl(B, TFillOf(s, B.size())))
+        TGadd(b, TMulEl(A, TFillOf(s, A.size())))
+    else if k == 10:
+        TGadd(a, TMulEl(g, A))
+    else if k == 11:
+        TGadd(a, TDivEl(g, A))
+    else if k == 12:
+        TGadd(a, TNegEl(g))
+    else if k == 13:
+        float sc = B[0]
+        array[float] gs
+        gs.resize(g.size())
+        for (int i = 0; i < g.size(); i++):
+            gs[i] = g[i] * sc
+        TGadd(a, gs)
+    else if k == 14:
+        ` addrow: y[r,c] = A[r,c] + b[c]; gA = g, gb[c] = sum_r g[r,c]
+        int rows = TGraph::x0[id]
+        int cols = TGraph::x1[id]
+        TGadd(a, g)
+        array[float] gb
+        gb.resize(cols)
+        for (int j = 0; j < cols; j++):
+            float acc = 0.0
+            for (int r = 0; r < rows; r++):
+                acc = acc + g[r * cols + j]
+            gb[j] = acc
+        TGadd(b, gb)
+
+` ln(x), x > 0 (atanh series).
+func TLog(float(x)) -> float:
+    if x <= 0.0: return -1000000.0
+    float y = 0.0
+    float t = (x - 1.0) / (x + 1.0)
+    float term = t
+    for (int n = 1; n <= 21; n++):
+        int i = 2 * n - 1
+        y = y + term / float(i)
+        term = term * t * t
+    return 2.0 * y
+
+` ---------------- tensor ----------------
+
 ` An N-D float tensor: a flat row-major buffer plus its shape.
 class TTensor():
     Private array[float] vals
     Private array[int] shape
+    Private int tid = 0
+    Private bool rg = false     ` requires_grad
+
+    Public func id_of(child: self) -> int:
+        return self.tid
 
     Public func dims(child: self) -> int:
         return self.shape.size()
@@ -26,6 +274,29 @@ class TTensor():
     Public func shape_of(child: self) -> array[int]:
         return self.shape
 
+    Public func flat(child: self) -> array[float]:
+        return self.vals
+
+    Public func requires_grad(child: self) -> bool:
+        return self.rg
+
+    Public func set_grad(child: self, bool(v)) -> nothing:
+        self.rg = v
+
+    ` The gradient accumulated by backward(), or an empty array.
+    Public func grads(child: self) -> array[float]:
+        return TGrad(self.tid)
+
+    Public func grad(child: self, int(i)) -> float:
+        array[float] g = TGrad(self.tid)
+        if i < 0 or i >= g.size():
+            call @ERROR TorchError("grad: index out of range")
+        return g[i]
+
+    Public func zero_grad(child: self) -> nothing:
+        array[float] e
+        TGraph::g[self.tid] = e
+
     ` Resize to the shape and fill with v (the one initializer).
     Public func init_shape(child: self, array[int](sh), float(v)) -> nothing:
         self.shape = sh
@@ -35,6 +306,8 @@ class TTensor():
         self.vals.resize(n)
         for (int i = 0; i < n; i++):
             self.vals[i] = v
+        self.tid = TLeaf()
+        self.rg = false
 
     Public func get(child: self, int(i)) -> float:
         if i < 0 or i >= self.vals.size():
@@ -46,11 +319,19 @@ class TTensor():
             call @ERROR TorchError("index out of range")
         self.vals[i] = v
 
-    Public func flat(child: self) -> array[float]:
-        return self.vals
+    ` A tensor with the same shape but new values (requires_grad carries over).
+    Public func with_vals(child: self, array[float](v)) -> TTensor:
+        TTensor r
+        r.init_shape(self.shape, 0.0)
+        for (int i = 0; i < v.size(); i++):
+            r.set(i, v[i])
+        r.set_grad(self.rg)
+        return r
 
-    ` Elementwise a op b: k = 0 add, 1 sub, 2 mul, 3 div.
-    Public func ew(child: self, TTensor(o), int(k)) -> TTensor:
+    ` ---------------- differentiable ops ----------------
+
+    ` Elementwise a op b: k = 1 add, 2 sub, 3 mul, 4 div.
+    Private func ew(child: self, TTensor(o), int(k)) -> TTensor:
         if self.vals.size() != o.numel():
             call @ERROR TorchError("shape mismatch in elementwise op")
         TTensor r
@@ -58,27 +339,195 @@ class TTensor():
         for (int i = 0; i < self.vals.size(); i++):
             float a = self.vals[i]
             float b = o.get(i)
-            if k == 0:
+            if k == 1:
                 r.set(i, a + b)
-            else if k == 1:
-                r.set(i, a - b)
             else if k == 2:
+                r.set(i, a - b)
+            else if k == 3:
                 r.set(i, a * b)
             else:
                 r.set(i, a / b)
+        if self.rg or o.requires_grad():
+            r.set_grad(true)
+            r.tid = TNode(k, self.tid, o.id_of())
+            TGraph::sa[r.tid] = self.vals
+            TGraph::sb[r.tid] = o.flat()
         return r
 
     Public func add(child: self, TTensor(o)) -> TTensor:
-        return self.ew(o, 0)
-
-    Public func sub(child: self, TTensor(o)) -> TTensor:
         return self.ew(o, 1)
 
-    Public func mul(child: self, TTensor(o)) -> TTensor:
+    Public func sub(child: self, TTensor(o)) -> TTensor:
         return self.ew(o, 2)
 
-    Public func div(child: self, TTensor(o)) -> TTensor:
+    Public func mul(child: self, TTensor(o)) -> TTensor:
         return self.ew(o, 3)
+
+    Public func div(child: self, TTensor(o)) -> TTensor:
+        return self.ew(o, 4)
+
+    ` Add a 1-D b to every row of a rows x cols matrix.
+    Public func add_row(child: self, TTensor(b), int(rows), int(cols)) -> TTensor:
+        TTensor r
+        r.init_shape(self.shape, 0.0)
+        for (int i = 0; i < rows; i++):
+            for (int j = 0; j < cols; j++):
+                r.set(i * cols + j, self.vals[i * cols + j] + b.get(j))
+        if self.rg or b.requires_grad():
+            r.set_grad(true)
+            r.tid = TNode(14, self.tid, b.id_of())
+            TGraph::sa[r.tid] = self.vals
+            TGraph::x0[r.tid] = rows
+            TGraph::x1[r.tid] = cols
+        return r
+
+    Public func neg(child: self) -> TTensor:
+        TTensor r
+        r.init_shape(self.shape, 0.0)
+        for (int i = 0; i < self.vals.size(); i++):
+            r.set(i, -self.vals[i])
+        if self.rg:
+            r.set_grad(true)
+            r.tid = TNode(12, self.tid, -1)
+        return r
+
+    Public func mul_scalar(child: self, float(s)) -> TTensor:
+        TTensor r
+        r.init_shape(self.shape, 0.0)
+        for (int i = 0; i < self.vals.size(); i++):
+            r.set(i, self.vals[i] * s)
+        if self.rg:
+            r.set_grad(true)
+            r.tid = TNode(13, self.tid, -1)
+            array[float] sb = [s]
+            TGraph::sb[r.tid] = sb
+        return r
+
+    Public func relu(child: self) -> TTensor:
+        TTensor r
+        r.init_shape(self.shape, 0.0)
+        for (int i = 0; i < self.vals.size(); i++):
+            float v = self.vals[i]
+            r.set(i, v > 0.0 ? v : 0.0)
+        if self.rg:
+            r.set_grad(true)
+            r.tid = TNode(6, self.tid, -1)
+            TGraph::sa[r.tid] = self.vals
+        return r
+
+    Public func exp(child: self) -> TTensor:
+        TTensor r
+        r.init_shape(self.shape, 0.0)
+        for (int i = 0; i < self.vals.size(); i++):
+            r.set(i, sdk_exp(self.vals[i]))
+        if self.rg:
+            r.set_grad(true)
+            r.tid = TNode(10, self.tid, -1)
+            TGraph::sa[r.tid] = r.flat()   ` the output is e^x
+        return r
+
+    Public func log(child: self) -> TTensor:
+        TTensor r
+        r.init_shape(self.shape, 0.0)
+        for (int i = 0; i < self.vals.size(); i++):
+            r.set(i, TLog(self.vals[i]))
+        if self.rg:
+            r.set_grad(true)
+            r.tid = TNode(11, self.tid, -1)
+            TGraph::sa[r.tid] = self.vals
+        return r
+
+    ` Softmax over the whole buffer.
+    Public func softmax(child: self) -> TTensor:
+        float mx = 0.0
+        if self.vals.size() > 0: mx = self.vals[0]
+        for (int i = 1; i < self.vals.size(); i++):
+            if self.vals[i] > mx: mx = self.vals[i]
+        float total = 0.0
+        array[float] e
+        e.resize(self.vals.size())
+        for (int i = 0; i < self.vals.size(); i++):
+            e[i] = sdk_exp(self.vals[i] - mx)
+            total = total + e[i]
+        TTensor r
+        r.init_shape(self.shape, 0.0)
+        for (int i = 0; i < e.size(); i++):
+            r.set(i, e[i] / total)
+        if self.rg:
+            r.set_grad(true)
+            r.tid = TNode(7, self.tid, -1)
+            TGraph::sa[r.tid] = r.flat()
+        return r
+
+    Public func sum(child: self) -> TTensor:
+        float s = 0.0
+        for (int i = 0; i < self.vals.size(); i++):
+            s = s + self.vals[i]
+        array[int] one = [1]
+        TTensor r
+        r.init_shape(one, s)
+        if self.rg:
+            r.set_grad(true)
+            r.tid = TNode(8, self.tid, -1)
+            TGraph::sa[r.tid] = self.vals
+        return r
+
+    Public func dot(child: self, TTensor(o)) -> TTensor:
+        if self.vals.size() != o.numel():
+            call @ERROR TorchError("dot: shape mismatch")
+        float s = 0.0
+        for (int i = 0; i < self.vals.size(); i++):
+            s = s + self.vals[i] * o.get(i)
+        array[int] one = [1]
+        TTensor r
+        r.init_shape(one, s)
+        if self.rg or o.requires_grad():
+            r.set_grad(true)
+            r.tid = TNode(9, self.tid, o.id_of())
+            TGraph::sa[r.tid] = self.vals
+            TGraph::sb[r.tid] = o.flat()
+        return r
+
+    ` C(rows x cols) = A(rows x inner) * B(inner x cols), flat.
+    Public func matmul(child: self, TTensor(o), int(rows), int(inner), int(cols)) -> TTensor:
+        array[float] c = TMm(self.vals, o.flat(), rows, inner, cols)
+        array[int] sh = [rows, cols]
+        TTensor r
+        r.init_shape(sh, 0.0)
+        for (int i = 0; i < c.size(); i++):
+            r.set(i, c[i])
+        if self.rg or o.requires_grad():
+            r.set_grad(true)
+            r.tid = TNode(5, self.tid, o.id_of())
+            TGraph::sa[r.tid] = self.vals
+            TGraph::sb[r.tid] = o.flat()
+            TGraph::x0[r.tid] = rows
+            TGraph::x1[r.tid] = inner
+            TGraph::x2[r.tid] = cols
+        return r
+
+    ` ---------------- backward ----------------
+
+    Public func backward(child: self) -> nothing:
+        if not self.rg: return
+        array[bool] seen
+        seen.resize(TGraph::next)
+        array[int] order
+        TopoVisit(self.tid, order, seen)
+        ` zero the grads of this graph, then seed dL/dself = 1
+        array[float] e
+        for (int i = 0; i < order.size(); i++):
+            TGraph::g[order[i]] = e
+        TGadd(self.tid, TFillOf(1.0, self.vals.size()))
+        for (int i = order.size() - 1; i >= 0; i--):
+            TProp(order[i])
+        ` the graph is consumed: keep only leaf gradients
+        for (int i = 0; i < order.size(); i++):
+            int id = order[i]
+            TGraph::sa[id] = e
+            TGraph::sb[id] = e
+            if TGraph::op[id] != 0:
+                TGraph::g[id] = e
 
 ` ---------------- factories ----------------
 
@@ -104,6 +553,22 @@ func TFromData(array[float](vals), array[int](sh)) -> TTensor:
         t.set(i, vals[i])
     return t
 
+` A tensor of values in [-scale, scale) from a seed (golden-ratio
+` sequence: no integer overflow, so 32-bit int is enough everywhere).
+func TRand(array[int](sh), int(seed), float(scale)) -> TTensor:
+    int n = 1
+    for (int d = 0; d < sh.size(); d++):
+        n = n * sh[d]
+    array[float] v
+    v.resize(n)
+    float phi = 0.6180339887498949
+    float x = float(seed) * 0.1 + 0.1234567
+    for (int i = 0; i < n; i++):
+        x = x + phi
+        x = x - float(int(x))
+        v[i] = (x - 0.5) * 2.0 * scale
+    return TFromData(v, sh)
+
 ` ---------------- SDK bridge ----------------
 
 func ToSdk(TTensor(t)) -> Tensor:
@@ -121,7 +586,7 @@ func FromSdk(Tensor(s), array[int](sh)) -> TTensor:
         t.set(i, s.get(i))
     return t
 
-` ---------------- device ops (compute goes through IjrSDK) ----------------
+` ---------------- device ops (inference through IjrSDK) ----------------
 
 ` C(rows x cols) = A(rows x inner) * B(inner x cols) on the device.
 func TMatmul(Device(d), TTensor(a), TTensor(b), int(rows), int(inner), int(cols)) -> TTensor:

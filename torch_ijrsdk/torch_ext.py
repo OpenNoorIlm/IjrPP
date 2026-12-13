@@ -1,0 +1,84 @@
+"""torch_ijrsdk.torch_ext - register the IjrSDK-backed Torch ops.
+
+Ops dispatch their compute to the IjrSDK shared library (see
+torch_ijrsdk/__init__.py); autograd wrappers give them backward passes.
+Everything runs on CPU tensors - IjrSDK is the compute engine, the way
+torch_vulkan uses Vulkan tensors and torch_xla uses XLA devices.
+"""
+
+import torch
+
+
+def _matmul_raw(a, b, rows, inner, cols):
+    import torch_ijrsdk as ti
+    c = ti.matmul(a, b, rows, inner, cols)
+    out = torch.empty((rows, cols), dtype=torch.float32)
+    out.copy_(torch.frombuffer(c, dtype=torch.float32).reshape(rows, cols))
+    return out
+
+
+class IjrMatmul(torch.autograd.Function):
+    """C = A @ B computed by IjrSDK; backward is dA = G @ B^T, dB = A^T @ G."""
+
+    @staticmethod
+    def forward(ctx, a, b):
+        rows, inner = a.shape
+        cols = b.shape[1]
+        ctx.save_for_backward(a, b)
+        return _matmul_raw(a, b, rows, inner, cols)
+
+    @staticmethod
+    def backward(ctx, g):
+        a, b = ctx.saved_tensors
+        rows, inner = a.shape
+        cols = b.shape[1]
+        gc = g.contiguous()
+        da = _matmul_raw(gc, b.t().contiguous(), rows, cols, inner)
+        db = _matmul_raw(a.t().contiguous(), gc, inner, rows, cols)
+        return da, db
+
+
+class IjrVecadd(torch.autograd.Function):
+    """C = A + B computed by IjrSDK."""
+
+    @staticmethod
+    def forward(ctx, a, b):
+        import torch_ijrsdk as ti
+        n = a.numel()
+        c = ti.vecadd(a.contiguous(), b.contiguous(), n)
+        return torch.frombuffer(c, dtype=torch.float32).reshape(a.shape).clone()
+
+    @staticmethod
+    def backward(ctx, g):
+        return g, g
+
+
+class IjrSoftmax(torch.autograd.Function):
+    """Softmax computed by IjrSDK; the small backward runs in Torch."""
+
+    @staticmethod
+    def forward(ctx, a):
+        import torch_ijrsdk as ti
+        n = a.numel()
+        c = ti.softmax(a.contiguous(), n)
+        y = torch.frombuffer(c, dtype=torch.float32).reshape(a.shape).clone()
+        ctx.save_for_backward(y)
+        return y
+
+    @staticmethod
+    def backward(ctx, g):
+        (y,) = ctx.saved_tensors
+        gy = (g * y).sum()
+        return y * (g - gy)
+
+
+def register():
+    """Idempotently register the ops in the torch_ijrsdk namespace."""
+    lib = torch.library.Library("torch_ijrsdk", "FRAGMENT")
+    lib.define("matmul(Tensor a, Tensor b) -> Tensor")
+    lib.define("vecadd(Tensor a, Tensor b) -> Tensor")
+    lib.define("softmax(Tensor a) -> Tensor")
+    lib.impl("matmul", IjrMatmul.apply)
+    lib.impl("vecadd", IjrVecadd.apply)
+    lib.impl("softmax", IjrSoftmax.apply)
+    return lib
