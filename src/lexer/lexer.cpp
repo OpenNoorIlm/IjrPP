@@ -57,6 +57,14 @@ void Lexer::skip_inline_whitespace() {
 Token Lexer::lex_number() {
     int ln = line, cl = col;
     std::string s;
+    // 0x... hex literal: normalized to decimal for every consumer.
+    if (!eof() && peek() == '0' && peek(1) == 'x' && isxdigit((unsigned char)peek(2))) {
+        s += advance();
+        s += advance();
+        while (!eof() && isxdigit((unsigned char)peek())) s += advance();
+        long long v = std::strtoll(s.c_str(), nullptr, 16);
+        return make(TokenKind::INT_LIT, std::to_string(v), ln, cl);
+    }
     while (!eof() && isdigit((unsigned char)peek())) s += advance();
     if (!eof() && peek() == '.' && isdigit((unsigned char)peek(1))) {
         s += advance();

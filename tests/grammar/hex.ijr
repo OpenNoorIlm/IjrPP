@@ -1,0 +1,8 @@
+` Hex integer literals.
+func main() -> int:
+    int a = 0xDEAD
+    int b = 0xFF
+    if a != 57005 or b != 255: return 1
+    if (a & 0x0F) != 0x0D: return 2
+    if 0x10 + 0x10 != 32: return 3
+    return 0
