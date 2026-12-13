@@ -50,6 +50,17 @@ $kernel func dotk(array[float](a), array[float](b), ref array[float](c), int(n))
         s = s + a[k] * b[k]
     c[0] = s
 
+` $insn inside a kernel: 32-bit bit ops on each element (the GPU maps
+` them to v_bcnt/v_ffbh/v_ffbl; the CPU uses the matching builtins).
+$kernel func popc(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = float($insn(popcnt, int(a[i])))
+
+$kernel func clzk(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = float($insn(clz, int(a[i])))
+
+$kernel func ctzk(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = float($insn(ctz, int(a[i])))
+
 func main() -> int:
     array[float] a = [1.0, 2.0]
     array[float] b = [3.0, 4.0]
@@ -107,4 +118,16 @@ func main() -> int:
     if rout[0] != 6.0: return 10
     dotk(rv, rv, rout, 3)
     if rout[0] != 14.0: return 11
+    ` $insn in a kernel: popcnt/clz/ctz of the integer values
+    array[float] iv = [6.0, 8.0, 15.0]
+    array[float] iout = [0.0, 0.0, 0.0]
+    for (int i = 0; i < 3; i++):
+        popc(iv, iout, i)
+    if iout[0] != 2.0 or iout[1] != 1.0 or iout[2] != 4.0: return 12
+    for (int i = 0; i < 3; i++):
+        clzk(iv, iout, i)
+    if iout[0] != 61.0 or iout[1] != 60.0 or iout[2] != 60.0: return 13
+    for (int i = 0; i < 3; i++):
+        ctzk(iv, iout, i)
+    if iout[0] != 1.0 or iout[1] != 3.0 or iout[2] != 0.0: return 14
     return 0

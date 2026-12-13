@@ -1571,7 +1571,7 @@ bool isMulIdents(const Expr* e, const std::string& x, const std::string& y) {
 //  Elementwise kernels: c[i] = f(a[i], b[i], s)
 // ============================================================
 
-enum class GpuOp { Copy, Add, MulScalar, Relu, LaneFloat };
+enum class GpuOp { Copy, Add, MulScalar, Relu, LaneFloat, Popc, Clz, Ctz };
 
 struct GpuPlan {
     GpuOp op = GpuOp::Copy;
@@ -1653,6 +1653,17 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
             if (mod && sameIdent(mod->l.get(), idx)) {
                 if (auto* n = dynamic_cast<const IntLit*>(mod->r.get()))
                     if (n->value == 64) { plan.op = GpuOp::LaneFloat; return true; }
+            }
+            // float($insn(popcnt|clz|ctz, int(a[i]))) - bit ops per element
+            if (auto* in = dynamic_cast<InsnExpr*>(cl->args[0].get())) {
+                auto* cast = dynamic_cast<CallExpr*>(in->arg.get());
+                if (!cast || cast->args.size() != 1 || !sameIdent(cast->callee.get(), "int")) return false;
+                if (!arrIndex(cast->args[0].get(), x)) return false;
+                if (in->name == "popcnt") plan.op = GpuOp::Popc;
+                else if (in->name == "clz") plan.op = GpuOp::Clz;
+                else if (in->name == "ctz") plan.op = GpuOp::Ctz;
+                else return false;
+                return true;
             }
         }
         return false;
@@ -1990,11 +2001,25 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
         g.emit(0x02020000);
     }
     g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    if (plan.op == GpuOp::Popc || plan.op == GpuOp::Clz || plan.op == GpuOp::Ctz) {
+        g.emit(0x7E041101, "v_cvt_i32_f32 v2, v1");
+        if (plan.op == GpuOp::Popc) {
+            g.emit(0xD28B0002, "v_bcnt_u32_b32 v2, v2, 0");
+            g.emit(0x00010102);
+        } else if (plan.op == GpuOp::Clz) {
+            g.emit(0x7E045B02, "v_ffbh_u32 v2, v2");       // leading zeros (32-bit)
+            g.emit(0x680404A0, "v_add_u32 v2, 32, v2");   // + 32 = clz64 for non-negative ints
+        } else {
+            g.emit(0x7E045D02, "v_ffbl_b32 v2, v2");
+        }
+        g.emit(0x7E020B02, "v_cvt_f32_i32 v1, v2");
+    }
     switch (plan.op) {
         case GpuOp::Copy: break;
         case GpuOp::Add: g.emit(0x02020501, "v_add_f32 v1, v1, v2"); break;
         case GpuOp::MulScalar: g.emit(0x0A020206, "v_mul_f32 v1, s6, v1"); break;
         case GpuOp::Relu: g.emit(0x16020280, "v_max_f32 v1, 0, v1"); break;
+        case GpuOp::Popc: case GpuOp::Clz: case GpuOp::Ctz: break;
     }
     g.emit(0xDC708000, "global_store_dword v0, v1, s[4:5]");
     g.emit(0x00040100);

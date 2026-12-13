@@ -99,7 +99,8 @@ direct `$syscall`. The primitive set an OS or driver needs. *Done:
 mapping (CPU: C++ intrinsic / builtin; GPU: ISA dword), naked functions,
 calling conventions. The assembly pillar, in Ijr syntax. *Done: `$insn`
 with popcnt, clz, ctz, bswap, pause, nop, rdtsc (CPU builtins; the
-interpreter emulates them).*
+interpreter emulates them). Inside `$kernel`s, popcnt/clz/ctz lower to
+GCN ISA (`v_bcnt_u32_b32`, `v_ffbh_u32` + 32, `v_ffbl_b32`).*
 
 **P5 - meta and compile time.** `$comptime` blocks and values, richer
 generics (value templates exist), reflection over types. *Started:

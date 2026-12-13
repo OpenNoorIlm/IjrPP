@@ -116,5 +116,14 @@ func main() -> int:
         printl("dot mismatch: ", gotDot[0], " != ", wantDot)
         return 12
 
-    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot)")
+    ` $insn in kernels: popcnt, clz, ctz of the integer values
+    array[float] iv = [6.0, 8.0, 15.0]
+    array[float] wantPopc = [2.0, 1.0, 4.0]
+    array[float] wantClz = [61.0, 60.0, 60.0]
+    array[float] wantCtz = [1.0, 3.0, 0.0]
+    if Check("popc", GpuMap("popc", iv, b, noargs, 0), wantPopc) != 0: return 13
+    if Check("clz", GpuMap("clz", iv, b, noargs, 0), wantClz) != 0: return 14
+    if Check("ctz", GpuMap("ctz", iv, b, noargs, 0), wantCtz) != 0: return 15
+
+    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn)")
     return 0

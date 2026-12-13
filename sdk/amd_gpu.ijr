@@ -220,6 +220,12 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     else if kind == "dot":
         at.scalar = args[0]   ` element count
         shader = Isa_dotk(at)
+    else if kind == "popc":
+        shader = Isa_popc(at)
+    else if kind == "clz":
+        shader = Isa_clzk(at)
+    else if kind == "ctz":
+        shader = Isa_ctzk(at)
     else:
         return Fail()
     for (int i = shader.size(); i < 64; i++):
