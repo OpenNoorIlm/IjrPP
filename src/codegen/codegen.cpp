@@ -294,8 +294,8 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
 
     // Forward declarations for free functions, so a call that appears before
     // the definition (e.g. main() calling an imported module's function that
-    // was merged in afterwards) still compiles. Default args are omitted here
-    // and kept on the definition, so they aren't declared twice.
+    // was merged in afterwards) still compiles. Default arguments live on the
+    // declaration (so every caller sees them); the definition omits them.
     for (auto& f : prog.free_funcs) {
         if (f->name == "main") continue;
         std::string ret = type_to_str(f->ret);
@@ -306,7 +306,7 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
         for (auto& d : f->decorators) if (d == "export") exported = true;
         if (exported) out << "extern \"C\" ";
         out << type_to_str(f->ret) << " " << func_cname(*f)
-            << "(" << param_list(*f, false) << ");\n";
+            << "(" << param_list(*f, true) << ");\n";
     }
     out << "\n";
 
@@ -588,7 +588,10 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
     bool main_args = (f.name == "main" && f.params.size() == 1 &&
                       !f.params[0].type.names.empty() && f.params[0].type.names[0] == "array");
 
-    std::string params = param_list(f, true);   // skip the self param -> implicit this
+    // A forward declaration exists for free functions with a concrete return
+    // type and it carries the default arguments; otherwise they stay here.
+    bool has_fwd = classname.empty() && f.name != "main" && type_to_str(f.ret) != "auto";
+    std::string params = param_list(f, !has_fwd);   // skip the self param -> implicit this
     if (main_args) params = "";
 
     // Named returns become locals; a bare `return` yields them.
