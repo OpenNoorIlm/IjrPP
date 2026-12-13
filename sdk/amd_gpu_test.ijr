@@ -92,5 +92,29 @@ func main() -> int:
     array[int] margs = [inner, cols, rows]
     if Check("matmul", GpuMap("matmul", ma, mb, margs, 0), wantM) != 0: return 6
 
-    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul)")
+    ` reductions: sum and dot over 100 elements (more than a wave - serial loop)
+    array[float] rv
+    array[float] rw
+    for (int i = 0; i < 100; i++):
+        rv.push_back(float(i) * 0.5)
+        rw.push_back(float(i % 7) + 1.0)
+    float wantSum = 0.0
+    float wantDot = 0.0
+    for (int i = 0; i < 100; i++):
+        wantSum = wantSum + rv[i]
+        wantDot = wantDot + rv[i] * rw[i]
+    array[float] gotSum = GpuMap("sum", rv, rv, [100], 0)
+    float sdiff = gotSum[0] - wantSum
+    if sdiff < 0.0: sdiff = -sdiff
+    if sdiff > 0.01:
+        printl("sum mismatch: ", gotSum[0], " != ", wantSum)
+        return 11
+    array[float] gotDot = GpuMap("dot", rv, rw, [100], 0)
+    float ddiff = gotDot[0] - wantDot
+    if ddiff < 0.0: ddiff = -ddiff
+    if ddiff > 0.01:
+        printl("dot mismatch: ", gotDot[0], " != ", wantDot)
+        return 12
+
+    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot)")
     return 0

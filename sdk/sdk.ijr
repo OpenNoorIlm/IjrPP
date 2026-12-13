@@ -98,6 +98,8 @@ class Device():
     ` backend, so cpu-only programs stay portable.
     Public func(Tensor) -> Tensor gpuSoftmax = null
     Public func(Tensor, Tensor, int, int, int) -> Tensor gpuMatmul = null
+    Public func(Tensor, Tensor) -> float gpuDot = null
+    Public func(Tensor) -> float gpuSum = null
 
     ` The pure-Ijr CPU backend (always available).
     Public static func cpu() -> Device:
@@ -184,20 +186,24 @@ class Device():
             NoGpu(self.backend)
 
     Public func dot(child: self, Tensor(a), Tensor(b)) -> float:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuDot != null:
+                return self.gpuDot(a, b)
+            if self.backend == "gpu":
+                NoGpu("gpu")
         if self.backend == "cpu":
             return CpuDot(a, b)
-        else if self.backend == "simd" or self.backend == "hybrid":
-            return SimdDot(a, b)
-        NoGpu(self.backend)
-        return 0.0
+        return SimdDot(a, b)
 
     Public func sum(child: self, Tensor(a)) -> float:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuSum != null:
+                return self.gpuSum(a)
+            if self.backend == "gpu":
+                NoGpu("gpu")
         if self.backend == "cpu":
             return CpuSum(a)
-        else if self.backend == "simd" or self.backend == "hybrid":
-            return CpuSum(a)
-        NoGpu(self.backend)
-        return 0.0
+        return SimdSum(a)
 
     Public func matmul(child: self, Tensor(a), Tensor(b), int(rows), int(inner), int(cols)) -> Tensor:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -365,6 +371,22 @@ func SimdDot(Tensor(a), Tensor(b)) -> float:
     float s = acc.sum()
     while i < n:
         s = s + a.get(i) * b.get(i)
+        i = i + 1
+    return s
+
+func SimdSum(Tensor(a)) -> float:
+    SIMD::float acc = 0.0
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::float va = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+        acc = acc + va
+        i = i + 4
+    float s = acc.sum()
+    while i < n:
+        s = s + a.get(i)
         i = i + 1
     return s
 

@@ -1858,6 +1858,71 @@ bool matchSoftmax(FuncDecl& f, SoftmaxPlan&) {
 }
 
 // ============================================================
+//  Reduction: every lane sums the whole array serially, then one
+//  scalar is written. One wave is dispatched; all lanes compute the
+//  same value.
+//    $kernel func sumk(array[float](a), ref array[float](c), int(n)):
+//        float s = 0.0
+//        for (int k = 0; k < n; k++):
+//            s = s + a[k]
+//        c[0] = s
+//    dotk is the same with a[k] * b[k].
+// ============================================================
+
+struct ReducePlan { bool usesB = false; };
+
+bool matchReduce(FuncDecl& f, ReducePlan& plan) {
+    if (f.params.size() != 3 && f.params.size() != 4) return false;
+    std::vector<std::string> ar;
+    std::string N;
+    for (auto& p : f.params) {
+        if (isFloatArray(p.type)) ar.push_back(pname(p));
+        else if (isInt(p.type)) N = pname(p);
+        else return false;
+    }
+    if (N.empty() || (ar.size() != 2 && ar.size() != 3)) return false;
+    const std::string& A = ar[0];
+    const std::string& C = ar[ar.size() - 1];
+    const bool hasB = ar.size() == 3;
+    if (hasB) plan.usesB = true;
+    if (f.body.size() != 3) return false;
+
+    auto* s = dynamic_cast<VarDecl*>(f.body[0].get());
+    if (!s || s->name != "s" || !s->init) return false;
+    auto* z = dynamic_cast<const FloatLit*>(s->init.get());
+    if (!z || z->value != 0.0) return false;
+
+    auto* fs = dynamic_cast<ForStmt*>(f.body[1].get());
+    if (!fs || !fs->init || fs->init->name != "k" || fs->inc_op != IncOp::Inc) return false;
+    auto* cond = asBin(fs->cond.get(), BinOp::Lt);
+    if (!cond || !sameIdent(cond->l.get(), "k") || !sameIdent(cond->r.get(), N)) return false;
+    if (fs->body.size() != 1) return false;
+    auto* es = dynamic_cast<ExprStmt*>(fs->body[0].get());
+    auto* as = es ? dynamic_cast<AssignExpr*>(es->expr.get()) : nullptr;
+    if (!as || !sameIdent(as->target.get(), "s")) return false;
+    auto* add = asBin(as->value.get(), BinOp::Add);
+    if (!add || !sameIdent(add->l.get(), "s")) return false;
+    if (hasB) {
+        auto* mul = asBin(add->r.get(), BinOp::Mul);
+        if (!mul) return false;
+        auto* ia2 = asIndex(mul->l.get(), A);
+        auto* ib2 = asIndex(mul->r.get(), ar[1]);
+        if (!ia2 || !ib2 || !sameIdent(ia2->index.get(), "k") || !sameIdent(ib2->index.get(), "k")) return false;
+    } else {
+        auto* ia = asIndex(add->r.get(), A);
+        if (!ia || !sameIdent(ia->index.get(), "k")) return false;
+    }
+
+    auto* es2 = dynamic_cast<ExprStmt*>(f.body[2].get());
+    auto* as2 = es2 ? dynamic_cast<AssignExpr*>(es2->expr.get()) : nullptr;
+    if (!as2) return false;
+    auto* dst = asIndex(as2->target.get(), C);
+    if (!dst) return false;
+    auto* zero = dynamic_cast<const IntLit*>(dst->index.get());
+    return zero && zero->value == 0 && sameIdent(as2->value.get(), "s");
+}
+
+// ============================================================
 //  ISA assembly with patch points and branch fixups.
 // ============================================================
 
@@ -2050,6 +2115,45 @@ void buildSoftmax(GpuAsm& g) {
     g.resolve();
 }
 
+void buildReduce(GpuAsm& g, const ReducePlan& plan) {
+    prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
+    g.emit(0x7E020280, "v_mov_b32 v1, 0");         // acc
+    g.emit(0x7E060280, "v_mov_b32 v3, 0");         // a offset
+    if (plan.usesB)
+        g.emit(0x7E080280, "v_mov_b32 v4, 0");     // b offset
+    g.emit(0x7E0E0206, "v_mov_b32 v7, s6");        // n
+    g.emit(0xBF068006, "s_cmp_eq_u32 s6, 0");
+    g.branch(0xBF850000, "s_cbranch_scc1 done", "done");
+    g.label("kloop");
+    g.emit(0xDC508000, "global_load_dword v5, v3, s[0:1]");
+    g.emit(0x05000003);
+    if (plan.usesB) {
+        g.emit(0xDC508000, "global_load_dword v6, v4, s[2:3]");
+        g.emit(0x06020004);
+    }
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    if (plan.usesB) {
+        g.emit(0xD1CB0001, "v_fma_f32 v1, v5, v6, v1");
+        g.emit(0x04060D05);
+    } else {
+        g.emit(0x02020B01, "v_add_f32 v1, v1, v5");
+    }
+    g.emit(0x68060684, "v_add_u32 v3, 4, v3");
+    if (plan.usesB)
+        g.emit(0x68080884, "v_add_u32 v4, 4, v4");
+    g.emit(0xD1350007, "v_sub_u32 v7, v7, 1");
+    g.emit(0x00010307);
+    g.emit(0x7D9A0E80, "v_cmp_ne_u32 vcc, 0, v7");
+    g.branch(0xBF870000, "s_cbranch_vccnz kloop", "kloop");
+    g.label("done");
+    g.emit(0x7E000280, "v_mov_b32 v0, 0");
+    g.emit(0xDC708000, "global_store_dword v0, v1, s[4:5]");
+    g.emit(0x00040100);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xBF810000, "s_endpgm");
+    g.resolve();
+}
+
 } // namespace
 
 std::string emit_gpu_kernels(Program& prog) {
@@ -2110,6 +2214,9 @@ std::string emit_gpu_kernels(Program& prog) {
             emitFunc(f->name, g);
         } else if (SoftmaxPlan sp; matchSoftmax(*f, sp)) {
             buildSoftmax(g);
+            emitFunc(f->name, g);
+        } else if (ReducePlan rp; matchReduce(*f, rp)) {
+            buildReduce(g, rp);
             emitFunc(f->name, g);
         } else if (WgPlan wg; matchWorkgroup(*f, wg)) {
             buildWorkgroup(g, wg);

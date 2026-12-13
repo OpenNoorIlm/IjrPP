@@ -37,6 +37,19 @@ $kernel func matmul(array[float](a), array[float](b), ref array[float](c), int(i
         acc = acc + a[row * inner + k] * b[k * cols + i]
     c[row * cols + i] = acc
 
+` Reductions: every lane sums the whole array serially, then writes the total.
+$kernel func sumk(array[float](a), ref array[float](c), int(n)) -> nothing:
+    float s = 0.0
+    for (int k = 0; k < n; k++):
+        s = s + a[k]
+    c[0] = s
+
+$kernel func dotk(array[float](a), array[float](b), ref array[float](c), int(n)) -> nothing:
+    float s = 0.0
+    for (int k = 0; k < n; k++):
+        s = s + a[k] * b[k]
+    c[0] = s
+
 func main() -> int:
     array[float] a = [1.0, 2.0]
     array[float] b = [3.0, 4.0]
@@ -87,4 +100,11 @@ func main() -> int:
         for (int i = 0; i < 2; i++):
             matmul(m, n, r, 2, 2, row, i)
     if r[0] != 1.0 or r[1] != 2.0 or r[2] != 3.0 or r[3] != 4.0: return 5
+    ` reductions
+    array[float] rv = [1.0, 2.0, 3.0]
+    array[float] rout = [0.0]
+    sumk(rv, rout, 3)
+    if rout[0] != 6.0: return 10
+    dotk(rv, rv, rout, 3)
+    if rout[0] != 14.0: return 11
     return 0

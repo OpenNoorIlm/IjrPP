@@ -241,6 +241,8 @@ func main(args : array[str]) -> int:
         ` install the GPU implementations (function values, no import cycle)
         d.gpuSoftmax = GpuSoftmaxT
         d.gpuMatmul = GpuMatmulT
+        d.gpuDot = GpuDotT
+        d.gpuSum = GpuSumT
     printl("[3] run (", d.name(), " backend):")
     array[float] probe
     probe.resize(dim)

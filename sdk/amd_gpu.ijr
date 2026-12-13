@@ -141,10 +141,12 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     memcpy(fenceMap, &zero, 8)
     memcpy(outMap, &zero, 8)
     int na = inA.size()
-    if na > 64: na = 64
+    int cap = 64
+    if kind == "sum" or kind == "dot": cap = 1024   ` reductions read the whole buffer serially
+    if na > cap: na = cap
     if na > 0: memcpy(aMap, &inA[0], na * 4)
     int nb = inB.size()
-    if nb > 64: nb = 64
+    if nb > cap: nb = cap
     if nb > 0: memcpy(bMap, &inB[0], nb * 4)
 
     ` ---- map into the GPU address space ----
@@ -178,6 +180,8 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     ` kind "vecadd": c[i] = a[i] + b[i]   "relu": c[i] = max(a[i], 0)
     ` kind "scale":  c[i] = s * a[i]      (s = inB[0])
     ` kind "copy":   c[i] = a[i]
+    ` kind "sum"/"dot": every lane reduces the whole array serially
+    `                   (args[0] = n, the total lands in out[0])
     IsaAddr at
     at.a_lo = int(aVa)
     at.a_hi = int(aVa / 4294967296)
@@ -210,6 +214,12 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
         at.x1 = args[1]   ` cols
         at.x2 = args[2]   ` row (re-patched per dispatch)
         shader = Isa_matmul(at)
+    else if kind == "sum":
+        at.scalar = args[0]   ` element count
+        shader = Isa_sumk(at)
+    else if kind == "dot":
+        at.scalar = args[0]   ` element count
+        shader = Isa_dotk(at)
     else:
         return Fail()
     for (int i = shader.size(); i < 64; i++):
@@ -421,3 +431,26 @@ func GpuVecaddT(Tensor(a), Tensor(b)) -> Tensor:
     for (int i = 0; i < c.size(); i++):
         t.set(i, c[i])
     return t
+
+` Tensor-level dot product on the GPU: one wave reduces the whole array.
+func GpuDotT(Tensor(a), Tensor(b)) -> float:
+    if a.size() != b.size():
+        printl("dot: size mismatch")
+        return 0.0
+    array[float] av
+    array[float] bv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+        bv.push_back(b.get(i))
+    array[int] dargs = [a.size()]
+    array[float] c = GpuMap("dot", av, bv, dargs)
+    return c[0]
+
+` Tensor-level sum on the GPU.
+func GpuSumT(Tensor(a)) -> float:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] sargs = [a.size()]
+    array[float] c = GpuMap("sum", av, av, sargs)
+    return c[0]
