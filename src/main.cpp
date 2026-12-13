@@ -343,7 +343,10 @@ int main(int argc, char** argv) {
     std::vector<std::string> args(argv + 1, argv + argc);
     for (auto& a : args) {
         if (a == "--version" || a == "-V") {
-            std::cout << "ijr++ 0.6.0 (ijr-parse / ijr-compile / ijr-interpreter)\n";
+#ifndef IJR_VERSION
+#define IJR_VERSION "0.0.0"
+#endif
+            std::cout << "ijr++ " << IJR_VERSION << " (ijr-parse / ijr-compile / ijr-interpreter)\n";
             return 0;
         }
         if (a == "--help" || a == "-h") {

@@ -505,7 +505,7 @@ func main(args : array[str]) -> int:
             Usage()
             return 0
         else if a == "--version" or a == "-V":
-            printl("jip 0.6.0")
+            printl("jip 0.7.0")
             return 0
         else if a.size() > 0 and StartsWith(a, "-"):
             fprintf(stderr, "error: unknown option %s\n", a.c_str())
