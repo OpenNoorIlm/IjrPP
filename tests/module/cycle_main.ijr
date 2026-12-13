@@ -1,0 +1,10 @@
+` Mutual imports resolve to one merged program.
+import ijr::cycle_a
+import ijr::cycle_b
+
+func main() -> int:
+    CycleA aa
+    if aa.Combined() != 42: return 1
+    CycleB bb
+    if bb.value != 32: return 2
+    return 0

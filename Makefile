@@ -62,6 +62,7 @@ codegen: $(OUT)
 
 module: $(OUT)
 	./$(OUT) --resolve tests/module/imports.ijr
+	./$(OUT) --check tests/module/cycle_a.ijr
 	@echo "MODULE RESOLUTION OK"
 
 importmerge: $(OUT)
@@ -72,6 +73,9 @@ importmerge: $(OUT)
 	./$(OUT) --check tests/module/app.ijr; \
 	echo "=== merge + emit (grep for 'struct Math') ==="; \
 	./$(OUT) --emit-cpp tests/module/app.ijr | grep "struct Math"; \
+	echo "=== mutual imports (a <-> b) ==="; \
+	./ijr-compile tests/module/cycle_main.ijr -o /tmp/ijr_cycle >/dev/null; \
+	/tmp/ijr_cycle; \
 	echo "IMPORT MERGE OK"
 
 e2e: $(OUT)

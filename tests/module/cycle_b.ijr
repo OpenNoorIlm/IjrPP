@@ -1,0 +1,5 @@
+` cycle_b.ijr - imports cycle_a, which imports cycle_b back.
+import ijr::cycle_a
+
+class CycleB():
+    Public int value = 32

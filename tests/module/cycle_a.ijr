@@ -1,0 +1,8 @@
+` cycle_a.ijr - imports cycle_b, which imports cycle_a back.
+import ijr::cycle_b
+
+class CycleA():
+    Public int value = 10
+    Public func Combined(child: self) -> int:
+        CycleB bb
+        return self.value + bb.value

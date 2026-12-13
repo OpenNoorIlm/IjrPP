@@ -107,6 +107,8 @@ generics (value templates exist), reflection over types. *Started:
 
 **P6 - ABI and ecosystem.** Import cycles, header interop polish, stable ABI
 for the runtime, package catalog growth (the Python 3.14 stdlib port).
+*Import cycles done: mutual imports merge into one program
+(tests/module/cycle_*).*
 
 ## The rule for every change
 
