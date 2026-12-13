@@ -775,6 +775,23 @@ StmtPtr Parser::parse_statement() {
         a->value = parse_expr();
         return a;
     }
+    // $thread t = f(args)   start a thread
+    // $join t               wait for it
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "thread") {
+        advance(); advance();
+        prog->uses_thread = true;
+        auto t = std::make_unique<ThreadStmt>();
+        t->name = expect_ident("thread name").text;
+        expect(TokenKind::EQ, "=");
+        t->call = parse_expr();
+        return t;
+    }
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "join") {
+        advance(); advance();
+        auto j = std::make_unique<JoinStmt>();
+        j->name = expect_ident("thread name").text;
+        return j;
+    }
     // $DYN x = e  /  $ANY x = e   (explicit dynamic flavor)
     if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
         (peek(1).text == "DYN" || peek(1).text == "ANY")) {
@@ -1252,6 +1269,21 @@ void Parser::parse_callerr_args(std::vector<ExprPtr>& args) {
 }
 
 ExprPtr Parser::parse_primary() {
+    // $syscall(n, args...) - a direct kernel syscall.
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "syscall") {
+        advance(); advance();
+        prog->uses_syscall = true;
+        auto e = std::make_unique<SyscallExpr>();
+        expect(TokenKind::LPAREN, "(");
+        if (!check(TokenKind::RPAREN)) {
+            while (true) {
+                e->args.push_back(parse_expr());
+                if (!match(TokenKind::COMMA)) break;
+            }
+        }
+        expect(TokenKind::RPAREN, ")");
+        return e;
+    }
     // $lane - the wave64 lane id: i % 64 for the kernel's index parameter.
     if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "lane") {
         advance(); advance();

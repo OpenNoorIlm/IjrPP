@@ -112,6 +112,25 @@ std::string CodeGen::emit(Program& prog) {
         if (!f->template_params.empty()) template_funcs_.insert(f->name);
     // Preamble: forward declarations so fragments compile standalone.
     out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n#include <cmath>\n#include <functional>\n";
+    if (prog.uses_thread) out << "#include <thread>\n";
+    if (prog.uses_syscall) out << R"(
+// $syscall: the real syscall instruction on Linux x86-64 (no libc wrapper).
+#if defined(__x86_64__) && defined(__linux__)
+static inline long __ijr_syscall(long n, long a1 = 0, long a2 = 0, long a3 = 0, long a4 = 0, long a5 = 0, long a6 = 0) {
+    long ret;
+    register long r10 __asm__("r10") = a4;
+    register long r8 __asm__("r8") = a5;
+    register long r9 __asm__("r9") = a6;
+    __asm__ __volatile__("syscall" : "=a"(ret) : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9) : "rcx", "r11", "memory");
+    return ret;
+}
+#else
+#include <unistd.h>
+static inline long __ijr_syscall(long n, long a1 = 0, long a2 = 0, long a3 = 0, long a4 = 0, long a5 = 0, long a6 = 0) {
+    return ::syscall(n, a1, a2, a3, a4, a5, a6);
+}
+#endif
+)";
     if (prog.uses_dyn) out << "#include <variant>\n#include <type_traits>\n";
     if (prog.uses_any) out << "#include <any>\n#include <typeinfo>\n";
     if (prog.uses_big) out << "#include <type_traits>\n";
@@ -738,6 +757,16 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
             else if (fe->order != "seq_cst") throw std::runtime_error("unknown fence order '" + fe->order + "'");
             out << "__atomic_thread_fence(" << ord << ");\n";
         }
+        else if (auto* th = dynamic_cast<ThreadStmt*>(s.get())) {
+            auto* call = dynamic_cast<CallExpr*>(th->call.get());
+            if (!call) throw std::runtime_error("$thread needs a call expression");
+            out << "std::thread " << th->name << "(" << expr_str(*call->callee, false);
+            for (auto& a : call->args) out << ", " << expr_str(*a, false);
+            out << ");\n";
+        }
+        else if (auto* jn = dynamic_cast<JoinStmt*>(s.get())) {
+            out << jn->name << ".join();\n";
+        }
         else if (auto* at = dynamic_cast<AtomicStmt*>(s.get())) {
             std::string tgt = "(&(" + expr_str(*at->target, true) + "))";
             std::string val = expr_str(*at->value, true);
@@ -916,6 +945,14 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
             return callee + "(" + packed + ")";
         }
         return callee + "(" + exprs_csv(c->args) + ")";
+    }
+    if (auto* sc = dynamic_cast<SyscallExpr*>(&e)) {
+        std::string a = "__ijr_syscall(";
+        for (size_t i = 0; i < sc->args.size(); ++i) {
+            if (i) a += ", ";
+            a += expr_str(*sc->args[i], false);
+        }
+        return a + ")";
     }
     if (auto* al = dynamic_cast<AllocExpr*>(&e)) return "new " + type_to_str(al->type) + "()";
     if (auto* n = dynamic_cast<NewExpr*>(&e)) return "new " + type_to_str(n->type) + "(" + exprs_csv(n->args) + ")";

@@ -1,0 +1,17 @@
+` $thread / $join - real threads sharing state.
+` The compiled backend runs the call on an OS thread (std::thread); the
+` interpreter runs it synchronously, so both give the same final count.
+class Shared():
+    Public static int hits = 0
+
+func Bump(int(n)) -> nothing:
+    for (int i = 0; i < n; i++):
+        $atomic Shared::hits += 1
+
+func main() -> int:
+    $thread a = Bump(1000)
+    $thread b = Bump(1000)
+    $join a
+    $join b
+    if Shared::hits != 2000: return 1
+    return 0

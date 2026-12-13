@@ -106,6 +106,11 @@ void CallErrExpr::dump(int d) const {
     indent(d); std::cout << ")\n";
 }
 
+void SyscallExpr::dump(int d) const {
+    indent(d); std::cout << "(syscall\n";
+    for (auto& a : args) if (a) a->dump(d + 1);
+    indent(d); std::cout << ")\n";
+}
 void LambdaExpr::dump(int d) const {
     indent(d); std::cout << "(lambda |";
     for (size_t i = 0; i < params.size(); ++i) { if (i) std::cout << ", "; std::cout << params[i]; }
@@ -180,6 +185,12 @@ void DeleteStmt::dump(int d) const {
 }
 void BreakStmt::dump(int d) const { indent(d); std::cout << "(break)\n"; }
 void FenceStmt::dump(int d) const { indent(d); std::cout << "(fence " << order << ")\n"; }
+void ThreadStmt::dump(int d) const {
+    indent(d); std::cout << "(thread " << name << "\n";
+    if (call) call->dump(d + 1);
+    indent(d); std::cout << ")\n";
+}
+void JoinStmt::dump(int d) const { indent(d); std::cout << "(join " << name << ")\n"; }
 void AtomicStmt::dump(int d) const {
     indent(d); std::cout << "(atomic " << op << "\n";
     if (target) target->dump(d + 1);

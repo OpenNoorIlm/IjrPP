@@ -15,6 +15,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
+#include <unistd.h>
 #include <iostream>
 #include <memory>
 #include <sstream>
@@ -219,6 +221,9 @@ struct InterpImpl {
     Program* prog = nullptr;
     std::unordered_map<std::string, FuncDecl*> funcs;
     std::unordered_map<std::string, ClassDecl*> classes;
+    // Static class fields have real storage (Type::name -> value), shared by
+    // every access - required for counters and thread-shared state.
+    std::map<std::string, Value> staticFields;
     std::unordered_map<std::string, ErrorClassDecl*> eclasses;
     std::unordered_map<std::string, DataDecl*> datas;
     std::shared_ptr<Env> globals;
@@ -266,7 +271,13 @@ struct InterpImpl {
                 auto ci = classes.find(type);
                 if (ci != classes.end()) {
                     for (auto& f : ci->second->fields)
-                        if (f->name == member) return f->init ? eval(*f->init, env) : defaultForType(f->type);
+                        if (f->name == member) {
+                            if (!f->is_static) return f->init ? eval(*f->init, env) : defaultForType(f->type);
+                            auto it = staticFields.find(name);
+                            if (it == staticFields.end())
+                                it = staticFields.emplace(name, f->init ? eval(*f->init, globals) : defaultForType(f->type)).first;
+                            return it->second;
+                        }
                 }
             }
             auto fi = funcs.find(name);
@@ -326,6 +337,12 @@ struct InterpImpl {
         }
         if (auto* d = dynamic_cast<const DeleteStmt*>(&s)) { (void)d; return mkNull(); }
         if (dynamic_cast<const FenceStmt*>(&s)) return mkNull();   // single-threaded: nothing to order
+        if (auto* th = dynamic_cast<const ThreadStmt*>(&s)) {
+            Value v = eval(*th->call, env);       // single-threaded: run it now
+            env->declare(th->name, v);
+            return v;
+        }
+        if (dynamic_cast<const JoinStmt*>(&s)) return mkNull();    // already finished
         if (auto* at = dynamic_cast<const AtomicStmt*>(&s)) {
             if (at->op == "=") {
                 Value v = eval(*at->value, env);
@@ -893,11 +910,24 @@ struct InterpImpl {
                     Cell c = env->find(id->name);
                     if (c) { Value r; r.k = VK::Ref; r.ref = c; return r; }
                 }
+                // &obj.field - a reference into the object's field storage.
+                if (auto* m = dynamic_cast<const MemberExpr*>(x->operand.get())) {
+                    Value obj = eval(*m->obj, env);
+                    if (obj.k == VK::Object && obj.obj) {
+                        Value r; r.k = VK::Ref; r.ref = obj.obj->field(m->member); return r;
+                    }
+                }
             }
             return v;
         }
         if (auto* x = dynamic_cast<const TernaryExpr*>(&e))
             return truthy(eval(*x->cond, env)) ? eval(*x->then_e, env) : eval(*x->else_e, env);
+        if (auto* x = dynamic_cast<const SyscallExpr*>(&e)) {
+            std::vector<long long> a;
+            for (auto& arg : x->args) a.push_back(asInt(eval(*arg, env)));
+            while (a.size() < 7) a.push_back(0);
+            return mkInt(::syscall((long)a[0], (long)a[1], (long)a[2], (long)a[3], (long)a[4], (long)a[5], (long)a[6]));
+        }
         if (auto* x = dynamic_cast<const AssignExpr*>(&e)) {
             Value v = eval(*x->value, env);
             assign(*x->target, v, env);
@@ -1048,7 +1078,21 @@ struct InterpImpl {
     void assign(const Expr& target, Value v, std::shared_ptr<Env> env) {
         if (auto* id = dynamic_cast<const IdentExpr*>(&target)) {
             Cell c = env->find(id->name);
-            if (!c) { env->declare(id->name, v); return; }
+            if (!c) {
+                size_t p = id->name.find("::");
+                if (p != std::string::npos) {
+                    auto ci = classes.find(id->name.substr(0, p));
+                    std::string member = id->name.substr(p + 2);
+                    if (ci != classes.end())
+                        for (auto& f : ci->second->fields)
+                            if (f->name == member && f->is_static) {
+                                staticFields[id->name] = cloneValue(v);
+                                return;
+                            }
+                }
+                env->declare(id->name, v);
+                return;
+            }
             *c = cloneValue(v);
             return;
         }

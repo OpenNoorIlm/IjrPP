@@ -1,0 +1,8 @@
+` $syscall - a direct kernel syscall.
+` x86-64 Linux: 39 = getpid. Arguments are integers (buffer arguments need
+` an explicit pointer-to-integer cast on the compiled backend).
+func main() -> int:
+    int pid = $syscall(39)
+    if pid <= 0: return 1
+    if $syscall(39) != pid: return 2
+    return 0

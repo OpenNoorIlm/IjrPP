@@ -79,6 +79,7 @@ struct CallErrExpr: Expr { bool warning = false; TypeNode type; std::vector<Expr
 
 struct TupleExpr  : Expr { std::vector<ExprPtr> items; void dump(int d) const override; };  // (a, b, ...) -> std::make_tuple
 struct LambdaExpr : Expr { std::vector<std::string> params; std::vector<StmtPtr> body; void dump(int d) const override; };  // |x, y| expr or |x|: block
+struct SyscallExpr : Expr { std::vector<ExprPtr> args; void dump(int d) const override; };  // $syscall(n, args...)
 
 // ---------- Statements ----------
 struct Stmt;
@@ -122,6 +123,9 @@ struct ContinueStmt : Stmt {                                   void dump(int d) 
 // $fence[(order)] - memory fence; $atomic x += n / x -= n / x = n.
 struct FenceStmt  : Stmt { std::string order = "seq_cst";      void dump(int d) const override; };
 struct AtomicStmt : Stmt { ExprPtr target; std::string op; ExprPtr value; void dump(int d) const override; };
+// $thread t = f(args)  /  $join t
+struct ThreadStmt : Stmt { std::string name; ExprPtr call;   void dump(int d) const override; };
+struct JoinStmt   : Stmt { std::string name;                  void dump(int d) const override; };
 
 struct IfStmt : Stmt {
     ExprPtr cond;
@@ -272,6 +276,8 @@ struct Program {
     bool uses_any = false;   // any Any (std::any) dynamic value in the program
     bool uses_big = false;   // any IjrBig (arbitrary-width integer)
     bool uses_simd = false;  // any SIMD type / $SIMD declaration
+    bool uses_thread = false; // any $thread statement
+    bool uses_syscall = false; // any $syscall expression
     void dump() const;
 };
 

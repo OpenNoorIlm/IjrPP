@@ -178,6 +178,9 @@ func main() -> int:
     $volatile int* mmio = &reg
     $atomic reg += 1     ` lock-free read-modify-write (integer/pointer)
     $fence(acquire)      ` memory fence: acquire | release | acq_rel | seq_cst
+    $thread t = Work(1)  ` start a thread running Work(1)
+    $join t              ` wait for it
+    int pid = $syscall(39)  ` direct kernel syscall (x86-64 Linux: getpid)
 
     array[int] xs = [1, 2, 3]
     array[str] names = ["a", "b"]

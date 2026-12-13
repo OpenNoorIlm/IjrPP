@@ -70,7 +70,7 @@ These five rules decide every feature question for the language:
 | sections, linkage, exports | done (`$section("...")`, `$export` = C linkage + default visibility) |
 | calling conventions, naked functions | planned (`$cc(...)`, `$naked`) |
 | memory / execution fences | done (`$fence[(acquire\|release\|acq_rel\|seq_cst)]`) |
-| direct syscalls | planned (`$syscall(n, args...)`) |
+| direct syscalls | done (`$syscall(n, args...)`, raw `syscall` on x86-64 Linux) |
 | register-aware code | via `$kernel` lowering today |
 
 ## The route
@@ -90,7 +90,10 @@ what drivers, allocators and binary formats need. *Done: `$align(n)`,
 export.ijr).*
 
 **P3 - concurrency and hardware.** `$atomic` operations, `$fence`, `$thread`,
-direct `$syscall`. The primitive set an OS or driver needs.
+direct `$syscall`. The primitive set an OS or driver needs. *Done:
+`$atomic x += n`, `$fence[(order)]`, `$thread t = f(args)` / `$join t`
+(std::thread; the interpreter runs it synchronously), and
+`$syscall(n, args...)` (raw `syscall` on x86-64 Linux, libc elsewhere).*
 
 **P4 - exact instruction control.** `$insn` intrinsics with a per-backend
 mapping (CPU: C++ intrinsic / builtin; GPU: ISA dword), naked functions,
