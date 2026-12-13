@@ -827,7 +827,7 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
             out << "continue;\n";
         }
         else if (auto* i = dynamic_cast<IfStmt*>(s.get())) {
-            out << "if (" << expr_str(*i->cond, true) << ") {\n";
+            out << (i->is_comptime ? "if constexpr (" : "if (") << expr_str(*i->cond, true) << ") {\n";
             indent++; out << stmts_str(i->then_body); indent--;
             pad(); out << "}";
             if (!i->else_body.empty()) { out << " else {\n"; indent++; out << stmts_str(i->else_body); indent--; pad(); out << "}"; }

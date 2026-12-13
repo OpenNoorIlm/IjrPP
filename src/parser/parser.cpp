@@ -755,8 +755,14 @@ StmtPtr Parser::parse_statement() {
         return v;
     }
     // $comptime T x = e   (compile-time constant)
+    // $comptime if ...    (compile-time branch -> if constexpr)
     if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "comptime") {
         advance(); advance();
+        if (check(TokenKind::IF_KW)) {
+            auto s = parse_statement();
+            if (auto* i = dynamic_cast<IfStmt*>(s.get())) i->is_comptime = true;
+            return s;
+        }
         auto v = std::make_unique<VarDecl>();
         v->is_comptime = true;
         v->type = parse_type_ref(true);

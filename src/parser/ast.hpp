@@ -134,6 +134,7 @@ struct IfStmt : Stmt {
     ExprPtr cond;
     std::vector<StmtPtr> then_body;
     std::vector<StmtPtr> else_body;
+    bool is_comptime = false;   // $comptime if: if constexpr
     void dump(int d) const override;
 };
 

@@ -1,0 +1,15 @@
+` $comptime if - the branch is chosen at compile time (if constexpr).
+func main() -> int:
+    $comptime int w = 8
+    int r = 0
+    $comptime if w == 8:
+        r = 1
+    else:
+        r = 2
+    if r != 1: return 1
+    ` no else: the false branch is simply not taken
+    int n = 0
+    $comptime if w != 8:
+        n = 10
+    if n != 0: return 2
+    return 0

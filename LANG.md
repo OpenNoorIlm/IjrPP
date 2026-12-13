@@ -175,6 +175,8 @@ func main() -> int:
     $ANY y = "anything"  ` force Any
     $SIMD v := 7         ` SIMD binding (scalar broadcasts)
     $comptime int N = 4096  ` compile-time constant (constexpr)
+    $comptime if N > 1024:  ` compile-time branch (if constexpr on the compiled backend)
+        N = N / 2
     $volatile int reg = 0  ` volatile memory (MMIO, driver state)
     $volatile int* mmio = &reg
     $atomic reg += 1     ` lock-free read-modify-write (integer/pointer)
