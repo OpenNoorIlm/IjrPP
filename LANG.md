@@ -454,6 +454,7 @@ $move class Buffer():
 - `$bits(N)` - a bitfield of N bits; the declared type gives the signedness
   (an `int` 3-bit field holds -4..3), and the initializer is applied by the
   generated constructor
+- `$section("name")` - place a function or static field in a linker section
 
 Layout queries are compile-time, matching the compiled representation:
 `sizeof(T)`, `alignof(T)`, `offsetof(T, field)`.

@@ -373,6 +373,7 @@ void CodeGen::emit_class(ClassDecl& c) {
             continue;
         }
         std::string al = f->align > 0 ? "alignas(" + std::to_string(f->align) + ") " : std::string();
+        if (!f->section.empty()) al = "__attribute__((section(\"" + f->section + "\"))) " + al;
         if (f->bits > 0) {
             // C++17 bitfields cannot have default member initializers:
             // the zero/initial value is applied by the constructor below.
@@ -569,6 +570,9 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
         head = ret + " main(int argc, char** argv)";
     else
         head = (f.is_static ? "static " : std::string()) + ret + " " + cname + "(" + params + ")";
+    for (auto& d : f.decorators)
+        if (d.rfind("section(", 0) == 0)
+            head = "__attribute__((section(\"" + d.substr(8, d.size() - 9) + "\"))) " + head;
     if (!f.template_params.empty())
         line(template_str(f.template_params));
     if (f.risk_try) {

@@ -186,6 +186,7 @@ struct FieldDecl {
     bool is_signal = false;         // signal field -> ijr::Signal<T>
     int align = 0;                  // $align(N): alignment in bytes (0 = natural)
     int bits = 0;                   // $bits(N): bitfield width (0 = full field)
+    std::string section;            // $section("..."): linker section
     void dump(int d) const;
 };
 

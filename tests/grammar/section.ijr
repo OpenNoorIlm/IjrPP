@@ -1,0 +1,11 @@
+` $section: place functions and static data in named linker sections.
+$section(".ijr_test_text") func InTestSection() -> int:
+    return 7
+
+class Store():
+    Public static $section(".ijr_test_data") int counter = 0
+
+func main() -> int:
+    Store::counter = InTestSection()
+    if Store::counter != 7: return 1
+    return 0

@@ -290,6 +290,14 @@ void Parser::parse_top_decl() {
             advance(); advance();
             decors.push_back("kernel");
         } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
+                   peek(1).text == "section") {
+            // $section("name") func f(): place the symbol in a linker section.
+            advance(); advance();
+            expect(TokenKind::LPAREN, "(");
+            std::string sec = expect(TokenKind::STRING_LIT, "section name").text;
+            expect(TokenKind::RPAREN, ")");
+            decors.push_back("section(" + sec + ")");
+        } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
                    peek(1).text == "packed") {
             // $packed class C(): no padding between members.
             advance(); advance();
@@ -484,6 +492,13 @@ std::unique_ptr<FieldDecl> Parser::parse_field(Access acc) {
         advance(); advance();
         expect(TokenKind::LPAREN, "(");
         f->bits = std::stoi(expect(TokenKind::INT_LIT, "bit width").text);
+        expect(TokenKind::RPAREN, ")");
+    }
+    // $section("name"): place this member in a linker section.
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "section") {
+        advance(); advance();
+        expect(TokenKind::LPAREN, "(");
+        f->section = expect(TokenKind::STRING_LIT, "section name").text;
         expect(TokenKind::RPAREN, ")");
     }
     if (match(TokenKind::SIGNAL_KW)) {          // signal name: Type
