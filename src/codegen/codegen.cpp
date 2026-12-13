@@ -1376,7 +1376,37 @@ bool isInt(const TypeNode& t) {
     return t.names.size() == 1 && t.names[0] == "int";
 }
 
-// What an elementwise kernel computes: c[i] = f(a[i], b[i], s)
+bool inList(const std::string& s, const std::vector<std::string>& v) {
+    for (auto& x : v) if (x == s) return true;
+    return false;
+}
+
+std::string pname(const ParamNode& p) {
+    return (!p.name.empty() || p.group.empty()) ? p.name : p.group[0];
+}
+
+const BinaryExpr* asBin(const Expr* e, BinOp op) {
+    auto* b = dynamic_cast<const BinaryExpr*>(e);
+    return (b && b->op == op) ? b : nullptr;
+}
+
+const IndexExpr* asIndex(const Expr* e, const std::string& arr) {
+    auto* ix = dynamic_cast<const IndexExpr*>(e);
+    if (!ix) return nullptr;
+    auto* o = dynamic_cast<const IdentExpr*>(ix->obj.get());
+    return (o && o->name == arr) ? ix : nullptr;
+}
+
+// x * y  (both plain identifiers)
+bool isMulIdents(const Expr* e, const std::string& x, const std::string& y) {
+    auto* b = asBin(e, BinOp::Mul);
+    return b && sameIdent(b->l.get(), x) && sameIdent(b->r.get(), y);
+}
+
+// ============================================================
+//  Elementwise kernels: c[i] = f(a[i], b[i], s)
+// ============================================================
+
 enum class GpuOp { Copy, Add, MulScalar, Relu };
 
 struct GpuPlan {
@@ -1385,14 +1415,7 @@ struct GpuPlan {
     bool usesScalar = false;
 };
 
-bool inList(const std::string& s, const std::vector<std::string>& v) {
-    for (auto& x : v) if (x == s) return true;
-    return false;
-}
-
-// A kernel is one assignment c[i] = <expr over a[i], b[i], s>.
 bool matchKernel(FuncDecl& f, GpuPlan& plan) {
-    auto pname = [](const ParamNode& p) { return (!p.name.empty() || p.group.empty()) ? p.name : p.group[0]; };
     std::vector<std::string> arrays, floats;
     std::string idx;
     for (auto& p : f.params) {
@@ -1411,7 +1434,6 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
     auto* dsrc = dynamic_cast<IdentExpr*>(dst->obj.get());
     if (!dsrc || !inList(dsrc->name, arrays)) return false;
 
-    // an indexed read of a float array param at [i]
     auto arrIndex = [&](const Expr* e, std::string& nm) -> bool {
         auto* ix = dynamic_cast<const IndexExpr*>(e);
         if (!ix || !sameIdent(ix->index.get(), idx)) return false;
@@ -1452,7 +1474,6 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
         return false;
     }
     if (auto* ter = dynamic_cast<TernaryExpr*>(as->value.get())) {
-        // a[i] > 0 ? a[i] : 0   (relu)
         auto* cond = dynamic_cast<BinaryExpr*>(ter->cond.get());
         if (!cond || cond->op != BinOp::Gt) return false;
         if (!arrIndex(cond->l.get(), x) || !isZero(cond->r.get())) return false;
@@ -1461,7 +1482,6 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
         plan.op = GpuOp::Relu;
         return true;
     }
-    // plain copy: c[i] = a[i]
     if (arrIndex(as->value.get(), x)) {
         plan.op = GpuOp::Copy;
         return true;
@@ -1469,45 +1489,196 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
     return false;
 }
 
-// (dword, what it is) - signed on output so the module is valid Ijr source.
+// ============================================================
+//  Matmul: one dispatch per row of C, one lane per column.
+//    $kernel func matmul(array[float](a), array[float](b),
+//                        ref array[float](c), int(inner), int(cols),
+//                        int(row), int(i)) -> nothing:
+//        float acc = 0.0
+//        for (int k = 0; k < inner; k++):
+//            acc = acc + a[row * inner + k] * b[k * cols + i]
+//        c[row * cols + i] = acc
+// ============================================================
+
+struct MatmulPlan {};
+
+bool matchMatmul(FuncDecl& f) {
+    if (f.params.size() != 7) return false;
+    std::vector<std::string> ar, in;
+    for (auto& p : f.params) {
+        if (isFloatArray(p.type)) ar.push_back(pname(p));
+        else if (isInt(p.type)) in.push_back(pname(p));
+        else return false;
+    }
+    if (ar.size() != 3 || in.size() != 4) return false;
+    const std::string& A = ar[0], B = ar[1], C = ar[2];
+    const std::string& inner = in[0], cols = in[1], row = in[2], i = in[3];
+    if (f.body.size() != 3) return false;
+
+    auto* acc = dynamic_cast<VarDecl*>(f.body[0].get());
+    if (!acc || acc->name != "acc" || !acc->init) return false;
+    auto* zero = dynamic_cast<const FloatLit*>(acc->init.get());
+    if (!zero || zero->value != 0.0) return false;
+
+    auto* fs = dynamic_cast<ForStmt*>(f.body[1].get());
+    if (!fs || !fs->init || fs->init->name != "k" || fs->inc_op != IncOp::Inc) return false;
+    if (!fs->init->init || !dynamic_cast<const IntLit*>(fs->init->init.get())) return false;
+    auto* cond = asBin(fs->cond.get(), BinOp::Lt);
+    if (!cond || !sameIdent(cond->l.get(), "k") || !sameIdent(cond->r.get(), inner)) return false;
+    if (fs->body.size() != 1) return false;
+    auto* es = dynamic_cast<ExprStmt*>(fs->body[0].get());
+    if (!es || !es->expr) return false;
+    auto* as = dynamic_cast<AssignExpr*>(es->expr.get());
+    if (!as || !sameIdent(as->target.get(), "acc")) return false;
+    auto* add = asBin(as->value.get(), BinOp::Add);
+    if (!add || !sameIdent(add->l.get(), "acc")) return false;
+    auto* mul = asBin(add->r.get(), BinOp::Mul);
+    if (!mul) return false;
+    auto* ia = asIndex(mul->l.get(), A);
+    if (!ia) return false;
+    auto* iaIdx = asBin(ia->index.get(), BinOp::Add);
+    if (!iaIdx || !isMulIdents(iaIdx->l.get(), row, inner) || !sameIdent(iaIdx->r.get(), "k")) return false;
+    auto* ib = asIndex(mul->r.get(), B);
+    if (!ib) return false;
+    auto* ibIdx = asBin(ib->index.get(), BinOp::Add);
+    if (!ibIdx || !isMulIdents(ibIdx->l.get(), "k", cols) || !sameIdent(ibIdx->r.get(), i)) return false;
+
+    auto* es3 = dynamic_cast<ExprStmt*>(f.body[2].get());
+    if (!es3 || !es3->expr) return false;
+    auto* as3 = dynamic_cast<AssignExpr*>(es3->expr.get());
+    if (!as3 || !sameIdent(as3->value.get(), "acc")) return false;
+    auto* ic = asIndex(as3->target.get(), C);
+    if (!ic) return false;
+    auto* icIdx = asBin(ic->index.get(), BinOp::Add);
+    if (!icIdx || !isMulIdents(icIdx->l.get(), row, cols) || !sameIdent(icIdx->r.get(), i)) return false;
+    return true;
+}
+
+// ============================================================
+//  ISA assembly with patch points and branch fixups.
+// ============================================================
+
 struct GpuW { unsigned v; const char* note; };
 
-std::vector<GpuW> buildIsa(const GpuPlan& plan) {
-    std::vector<GpuW> isa;
-    static const char* movNotes[7][2] = {
-        {"s_mov_b32 s0, a_lo", "a_lo"}, {"s_mov_b32 s1, a_hi", "a_hi"},
-        {"s_mov_b32 s2, b_lo", "b_lo"}, {"s_mov_b32 s3, b_hi", "b_hi"},
-        {"s_mov_b32 s4, c_lo", "c_lo"}, {"s_mov_b32 s5, c_hi", "c_hi"},
-        {"s_mov_b32 s6, scalar", "scalar"},
+struct GpuAsm {
+    std::vector<GpuW> w;
+    std::vector<std::pair<std::string, int>> patches;   // operand name -> dword index
+    std::vector<std::pair<std::string, int>> labels;    // label -> dword index
+    std::vector<std::pair<int, std::string>> fixups;    // branch dword index -> label
+
+    void emit(unsigned v, const char* note = "") { w.push_back({v, note}); }
+    void mark(const std::string& name) { patches.push_back({name, (int)w.size()}); }
+    void label(const std::string& name) { labels.push_back({name, (int)w.size()}); }
+    void branch(unsigned base, const char* note, const std::string& target) {
+        fixups.push_back({(int)w.size(), target});
+        w.push_back({base, note});
+    }
+    int labelAt(const std::string& name) const {
+        for (auto& l : labels) if (l.first == name) return l.second;
+        return -1;
+    }
+    void resolve() {
+        for (auto& fx : fixups) {
+            int off = labelAt(fx.second) - (fx.first + 1);
+            w[fx.first].v = (w[fx.first].v & 0xFFFF0000u) | (unsigned(off) & 0xFFFFu);
+        }
+    }
+};
+
+// The shared prologue: s_mov pairs for the operands, then the lane id.
+void prologue(GpuAsm& g, const std::vector<std::string>& ops) {
+    static const char* movNotes[9] = {
+        "s_mov_b32 s0, a_lo", "s_mov_b32 s1, a_hi", "s_mov_b32 s2, b_lo",
+        "s_mov_b32 s3, b_hi", "s_mov_b32 s4, c_lo", "s_mov_b32 s5, c_hi",
+        "s_mov_b32 s6, scalar", "s_mov_b32 s7, cols", "s_mov_b32 s8, row",
     };
-    // The full prologue is always emitted so the patch indices below are fixed.
     for (int s = 0; s < 7; ++s) {
-        isa.push_back({0xBE8000FFu | (unsigned(s) << 16), movNotes[s][0]});
-        isa.push_back({0, movNotes[s][1]});
+        g.emit(0xBE8000FFu | (unsigned(s) << 16), movNotes[s]);
+        g.mark(ops[s]);
+        g.emit(0);
     }
-    isa.push_back({0xD28C0000, "v_mbcnt_lo_u32_b32 v0, -1, 0"});
-    isa.push_back({0x000100C1, ""});
-    isa.push_back({0xD28D0000, "v_mbcnt_hi_u32_b32 v0, -1, v0"});
-    isa.push_back({0x000200C1, ""});
-    isa.push_back({0x24000082, "v_lshlrev_b32 v0, 2, v0"});
-    isa.push_back({0xDC508000, "global_load_dword v1, v0, s[0:1]"});
-    isa.push_back({0x01000000, ""});
+    g.emit(0xD28C0000, "v_mbcnt_lo_u32_b32 v0, -1, 0");
+    g.emit(0x000100C1);
+    g.emit(0xD28D0000, "v_mbcnt_hi_u32_b32 v0, -1, v0");
+    g.emit(0x000200C1);
+    g.emit(0x24000082, "v_lshlrev_b32 v0, 2, v0");
+}
+
+void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
+    prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
+    g.emit(0xDC508000, "global_load_dword v1, v0, s[0:1]");
+    g.emit(0x01000000);
     if (plan.usesB) {
-        isa.push_back({0xDC508000, "global_load_dword v2, v0, s[2:3]"});
-        isa.push_back({0x02020000, ""});
+        g.emit(0xDC508000, "global_load_dword v2, v0, s[2:3]");
+        g.emit(0x02020000);
     }
-    isa.push_back({0xBF8C0F70, "s_waitcnt vmcnt(0)"});
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
     switch (plan.op) {
         case GpuOp::Copy: break;
-        case GpuOp::Add: isa.push_back({0x02020501, "v_add_f32 v1, v1, v2"}); break;
-        case GpuOp::MulScalar: isa.push_back({0x0A020206, "v_mul_f32 v1, s6, v1"}); break;
-        case GpuOp::Relu: isa.push_back({0x16020280, "v_max_f32 v1, 0, v1"}); break;
+        case GpuOp::Add: g.emit(0x02020501, "v_add_f32 v1, v1, v2"); break;
+        case GpuOp::MulScalar: g.emit(0x0A020206, "v_mul_f32 v1, s6, v1"); break;
+        case GpuOp::Relu: g.emit(0x16020280, "v_max_f32 v1, 0, v1"); break;
     }
-    isa.push_back({0xDC708000, "global_store_dword v0, v1, s[4:5]"});
-    isa.push_back({0x00040100, ""});
-    isa.push_back({0xBF8C0F70, "s_waitcnt vmcnt(0)"});
-    isa.push_back({0xBF810000, "s_endpgm"});
-    return isa;
+    g.emit(0xDC708000, "global_store_dword v0, v1, s[4:5]");
+    g.emit(0x00040100);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xBF810000, "s_endpgm");
+}
+
+void buildMatmul(GpuAsm& g) {
+    // s[0:1]=a, s[2:3]=b, s[4:5]=c, s6=inner, s7=cols, s8=row.
+    // v0 = lane*4, v1 = acc, v2 = k left, v3 = a offset, v4 = b offset,
+    // v5/v6 = loaded values, v7 = cols*4.
+    for (int s = 0; s < 9; ++s) {
+        static const char* notes[9] = {
+            "s_mov_b32 s0, a_lo", "s_mov_b32 s1, a_hi", "s_mov_b32 s2, b_lo",
+            "s_mov_b32 s3, b_hi", "s_mov_b32 s4, c_lo", "s_mov_b32 s5, c_hi",
+            "s_mov_b32 s6, inner", "s_mov_b32 s7, cols", "s_mov_b32 s8, row",
+        };
+        static const char* ops[9] = {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "x0", "x1", "x2"};
+        g.emit(0xBE8000FFu | (unsigned(s) << 16), notes[s]);
+        g.mark(ops[s]);
+        g.emit(0);
+    }
+    g.emit(0xD28C0000, "v_mbcnt_lo_u32_b32 v0, -1, 0");
+    g.emit(0x000100C1);
+    g.emit(0xD28D0000, "v_mbcnt_hi_u32_b32 v0, -1, v0");
+    g.emit(0x000200C1);
+    g.emit(0x24000082, "v_lshlrev_b32 v0, 2, v0");
+    g.emit(0x7E040206, "v_mov_b32 v2, s6");            // k left = inner
+    g.emit(0x7E0E0207, "v_mov_b32 v7, s7");
+    g.emit(0x240E0E82, "v_lshlrev_b32 v7, 2, v7");     // cols*4
+    g.emit(0x7E060208, "v_mov_b32 v3, s8");
+    g.emit(0x10060606, "v_mul_u32_u24 v3, s6, v3");     // row*inner
+    g.emit(0x24060682, "v_lshlrev_b32 v3, 2, v3");     // a offset bytes
+    g.emit(0x7E080300, "v_mov_b32 v4, v0");            // b offset = lane*4
+    g.emit(0x7E020280, "v_mov_b32 v1, 0");             // acc
+    g.emit(0xBF068006, "s_cmp_eq_u32 s6, 0");
+    g.branch(0xBF850000, "s_cbranch_scc1 done", "done");
+    g.label("kloop");
+    g.emit(0xDC508000, "global_load_dword v5, v3, s[0:1]");
+    g.emit(0x05000003);
+    g.emit(0xDC508000, "global_load_dword v6, v4, s[2:3]");
+    g.emit(0x06020004);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xD1CB0001, "v_fma_f32 v1, v5, v6, v1");
+    g.emit(0x04060D05);
+    g.emit(0x68060684, "v_add_u32 v3, 4, v3");
+    g.emit(0x68080907, "v_add_u32 v4, v7, v4");
+    g.emit(0xD1350002, "v_sub_u32 v2, v2, 1");
+    g.emit(0x00010302);
+    g.emit(0x7D9A0480, "v_cmp_ne_u32 vcc, 0, v2");
+    g.branch(0xBF870000, "s_cbranch_vccnz kloop", "kloop");
+    g.label("done");
+    g.emit(0x7E060208, "v_mov_b32 v3, s8");
+    g.emit(0x10060607, "v_mul_u32_u24 v3, s7, v3");     // row*cols
+    g.emit(0x24060682, "v_lshlrev_b32 v3, 2, v3");
+    g.emit(0x68060700, "v_add_u32 v3, v0, v3");
+    g.emit(0xDC708000, "global_store_dword v3, v1, s[4:5]");
+    g.emit(0x00040103);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xBF810000, "s_endpgm");
+    g.resolve();
 }
 
 } // namespace
@@ -1515,18 +1686,9 @@ std::vector<GpuW> buildIsa(const GpuPlan& plan) {
 std::string emit_gpu_kernels(Program& prog) {
     std::ostringstream out;
     bool header = false;
-    for (auto& f : prog.free_funcs) {
-        bool kernel = false;
-        for (auto& d : f->decorators)
-            if (d == "kernel") kernel = true;
-        if (!kernel) continue;
-        GpuPlan plan;
-        if (!matchKernel(*f, plan)) {
-            out << "` $kernel " << f->name << ": no GPU lowering yet\n";
-            continue;
-        }
+    auto emitFunc = [&](const std::string& name, GpuAsm& g) {
         if (!header) {
-            out << "` Addresses (lo/hi dwords) and the scalar operand for lowered kernels.\n";
+            out << "` Addresses (lo/hi dwords) and scalar operands for lowered kernels.\n";
             out << "class IsaAddr():\n";
             out << "    Public int a_lo = 0\n";
             out << "    Public int a_hi = 0\n";
@@ -1535,35 +1697,46 @@ std::string emit_gpu_kernels(Program& prog) {
             out << "    Public int c_lo = 0\n";
             out << "    Public int c_hi = 0\n";
             out << "    Public int scalar = 0\n";
+            out << "    Public int x0 = 0\n";
+            out << "    Public int x1 = 0\n";
+            out << "    Public int x2 = 0\n";
             out << "\n";
             header = true;
         }
-        std::vector<GpuW> isa = buildIsa(plan);
-        out << "` generated from $kernel " << f->name << " by `ijr-compile --emit-gpu` - do not edit.\n";
-        out << "` GCN ISA (gfx9, wave64, one lane per element).\n";
-        out << "` s[0:1] = a, s[2:3] = b, s[4:5] = c, s6 = scalar.\n";
-        out << "func Isa_" << f->name << "(IsaAddr(at)) -> array[int]:\n";
+        out << "` generated from $kernel " << name << " by `ijr-compile --emit-gpu` - do not edit.\n";
+        out << "` GCN ISA (gfx9, wave64).\n";
+        out << "func Isa_" << name << "(IsaAddr(at)) -> array[int]:\n";
         out << "    array[int] shader = [";
-        for (size_t i = 0; i < isa.size(); ++i) {
+        for (size_t i = 0; i < g.w.size(); ++i) {
             if (i) out << ", ";
-            long long v = (long long)(int)(unsigned)isa[i].v;
-            if (isa[i].v == 0) out << "0";
+            long long v = (long long)(int)(unsigned)g.w[i].v;
+            if (g.w[i].v == 0) out << "0";
             else out << v;
         }
         out << "]\n";
-        // the emitter knows exactly where the operands live: it patches them itself
-        out << "    shader[1] = at.a_lo\n";
-        out << "    shader[3] = at.a_hi\n";
-        out << "    shader[5] = at.b_lo\n";
-        out << "    shader[7] = at.b_hi\n";
-        out << "    shader[9] = at.c_lo\n";
-        out << "    shader[11] = at.c_hi\n";
-        out << "    shader[13] = at.scalar\n";
+        for (auto& p : g.patches)
+            out << "    shader[" << p.second << "] = at." << p.first << "\n";
         out << "    return shader\n";
-        // per-instruction notes
-        for (auto& w : isa)
-            if (w.note[0] && w.v != 0)
+        for (auto& w : g.w)
+            if (w.note && w.note[0] && w.v != 0)
                 out << "` " << w.note << "\n";
+    };
+    for (auto& f : prog.free_funcs) {
+        bool kernel = false;
+        for (auto& d : f->decorators)
+            if (d == "kernel") kernel = true;
+        if (!kernel) continue;
+        GpuPlan plan;
+        GpuAsm g;
+        if (matchKernel(*f, plan)) {
+            buildElementwise(g, plan);
+            emitFunc(f->name, g);
+        } else if (matchMatmul(*f)) {
+            buildMatmul(g);
+            emitFunc(f->name, g);
+        } else {
+            out << "` $kernel " << f->name << ": no GPU lowering yet\n";
+        }
     }
     return out.str();
 }

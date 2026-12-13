@@ -356,7 +356,7 @@ amd-gpu: ijr-compile sdk/gen_kernels.ijr
 kernel-test: ijr-compile
 	@set -e; out=$$(./ijr-compile tests/grammar/kernel.ijr --emit-gpu); \
 	! echo "$$out" | grep -q "no GPU lowering"; \
-	for k in vecadd copy scale relu; do echo "$$out" | grep -q "func Isa_$$k("; done; \
+	for k in vecadd copy scale relu matmul; do echo "$$out" | grep -q "func Isa_$$k("; done; \
 	echo "$$out" | grep -q "global_store_dword"; \
 	echo "$$out" | grep -q "s_endpgm"; \
 	echo "KERNEL LOWERING OK"

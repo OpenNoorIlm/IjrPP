@@ -88,7 +88,7 @@ func Fail() -> array[float]:
     array[float] none
     return none
 
-func GpuMap(str(kind), array[float](inA), array[float](inB)) -> array[float]:
+func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args)) -> array[float]:
     int fd = open("/dev/dri/renderD128", O_RDWR)
     if fd < 0:
         printl("cannot open /dev/dri/renderD128")
@@ -131,9 +131,12 @@ func GpuMap(str(kind), array[float](inA), array[float](inB)) -> array[float]:
     __u64 zero = 0
     memcpy(fenceMap, &zero, 8)
     memcpy(outMap, &zero, 8)
-    memcpy(aMap, &inA[0], 256)
-    if inB.size() >= 64:
-        memcpy(bMap, &inB[0], 256)
+    int na = inA.size()
+    if na > 64: na = 64
+    if na > 0: memcpy(aMap, &inA[0], na * 4)
+    int nb = inB.size()
+    if nb > 64: nb = 64
+    if nb > 0: memcpy(bMap, &inB[0], nb * 4)
 
     ` ---- map into the GPU address space ----
     int align = dev.virtual_address_alignment
@@ -186,6 +189,11 @@ func GpuMap(str(kind), array[float](inA), array[float](inB)) -> array[float]:
         memcpy(&sbits, &sv, 4)
         at.scalar = sbits
         shader = Isa_scale(at)
+    else if kind == "matmul":
+        at.x0 = args[0]   ` inner
+        at.x1 = args[1]   ` cols
+        at.x2 = args[2]   ` row (re-patched per dispatch)
+        shader = Isa_matmul(at)
     else:
         return Fail()
     for (int i = shader.size(); i < 64; i++):
@@ -194,7 +202,10 @@ func GpuMap(str(kind), array[float](inA), array[float](inB)) -> array[float]:
 
     ` ---- the IB ----
     array[int] ib
-    EmitSetSh(ib, 516, [0, 0, 0, 64, 1, 1])   ` start xyz, 64x1x1 threads
+    int threads = 64
+    if kind == "matmul":
+        threads = args[1]   ` one lane per column
+    EmitSetSh(ib, 516, [0, 0, 0, threads, 1, 1])   ` start xyz, threads x1x1
     EmitSetSh(ib, 524, [int(shaderVa / 256), int(shaderVa / 1099511627776)])   ` PGM_LO/HI
     EmitSetSh(ib, 530, [2097217, 0])            ` PGM_RSRC1 (8 VGPRs, 16 SGPRs, DX10 clamp), RSRC2
     EmitSetSh(ib, 533, [0])                     ` RESOURCE_LIMITS
@@ -236,73 +247,82 @@ func GpuMap(str(kind), array[float](inA), array[float](inB)) -> array[float]:
     int boList = 0
     memcpy(&boList, &bolist, 4)
 
-    ` ---- submit ----
-    drm_amdgpu_cs_chunk_ib ibdata
-    memset(&ibdata, 0, sizeof(ibdata))
-    ibdata.va_start = va
-    ibdata.ib_bytes = ib.size() * 4
-    ibdata.ip_type = AMDGPU_HW_IP_GFX
-    ibdata.ip_instance = 0
-    ibdata.ring = 0
-    drm_amdgpu_cs_chunk_fence fencedata
-    memset(&fencedata, 0, sizeof(fencedata))
-    fencedata.handle = fenceHandle
-    fencedata.offset = 0
-    drm_amdgpu_cs_chunk ibchunk
-    memset(&ibchunk, 0, sizeof(ibchunk))
-    ibchunk.chunk_id = AMDGPU_CHUNK_ID_IB
-    ibchunk.length_dw = sizeof(ibdata) / 4
-    ibchunk.chunk_data = uintptr_t(&ibdata)
-    drm_amdgpu_cs_chunk fencechunk
-    memset(&fencechunk, 0, sizeof(fencechunk))
-    fencechunk.chunk_id = AMDGPU_CHUNK_ID_FENCE
-    fencechunk.length_dw = sizeof(fencedata) / 4
-    fencechunk.chunk_data = uintptr_t(&fencedata)
-    array[__u64] chunks
-    chunks.push_back(uintptr_t(&ibchunk))
-    chunks.push_back(uintptr_t(&fencechunk))
+    ` ---- submit: one dispatch per row for matmul ----
+    int passes = 1
+    if kind == "matmul":
+        passes = args[2]
+    for (int pass = 0; pass < passes; pass++):
+        if kind == "matmul":
+            at.x2 = pass
+            shader = Isa_matmul(at)
+            memcpy(shMap, &shader[0], shader.size() * 4)
+        ` ---- submit ----
+        drm_amdgpu_cs_chunk_ib ibdata
+        memset(&ibdata, 0, sizeof(ibdata))
+        ibdata.va_start = va
+        ibdata.ib_bytes = ib.size() * 4
+        ibdata.ip_type = AMDGPU_HW_IP_GFX
+        ibdata.ip_instance = 0
+        ibdata.ring = 0
+        drm_amdgpu_cs_chunk_fence fencedata
+        memset(&fencedata, 0, sizeof(fencedata))
+        fencedata.handle = fenceHandle
+        fencedata.offset = 0
+        drm_amdgpu_cs_chunk ibchunk
+        memset(&ibchunk, 0, sizeof(ibchunk))
+        ibchunk.chunk_id = AMDGPU_CHUNK_ID_IB
+        ibchunk.length_dw = sizeof(ibdata) / 4
+        ibchunk.chunk_data = uintptr_t(&ibdata)
+        drm_amdgpu_cs_chunk fencechunk
+        memset(&fencechunk, 0, sizeof(fencechunk))
+        fencechunk.chunk_id = AMDGPU_CHUNK_ID_FENCE
+        fencechunk.length_dw = sizeof(fencedata) / 4
+        fencechunk.chunk_data = uintptr_t(&fencedata)
+        array[__u64] chunks
+        chunks.push_back(uintptr_t(&ibchunk))
+        chunks.push_back(uintptr_t(&fencechunk))
 
-    drm_amdgpu_cs cs
-    memset(&cs, 0, sizeof(cs))
-    drm_amdgpu_cs_in csin
-    memset(&csin, 0, sizeof(csin))
-    csin.ctx_id = ctxId
-    csin.bo_list_handle = boList
-    csin.num_chunks = chunks.size()
-    csin.chunks = uintptr_t(&chunks[0])
-    memcpy(&cs, &csin, sizeof(csin))
-    if ioctl(fd, DRM_IOCTL_AMDGPU_CS, &cs) != 0:
-        printl("cs submit failed: errno ", errno)
-        return Fail()
-    __u64 csFence = 0
-    memcpy(&csFence, &cs, 8)
+        drm_amdgpu_cs cs
+        memset(&cs, 0, sizeof(cs))
+        drm_amdgpu_cs_in csin
+        memset(&csin, 0, sizeof(csin))
+        csin.ctx_id = ctxId
+        csin.bo_list_handle = boList
+        csin.num_chunks = chunks.size()
+        csin.chunks = uintptr_t(&chunks[0])
+        memcpy(&cs, &csin, sizeof(csin))
+        if ioctl(fd, DRM_IOCTL_AMDGPU_CS, &cs) != 0:
+            printl("cs submit failed: errno ", errno)
+            return Fail()
+        __u64 csFence = 0
+        memcpy(&csFence, &cs, 8)
 
-    ` ---- wait ----
-    timespec ts
-    clock_gettime(CLOCK_MONOTONIC, &ts)
-    __u64 timeout = __u64(ts.tv_sec) * 1000000000 + __u64(ts.tv_nsec) + 5000000000
-    drm_amdgpu_wait_cs waitArgs
-    memset(&waitArgs, 0, sizeof(waitArgs))
-    drm_amdgpu_wait_cs_in waitin
-    memset(&waitin, 0, sizeof(waitin))
-    waitin.handle = csFence
-    waitin.timeout = timeout
-    waitin.ip_type = AMDGPU_HW_IP_GFX
-    waitin.ip_instance = 0
-    waitin.ring = 0
-    waitin.ctx_id = ctxId
-    memcpy(&waitArgs, &waitin, sizeof(waitin))
-    if ioctl(fd, DRM_IOCTL_AMDGPU_WAIT_CS, &waitArgs) != 0:
-        printl("wait cs failed: errno ", errno)
-        return Fail()
-    __u64 status = 0
-    memcpy(&status, &waitArgs, 8)
-    __u64 seq = 0
-    memcpy(&seq, fenceMap, 8)
-    printl("dispatch fence: ", seq)
-    if status != 0 or seq == 0:
-        printl("dispatch did not complete")
-        return Fail()
+        ` ---- wait ----
+        timespec ts
+        clock_gettime(CLOCK_MONOTONIC, &ts)
+        __u64 timeout = __u64(ts.tv_sec) * 1000000000 + __u64(ts.tv_nsec) + 5000000000
+        drm_amdgpu_wait_cs waitArgs
+        memset(&waitArgs, 0, sizeof(waitArgs))
+        drm_amdgpu_wait_cs_in waitin
+        memset(&waitin, 0, sizeof(waitin))
+        waitin.handle = csFence
+        waitin.timeout = timeout
+        waitin.ip_type = AMDGPU_HW_IP_GFX
+        waitin.ip_instance = 0
+        waitin.ring = 0
+        waitin.ctx_id = ctxId
+        memcpy(&waitArgs, &waitin, sizeof(waitin))
+        if ioctl(fd, DRM_IOCTL_AMDGPU_WAIT_CS, &waitArgs) != 0:
+            printl("wait cs failed: errno ", errno)
+            return Fail()
+        __u64 status = 0
+        memcpy(&status, &waitArgs, 8)
+        __u64 seq = 0
+        memcpy(&seq, fenceMap, 8)
+        printl("dispatch fence: ", seq)
+        if status != 0 or seq == 0:
+            printl("dispatch did not complete")
+            return Fail()
     array[float] cvec
     cvec.resize(64)
     memcpy(&cvec[0], outMap, 256)
@@ -342,7 +362,8 @@ func GpuVecaddT(Tensor(a), Tensor(b)) -> Tensor:
     for (int i = 0; i < a.size(); i++):
         av.push_back(a.get(i))
         bv.push_back(b.get(i))
-    array[float] c = GpuMap("vecadd", av, bv)
+    array[int] noargs
+    array[float] c = GpuMap("vecadd", av, bv, noargs)
     Tensor t
     t.resize(c.size())
     for (int i = 0; i < c.size(); i++):

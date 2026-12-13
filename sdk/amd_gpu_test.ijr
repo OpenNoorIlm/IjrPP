@@ -2,7 +2,7 @@
 import ijr::amd_gpu
 
 func Check(str(name), array[float](got), array[float](want)) -> int:
-    if got.size() != want.size():
+    if got.size() < want.size():
         printl(name, ": dispatch failed")
         return 1
     for (int i = 0; i < want.size(); i++):
@@ -12,6 +12,7 @@ func Check(str(name), array[float](got), array[float](want)) -> int:
     return 0
 
 func main() -> int:
+    array[int] noargs
     array[float] a
     array[float] b
     array[float] want
@@ -19,10 +20,10 @@ func main() -> int:
         a.push_back(float(i))
         b.push_back(float(i * 2))
         want.push_back(float(i * 3))
-    if Check("vecadd", GpuMap("vecadd", a, b), want) != 0: return 2
+    if Check("vecadd", GpuMap("vecadd", a, b, noargs), want) != 0: return 2
 
     ` copy: c[i] = a[i]
-    if Check("copy", GpuMap("copy", a, b), a) != 0: return 3
+    if Check("copy", GpuMap("copy", a, b, noargs), a) != 0: return 3
 
     ` relu: c[i] = max(a[i], 0) - feed it negative values
     array[float] neg
@@ -30,7 +31,7 @@ func main() -> int:
     for (int i = 0; i < 64; i++):
         neg.push_back(float(i) - 32.0)
         wantRelu.push_back(i < 32 ? 0.0 : float(i) - 32.0)
-    if Check("relu", GpuMap("relu", neg, b), wantRelu) != 0: return 4
+    if Check("relu", GpuMap("relu", neg, b, noargs), wantRelu) != 0: return 4
 
     ` scale: c[i] = 2.5 * a[i]  (the scalar arrives in b[0])
     array[float] sb
@@ -40,7 +41,27 @@ func main() -> int:
     array[float] wantScale
     for (int i = 0; i < 64; i++):
         wantScale.push_back(2.5 * float(i))
-    if Check("scale", GpuMap("scale", a, sb), wantScale) != 0: return 5
+    if Check("scale", GpuMap("scale", a, sb, noargs), wantScale) != 0: return 5
 
-    printl("amd gpu backend ok (vecadd, copy, relu, scale)")
+    ` matmul: C(3x5) = A(3x4) * B(4x5) - one dispatch per row, one lane per column
+    int rows = 3
+    int inner = 4
+    int cols = 5
+    array[float] ma
+    array[float] mb
+    for (int i = 0; i < rows * inner; i++):
+        ma.push_back(float(i + 1))
+    for (int i = 0; i < inner * cols; i++):
+        mb.push_back(float(i + 1))
+    array[float] wantM
+    for (int r = 0; r < rows; r++):
+        for (int c = 0; c < cols; c++):
+            float acc = 0.0
+            for (int k = 0; k < inner; k++):
+                acc = acc + ma[r * inner + k] * mb[k * cols + c]
+            wantM.push_back(acc)
+    array[int] margs = [inner, cols, rows]
+    if Check("matmul", GpuMap("matmul", ma, mb, margs), wantM) != 0: return 6
+
+    printl("amd gpu backend ok (vecadd, copy, relu, scale, matmul)")
     return 0
