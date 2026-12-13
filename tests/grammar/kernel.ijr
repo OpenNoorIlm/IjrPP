@@ -11,6 +11,16 @@ $kernel func scale(array[float](a), float(s), ref array[float](c), int(i)) -> no
 $kernel func relu(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] > 0.0 ? a[i] : 0.0
 
+` Workgroup kernel: LDS + barrier on the GPU. On the CPU, local[T] is
+` per-invocation scratch (lanes run sequentially), so cross-lane reads
+` see the default value - only the GPU backend guarantees exchange.
+$kernel func reverse(array[float](a), ref array[float](c), int(i)) -> nothing:
+    local[float] tile
+    tile.resize(64)
+    tile[$lane] = a[i]
+    barrier()
+    c[i] = tile[63 - $lane]
+
 $kernel func laneid(ref array[float](c), int(i)) -> nothing:
     c[i] = float($lane)
 
@@ -37,6 +47,17 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         copy(d, c, i)
     if c[0] != -1.0 or c[1] != 2.0: return 4
+    ` workgroup kernel on the CPU: per-invocation local memory means every
+    ` cross-lane read is the default value (0.0) - the GPU test does the real one
+    array[float] wv
+    wv.resize(64)
+    for (int i = 0; i < 64; i++):
+        wv[i] = float(i)
+    array[float] wc
+    wc.resize(64)
+    for (int i = 0; i < 64; i++):
+        reverse(wv, wc, i)
+        if wc[i] != 0.0: return 9
     ` $lane: the wave64 lane id (i % 64 on the CPU)
     array[float] lvec
     lvec.resize(130)

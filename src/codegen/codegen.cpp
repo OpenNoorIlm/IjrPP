@@ -38,6 +38,12 @@ std::string CodeGen::type_to_str(const TypeNode& t) {
         std::string elem = t.generics.empty() ? "int" : type_to_str(*t.generics[0]);
         return "std::vector<" + elem + ">" + (t.pointer ? "*" : "");
     }
+    if (t.names[0] == "local") {
+        // local[T] -> workgroup-shared memory: LDS on the GPU, a plain
+        // vector on the CPU (where lanes run sequentially).
+        std::string elem = t.generics.empty() ? "float" : type_to_str(*t.generics[0]);
+        return "std::vector<" + elem + ">" + (t.pointer ? "*" : "");
+    }
     std::string base = t.names[0];
     if (base == "int") base = "int";
     else if (base == "float") base = "float";
@@ -115,6 +121,8 @@ std::string CodeGen::emit(Program& prog) {
     // Built-in Ijr++ print/printl (emit to stdout) - variadic.
     out << "template<class... Ts> void print(const Ts&... vs) { ((std::cout << vs), ...); }\n";
     out << "template<class... Ts> void printl(const Ts&... vs) { ((std::cout << vs), ...); std::cout << '\\n'; }\n";
+    out << "// workgroup barrier: a no-op on the CPU (lanes run sequentially)\n";
+    out << "inline void barrier() {}\n";
     // Built-in input helpers (read a line from stdin).
     out << R"CPP(namespace ijr {
 inline std::string input_str(const std::string& prompt = "") {
@@ -1566,6 +1574,75 @@ bool matchMatmul(FuncDecl& f) {
 }
 
 // ============================================================
+//  Workgroup kernel: LDS + barrier.
+//    $kernel func reverse(array[float](a), ref array[float](c), int(i)):
+//        local[float] tile
+//        tile.resize(64)
+//        tile[$lane] = a[i]
+//        barrier()
+//        c[i] = tile[63 - $lane]
+// ============================================================
+
+struct WgPlan { int tileDwords = 0; };
+
+bool matchWorkgroup(FuncDecl& f, WgPlan& plan) {
+    if (f.params.size() != 3) return false;
+    std::string A, C, I;
+    for (auto& p : f.params) {
+        if (isFloatArray(p.type)) { if (A.empty()) A = pname(p); else C = pname(p); }
+        else if (isInt(p.type)) I = pname(p);
+        else return false;
+    }
+    if (A.empty() || C.empty() || I.empty() || f.body.size() != 5) return false;
+
+    auto* vd = dynamic_cast<VarDecl*>(f.body[0].get());
+    if (!vd || vd->type.names.size() != 1 || vd->type.names[0] != "local") return false;
+    const std::string T = vd->name;
+
+    auto* es1 = dynamic_cast<ExprStmt*>(f.body[1].get());
+    auto* cl1 = es1 ? dynamic_cast<CallExpr*>(es1->expr.get()) : nullptr;
+    auto* mem = cl1 ? dynamic_cast<MemberExpr*>(cl1->callee.get()) : nullptr;
+    if (!mem || mem->member != "resize" || !sameIdent(mem->obj.get(), T) || cl1->args.size() != 1) return false;
+    auto* sz = dynamic_cast<IntLit*>(cl1->args[0].get());
+    if (!sz || sz->value <= 0) return false;
+    plan.tileDwords = (int)sz->value;
+
+    // tile[i % 64] = a[i]
+    auto* es2 = dynamic_cast<ExprStmt*>(f.body[2].get());
+    auto* as2 = es2 ? dynamic_cast<AssignExpr*>(es2->expr.get()) : nullptr;
+    if (!as2) return false;
+    auto* t2 = dynamic_cast<IndexExpr*>(as2->target.get());
+    if (!t2 || !sameIdent(t2->obj.get(), T)) return false;
+    auto* m2 = asBin(t2->index.get(), BinOp::Mod);
+    if (!m2 || !sameIdent(m2->l.get(), I)) return false;
+    auto* n2 = dynamic_cast<IntLit*>(m2->r.get());
+    if (!n2 || n2->value != 64) return false;
+    if (!asIndex(as2->value.get(), A) || !sameIdent(asIndex(as2->value.get(), A)->index.get(), I)) return false;
+
+    // barrier()
+    auto* es3 = dynamic_cast<ExprStmt*>(f.body[3].get());
+    auto* cl3 = es3 ? dynamic_cast<CallExpr*>(es3->expr.get()) : nullptr;
+    if (!cl3 || !sameIdent(cl3->callee.get(), "barrier") || !cl3->args.empty()) return false;
+
+    // c[i] = tile[63 - i % 64]
+    auto* es4 = dynamic_cast<ExprStmt*>(f.body[4].get());
+    auto* as4 = es4 ? dynamic_cast<AssignExpr*>(es4->expr.get()) : nullptr;
+    if (!as4) return false;
+    auto* t4 = asIndex(as4->target.get(), C);
+    if (!t4 || !sameIdent(t4->index.get(), I)) return false;
+    auto* v4 = asIndex(as4->value.get(), T);
+    if (!v4) return false;
+    auto* s4 = asBin(v4->index.get(), BinOp::Sub);
+    if (!s4) return false;
+    auto* k4 = dynamic_cast<IntLit*>(s4->l.get());
+    if (!k4 || k4->value != plan.tileDwords - 1) return false;
+    auto* m4 = asBin(s4->r.get(), BinOp::Mod);
+    if (!m4 || !sameIdent(m4->l.get(), I)) return false;
+    auto* n4 = dynamic_cast<IntLit*>(m4->r.get());
+    return n4 && n4->value == 64;
+}
+
+// ============================================================
 //  ISA assembly with patch points and branch fixups.
 // ============================================================
 
@@ -1701,12 +1778,33 @@ void buildMatmul(GpuAsm& g) {
     g.resolve();
 }
 
+void buildWorkgroup(GpuAsm& g, const WgPlan& plan) {
+    prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
+    g.emit(0xDC508000, "global_load_dword v1, v0, s[0:1]");
+    g.emit(0x01000000);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xD81A0000, "ds_write_b32 v0, v1");     // LDS[lane] = a[i]
+    g.emit(0x00000100);
+    g.emit(0xBF8CC07F, "s_waitcnt lgkmcnt(0)");
+    g.emit(0xBF8A0000, "s_barrier");
+    g.emit(0x20040082, "v_lshrrev_b32 v2, 2, v0"); // lane
+    g.emit(0x6A0404BF, "v_sub_u32 v2, 63, v2");    // n-1-lane
+    g.emit(0x24040482, "v_lshlrev_b32 v2, 2, v2");
+    g.emit(0xD86C0000, "ds_read_b32 v3, v2");
+    g.emit(0x03000002);
+    g.emit(0xBF8CC07F, "s_waitcnt lgkmcnt(0)");
+    g.emit(0xDC708000, "global_store_dword v0, v3, s[4:5]");
+    g.emit(0x00040300);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xBF810000, "s_endpgm");
+}
+
 } // namespace
 
 std::string emit_gpu_kernels(Program& prog) {
     std::ostringstream out;
     bool header = false;
-    auto emitFunc = [&](const std::string& name, GpuAsm& g) {
+    auto emitFunc = [&](const std::string& name, GpuAsm& g, int ldsDwords = 0) {
         if (!header) {
             out << "` Addresses (lo/hi dwords) and scalar operands for lowered kernels.\n";
             out << "class IsaAddr():\n";
@@ -1740,6 +1838,11 @@ std::string emit_gpu_kernels(Program& prog) {
         for (auto& w : g.w)
             if (w.note && w.note[0] && w.v != 0)
                 out << "` " << w.note << "\n";
+        if (ldsDwords > 0) {
+            out << "` workgroup-shared memory (LDS) used by this kernel, in dwords.\n";
+            out << "func IsaLds_" << name << "() -> int:\n";
+            out << "    return " << ldsDwords << "\n";
+        }
     };
     for (auto& f : prog.free_funcs) {
         bool kernel = false;
@@ -1754,6 +1857,9 @@ std::string emit_gpu_kernels(Program& prog) {
         } else if (matchMatmul(*f)) {
             buildMatmul(g);
             emitFunc(f->name, g);
+        } else if (WgPlan wg; matchWorkgroup(*f, wg)) {
+            buildWorkgroup(g, wg);
+            emitFunc(f->name, g, wg.tileDwords);
         } else {
             out << "` $kernel " << f->name << ": no GPU lowering yet\n";
         }

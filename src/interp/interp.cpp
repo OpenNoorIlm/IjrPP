@@ -207,7 +207,7 @@ Value defaultForType(const TypeNode& t) {
     if (n == "float") return mkFloat(0.0);
     if (n == "bool") return mkBool(false);
     if (n == "str") return mkStr("");
-    if (n == "array") return mkArray();
+    if (n == "array" || n == "local") return mkArray();
     if (n == "Dyn" || n == "Any") return mkNull();
     if (n == "SIMD") return mkInt(0);
     return mkNull();
@@ -753,12 +753,13 @@ struct InterpImpl {
     // ---- builtins ----
     bool isBuiltin(const std::string& n) {
         static const char* names[] = {"print", "printl", "input", "inputl", "input_int", "input_float",
-                                      "str", "int", "float", "bool"};
+                                      "str", "int", "float", "bool", "barrier"};
         for (auto* x : names) if (n == x) return true;
         return false;
     }
 
     Value callBuiltin(const std::string& n, std::vector<Value> args) {
+        if (n == "barrier") return mkNull();   // no-op: lanes run sequentially on the CPU
         if (n == "print" || n == "printl") {
             for (auto& a : args) std::cout << toStr(a);
             if (n == "printl") std::cout << "\n";

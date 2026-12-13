@@ -180,6 +180,21 @@ $kernel func laneid(ref array[float](c), int(i)) -> nothing:
 
 `$lane` needs a function with exactly one `int` index parameter.
 
+Workgroup-shared memory and synchronisation:
+
+```ijr
+$kernel func reverse(array[float](a), ref array[float](c), int(i)) -> nothing:
+    local[float] tile     ` workgroup-shared: LDS on the GPU
+    tile.resize(64)
+    tile[$lane] = a[i]
+    barrier()             ` s_barrier on the GPU, no-op on the CPU
+    c[i] = tile[63 - $lane]
+```
+
+On the CPU lanes run sequentially and `local[T]` is per-invocation scratch,
+so cross-lane reads only see the default value; the GPU backend is where
+lanes really exchange data.
+
 Reassignment uses `=`:
 
 ```ijr
