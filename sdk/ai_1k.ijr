@@ -3,6 +3,7 @@
 `   2) fine-tune it after growing the hidden layers (~2K params)
 `   3) run it (accuracy + predictions)
 import ijr::sdk
+import ijr::amd_gpu
 
 func sigmoid(float(x)) -> float:
     return 1.0 / (1.0 + sdk_exp(-x))
@@ -245,10 +246,14 @@ func main(args : array[str]) -> int:
     probs.set(0, p1[0])
     probs.set(1, p1[1])
     bool failed = false
-    Tensor sm = d.softmax(probs) else (failed = true; probs)
+    Tensor sm = probs
+    if d.name() == "gpu":
+        sm = GpuSoftmaxT(probs)    ` the GPU backend runs the lowered softmax kernel
+    else:
+        Tensor t = d.softmax(probs) else (failed = true; probs)
+        sm = t
     if failed:
-        printl("    unavailable: the GPU backend has no compute path for this workload yet")
-        printl("    (GPU kernels today: lane-parallel vecadd - make amd-vecadd)")
+        printl("    unavailable: this backend has no compute path for this workload yet")
         return 4
     printl("    (0,0): class ", net.predict(probe), "  p ", sm.get(0), " / ", sm.get(1))
     probe[0] = 0.6
@@ -256,7 +261,11 @@ func main(args : array[str]) -> int:
     array[float] p2 = net.forward(probe)
     probs.set(0, p2[0])
     probs.set(1, p2[1])
-    Tensor sm2 = d.softmax(probs)
+    Tensor sm2 = probs
+    if d.name() == "gpu":
+        sm2 = GpuSoftmaxT(probs)
+    else:
+        sm2 = d.softmax(probs)
     printl("    (0.6,0.6): class ", net.predict(probe), "  p ", sm2.get(0), " / ", sm2.get(1))
     if acc2 < 0.9:
         return 3

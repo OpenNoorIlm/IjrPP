@@ -341,7 +341,7 @@ amd-vecadd: ijr-compile
 
 # A ~1K parameter AI: train from scratch, fine-tune after growing, run.
 ai-1k: ijr-compile
-	@set -e; ./ijr-compile sdk/ai_1k.ijr -o /tmp/ijr_ai_1k >/dev/null; /tmp/ijr_ai_1k; echo "AI 1K OK"
+	@set -e; ./ijr-compile sdk/ai_1k.ijr -o /tmp/ijr_ai_1k -Xcc -I/usr/include/libdrm >/dev/null; /tmp/ijr_ai_1k; echo "AI 1K OK"
 
 # Generated shader module: an Ijr kernel lowered to ISA by the compiler.
 sdk/gen_kernels.ijr: tests/grammar/kernel.ijr ijr-compile

@@ -753,7 +753,7 @@ struct InterpImpl {
     // ---- builtins ----
     bool isBuiltin(const std::string& n) {
         static const char* names[] = {"print", "printl", "input", "inputl", "input_int", "input_float",
-                                      "str", "int", "float", "bool", "barrier"};
+                                      "str", "int", "float", "bool", "barrier", "exp"};
         for (auto* x : names) if (n == x) return true;
         return false;
     }
@@ -786,6 +786,7 @@ struct InterpImpl {
             return mkFloat(asFloat(args[0]));
         }
         if (n == "bool") return mkBool(!args.empty() && truthy(args[0]));
+        if (n == "exp") return mkFloat(args.empty() ? 1.0 : std::exp(asFloat(args[0])));
         return mkNull();
     }
 

@@ -43,6 +43,23 @@ func main() -> int:
         wantScale.push_back(2.5 * float(i))
     if Check("scale", GpuMap("scale", a, sb, noargs), wantScale) != 0: return 5
 
+    ` softmax: compare against the CPU reference (hardware exp is approximate)
+    array[float] lg
+    for (int i = 0; i < 64; i++):
+        lg.push_back(float(i % 5) - 2.0)
+    float total = 0.0
+    for (int i = 0; i < 64; i++):
+        total = total + exp(lg[i])
+    array[float] gotSm = GpuMap("softmax", lg, lg, [64])
+    if gotSm.size() < 64: return 10
+    for (int i = 0; i < 64; i++):
+        float wantSm = exp(lg[i]) / total
+        float diff = gotSm[i] - wantSm
+        if diff < 0.0: diff = -diff
+        if diff > 0.001:
+            printl("softmax mismatch at ", i, ": ", gotSm[i], " != ", wantSm)
+            return 10
+
     ` workgroup: reverse through LDS with a barrier
     array[float] wantRev
     for (int i = 0; i < 64; i++):
@@ -75,5 +92,5 @@ func main() -> int:
     array[int] margs = [inner, cols, rows]
     if Check("matmul", GpuMap("matmul", ma, mb, margs), wantM) != 0: return 6
 
-    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, lane, matmul)")
+    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul)")
     return 0

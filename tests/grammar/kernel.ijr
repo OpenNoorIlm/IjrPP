@@ -11,6 +11,13 @@ $kernel func scale(array[float](a), float(s), ref array[float](c), int(i)) -> no
 $kernel func relu(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] > 0.0 ? a[i] : 0.0
 
+` Softmax: every lane reduces the whole array serially, then normalizes.
+$kernel func softmaxk(array[float](a), ref array[float](c), int(n), int(i)) -> nothing:
+    float s = 0.0
+    for (int k = 0; k < n; k++):
+        s = s + exp(a[k])
+    c[i] = exp(a[i]) / s
+
 ` Workgroup kernel: LDS + barrier on the GPU. On the CPU, local[T] is
 ` per-invocation scratch (lanes run sequentially), so cross-lane reads
 ` see the default value - only the GPU backend guarantees exchange.
@@ -47,6 +54,12 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         copy(d, c, i)
     if c[0] != -1.0 or c[1] != 2.0: return 4
+    ` softmax over two equal logits is uniform
+    array[float] sl = [0.0, 0.0]
+    array[float] so = [0.0, 0.0]
+    for (int i = 0; i < 2; i++):
+        softmaxk(sl, so, 2, i)
+    if so[0] < 0.499 or so[0] > 0.501 or so[1] < 0.499 or so[1] > 0.501: return 8
     ` workgroup kernel on the CPU: per-invocation local memory means every
     ` cross-lane read is the default value (0.0) - the GPU test does the real one
     array[float] wv

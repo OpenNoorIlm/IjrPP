@@ -101,7 +101,7 @@ std::string CodeGen::emit(Program& prog) {
     for (auto& f : prog.free_funcs)
         if (!f->template_params.empty()) template_funcs_.insert(f->name);
     // Preamble: forward declarations so fragments compile standalone.
-    out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n";
+    out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n#include <cmath>\n";
     if (prog.uses_dyn) out << "#include <variant>\n#include <type_traits>\n";
     if (prog.uses_any) out << "#include <any>\n#include <typeinfo>\n";
     if (prog.uses_big) out << "#include <type_traits>\n";
@@ -823,6 +823,10 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get()))
             if (id->name == "str" && c->args.size() == 1)
                 return "ijr::to_str(" + expr_str(*c->args[0], false) + ")";
+        // exp(x)  ->  std::exp(x)
+        if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get()))
+            if (id->name == "exp" && c->args.size() == 1)
+                return "std::exp(" + expr_str(*c->args[0], false) + ")";
         // input()/input(prompt), inputl(prompt), input_int(...), input_float(...)
         if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get())) {
             if (id->name == "input" || id->name == "inputl" ||
@@ -1643,6 +1647,65 @@ bool matchWorkgroup(FuncDecl& f, WgPlan& plan) {
 }
 
 // ============================================================
+//  Softmax: every lane reduces the whole array serially (the
+//  arrays are small), then normalizes its own element.
+//    $kernel func softmaxk(array[float](a), ref array[float](c),
+//                          int(n), int(i)) -> nothing:
+//        float s = 0.0
+//        for (int k = 0; k < n; k++):
+//            s = s + exp(a[k])
+//        c[i] = exp(a[i]) / s
+// ============================================================
+
+struct SoftmaxPlan {};
+
+bool isExpOf(const Expr* e, const std::string& arr) {
+    auto* cl = dynamic_cast<const CallExpr*>(e);
+    if (!cl || cl->args.size() != 1 || !sameIdent(cl->callee.get(), "exp")) return false;
+    auto* ix = dynamic_cast<const IndexExpr*>(cl->args[0].get());
+    if (!ix) return false;
+    auto* o = dynamic_cast<const IdentExpr*>(ix->obj.get());
+    return o && o->name == arr;
+}
+
+bool matchSoftmax(FuncDecl& f, SoftmaxPlan&) {
+    if (f.params.size() != 4) return false;
+    std::vector<std::string> ar, in;
+    for (auto& p : f.params) {
+        if (isFloatArray(p.type)) ar.push_back(pname(p));
+        else if (isInt(p.type)) in.push_back(pname(p));
+        else return false;
+    }
+    if (ar.size() != 2 || in.size() != 2 || f.body.size() != 3) return false;
+    const std::string& A = ar[0];
+    const std::string& N = in[0], I = in[1];
+
+    auto* s = dynamic_cast<VarDecl*>(f.body[0].get());
+    if (!s || s->name != "s" || !s->init) return false;
+    auto* z = dynamic_cast<const FloatLit*>(s->init.get());
+    if (!z || z->value != 0.0) return false;
+
+    auto* fs = dynamic_cast<ForStmt*>(f.body[1].get());
+    if (!fs || !fs->init || fs->init->name != "k" || fs->inc_op != IncOp::Inc) return false;
+    auto* cond = asBin(fs->cond.get(), BinOp::Lt);
+    if (!cond || !sameIdent(cond->l.get(), "k") || !sameIdent(cond->r.get(), N)) return false;
+    if (fs->body.size() != 1) return false;
+    auto* es = dynamic_cast<ExprStmt*>(fs->body[0].get());
+    auto* as = es ? dynamic_cast<AssignExpr*>(es->expr.get()) : nullptr;
+    if (!as || !sameIdent(as->target.get(), "s")) return false;
+    auto* add = asBin(as->value.get(), BinOp::Add);
+    if (!add || !sameIdent(add->l.get(), "s") || !isExpOf(add->r.get(), A)) return false;
+
+    auto* es2 = dynamic_cast<ExprStmt*>(f.body[2].get());
+    auto* as2 = es2 ? dynamic_cast<AssignExpr*>(es2->expr.get()) : nullptr;
+    if (!as2) return false;
+    auto* dst = asIndex(as2->target.get(), ar[1]);
+    if (!dst || !sameIdent(dst->index.get(), I)) return false;
+    auto* div = asBin(as2->value.get(), BinOp::Div);
+    return div && isExpOf(div->l.get(), A) && sameIdent(div->r.get(), "s");
+}
+
+// ============================================================
 //  ISA assembly with patch points and branch fixups.
 // ============================================================
 
@@ -1799,6 +1862,42 @@ void buildWorkgroup(GpuAsm& g, const WgPlan& plan) {
     g.emit(0xBF810000, "s_endpgm");
 }
 
+void buildSoftmax(GpuAsm& g) {
+    prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
+    g.emit(0x7E0C0206, "v_mov_b32 v6, s6");        // n
+    g.emit(0x7E020280, "v_mov_b32 v1, 0");         // sum
+    g.emit(0x7E040280, "v_mov_b32 v2, 0");         // k
+    g.emit(0x7E060280, "v_mov_b32 v3, 0");         // a offset
+    g.emit(0x7E0E02FF, "v_mov_b32 v7, log2(e)");
+    g.emit(0x3FB8AA3B);
+    g.emit(0xBF068006, "s_cmp_eq_u32 s6, 0");
+    g.branch(0xBF850000, "s_cbranch_scc1 done", "done");
+    g.label("kloop");
+    g.emit(0xDC508000, "global_load_dword v4, v3, s[0:1]");
+    g.emit(0x04000003);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0x0A0A0F04, "v_mul_f32 v5, v4, v7");
+    g.emit(0x7E0A4105, "v_exp_f32 v5, v5");         // hardware exp2
+    g.emit(0x02020B01, "v_add_f32 v1, v1, v5");
+    g.emit(0x68060684, "v_add_u32 v3, 4, v3");
+    g.emit(0x68040481, "v_add_u32 v2, 1, v2");
+    g.emit(0x7D920D02, "v_cmp_lt_u32 vcc, v2, v6");
+    g.branch(0xBF870000, "s_cbranch_vccnz kloop", "kloop");
+    g.label("done");
+    g.emit(0xDC508000, "global_load_dword v4, v0, s[0:1]");
+    g.emit(0x04000000);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0x0A0A0F04, "v_mul_f32 v5, v4, v7");
+    g.emit(0x7E0A4105, "v_exp_f32 v5, v5");
+    g.emit(0x7E0C4501, "v_rcp_f32 v6, v1");
+    g.emit(0x0A0A0D05, "v_mul_f32 v5, v5, v6");
+    g.emit(0xDC708000, "global_store_dword v0, v5, s[4:5]");
+    g.emit(0x00040500);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xBF810000, "s_endpgm");
+    g.resolve();
+}
+
 } // namespace
 
 std::string emit_gpu_kernels(Program& prog) {
@@ -1856,6 +1955,9 @@ std::string emit_gpu_kernels(Program& prog) {
             emitFunc(f->name, g);
         } else if (matchMatmul(*f)) {
             buildMatmul(g);
+            emitFunc(f->name, g);
+        } else if (SoftmaxPlan sp; matchSoftmax(*f, sp)) {
+            buildSoftmax(g);
             emitFunc(f->name, g);
         } else if (WgPlan wg; matchWorkgroup(*f, wg)) {
             buildWorkgroup(g, wg);

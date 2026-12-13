@@ -189,6 +189,9 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args)) -
         memcpy(&sbits, &sv, 4)
         at.scalar = sbits
         shader = Isa_scale(at)
+    else if kind == "softmax":
+        at.scalar = args[0]   ` element count
+        shader = Isa_softmaxk(at)
     else if kind == "reverse":
         shader = Isa_reverse(at)
     else if kind == "lane":
@@ -209,6 +212,8 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args)) -
     int threads = 64
     if kind == "matmul":
         threads = args[1]   ` one lane per column
+    else if kind == "softmax":
+        threads = args[0]   ` one lane per element
     EmitSetSh(ib, 516, [0, 0, 0, threads, 1, 1])   ` start xyz, threads x1x1
     EmitSetSh(ib, 524, [int(shaderVa / 256), int(shaderVa / 1099511627776)])   ` PGM_LO/HI
     int rsrc2 = 0
@@ -362,6 +367,20 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args)) -
     close(fd)
     return cvec
 
+
+` Tensor-level softmax on the GPU (every lane reduces serially).
+func GpuSoftmaxT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] sargs
+    sargs.push_back(a.size())
+    array[float] c = GpuMap("softmax", av, av, sargs)
+    Tensor t
+    t.resize(c.size())
+    for (int i = 0; i < c.size(); i++):
+        t.set(i, c[i])
+    return t
 
 ` Tensor-level entry point: run vecadd on the GPU and return a Tensor.
 func GpuVecaddT(Tensor(a), Tensor(b)) -> Tensor:
