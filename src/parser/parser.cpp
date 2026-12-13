@@ -383,7 +383,7 @@ void Parser::parse_class_body(ClassDecl& cls) {
         else if (match(TokenKind::PRIVATE_KW)) acc = Access::Private;
         else if (match(TokenKind::PROTECTED_KW)) acc = Access::Protected;
         bool is_static = match(TokenKind::STATIC_KW);
-        if (check(TokenKind::FUNC_KW)) {
+        if (check(TokenKind::FUNC_KW) && !check(TokenKind::LPAREN, 1)) {
             auto fn = parse_func(acc, {}, false, false);
             fn->is_static = is_static;
             cls.funcs.push_back(std::move(fn));
@@ -437,7 +437,7 @@ void Parser::parse_error_body(ErrorClassDecl& cls) {
         else if (match(TokenKind::PRIVATE_KW)) acc = Access::Private;
         else if (match(TokenKind::PROTECTED_KW)) acc = Access::Protected;
         bool is_static = match(TokenKind::STATIC_KW);
-        if (check(TokenKind::FUNC_KW)) {
+        if (check(TokenKind::FUNC_KW) && !check(TokenKind::LPAREN, 1)) {
             auto fn = parse_func(acc, {}, false, false);
             fn->is_static = is_static;
             cls.funcs.push_back(std::move(fn));

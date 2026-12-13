@@ -382,6 +382,22 @@ func GpuSoftmaxT(Tensor(a)) -> Tensor:
         t.set(i, c[i])
     return t
 
+` Tensor-level matmul on the GPU: C(rows x cols) = A(rows x inner) * B(inner x cols).
+func GpuMatmulT(Tensor(a), Tensor(b), int(rows), int(inner), int(cols)) -> Tensor:
+    array[float] av
+    array[float] bv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    for (int i = 0; i < b.size(); i++):
+        bv.push_back(b.get(i))
+    array[int] margs = [inner, cols, rows]
+    array[float] c = GpuMap("matmul", av, bv, margs)
+    Tensor t
+    t.resize(c.size())
+    for (int i = 0; i < c.size(); i++):
+        t.set(i, c[i])
+    return t
+
 ` Tensor-level entry point: run vecadd on the GPU and return a Tensor.
 func GpuVecaddT(Tensor(a), Tensor(b)) -> Tensor:
     array[float] av

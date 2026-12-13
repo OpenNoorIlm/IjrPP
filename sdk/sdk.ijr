@@ -93,6 +93,11 @@ class Tensor():
 
 class Device():
     Private str backend = "cpu"
+    ` GPU implementations are function values installed by the backend
+    ` module (see GpuSoftmaxT in sdk/amd_gpu.ijr): the SDK never imports a
+    ` backend, so cpu-only programs stay portable.
+    Public func(Tensor) -> Tensor gpuSoftmax = null
+    Public func(Tensor, Tensor, int, int, int) -> Tensor gpuMatmul = null
 
     ` The pure-Ijr CPU backend (always available).
     Public static func cpu() -> Device:
@@ -195,22 +200,22 @@ class Device():
         return 0.0
 
     Public func matmul(child: self, Tensor(a), Tensor(b), int(rows), int(inner), int(cols)) -> Tensor:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuMatmul != null:
+                return self.gpuMatmul(a, b, rows, inner, cols)
+            if self.backend == "gpu":
+                NoGpu("gpu")
         if self.backend == "cpu":
             return CpuMatmul(a, b, rows, inner, cols)
-        else if self.backend == "simd" or self.backend == "hybrid":
-            return SimdMatmul(a, b, rows, inner, cols)
-        NoGpu(self.backend)
-        Tensor empty
-        return empty
+        return SimdMatmul(a, b, rows, inner, cols)
 
     Public func softmax(child: self, Tensor(a)) -> Tensor:
-        if self.backend == "cpu":
-            return CpuSoftmax(a)
-        else if self.backend == "simd" or self.backend == "hybrid":
-            return CpuSoftmax(a)
-        NoGpu(self.backend)
-        Tensor empty
-        return empty
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuSoftmax != null:
+                return self.gpuSoftmax(a)
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        return CpuSoftmax(a)
 
 ` The GPU backend is part of the M2 bring-up; the device is real but the
 ` compute path is not implemented yet.

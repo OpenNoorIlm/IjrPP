@@ -237,6 +237,10 @@ func main(args : array[str]) -> int:
     if args.size() > 0:
         mode = args[0]
     Device d = Device::open(mode)
+    if mode == "gpu":
+        ` install the GPU implementations (function values, no import cycle)
+        d.gpuSoftmax = GpuSoftmaxT
+        d.gpuMatmul = GpuMatmulT
     printl("[3] run (", d.name(), " backend):")
     array[float] probe
     probe.resize(dim)
@@ -246,12 +250,7 @@ func main(args : array[str]) -> int:
     probs.set(0, p1[0])
     probs.set(1, p1[1])
     bool failed = false
-    Tensor sm = probs
-    if d.name() == "gpu":
-        sm = GpuSoftmaxT(probs)    ` the GPU backend runs the lowered softmax kernel
-    else:
-        Tensor t = d.softmax(probs) else (failed = true; probs)
-        sm = t
+    Tensor sm = d.softmax(probs) else (failed = true; probs)
     if failed:
         printl("    unavailable: this backend has no compute path for this workload yet")
         return 4
@@ -261,11 +260,7 @@ func main(args : array[str]) -> int:
     array[float] p2 = net.forward(probe)
     probs.set(0, p2[0])
     probs.set(1, p2[1])
-    Tensor sm2 = probs
-    if d.name() == "gpu":
-        sm2 = GpuSoftmaxT(probs)
-    else:
-        sm2 = d.softmax(probs)
+    Tensor sm2 = d.softmax(probs)
     printl("    (0.6,0.6): class ", net.predict(probe), "  p ", sm2.get(0), " / ", sm2.get(1))
     if acc2 < 0.9:
         return 3
