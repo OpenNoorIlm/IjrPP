@@ -35,7 +35,7 @@ These five rules decide every feature question for the language:
 | fixed-width integers, big integers | have (`b'8..64`, `IjrBig`) |
 | function pointers | have (`func(int) -> int`) |
 | variadic user functions | planned |
-| bitfields | planned (`$bits(n)` on fields) |
+| bitfields | done (`$bits(n)` on fields) |
 | atomics, fences | planned (`$atomic`, `$fence`) |
 | `restrict` / noalias | planned (`$restrict`) |
 | alignment, packing, offsetof | done (`$align(n)` on classes/fields, `$packed`, `sizeof`/`alignof`/`offsetof`) |

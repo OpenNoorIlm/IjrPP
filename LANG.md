@@ -451,6 +451,9 @@ $move class Buffer():
 - `$SIMD` - marks a class/function as SIMD-oriented
 - `$packed` - no padding between class members (binary formats, hardware descriptors)
 - `$align(N)` - align a class (whole object) or a field to N bytes (SIMD vectors, DMA, cache lines)
+- `$bits(N)` - a bitfield of N bits; the declared type gives the signedness
+  (an `int` 3-bit field holds -4..3), and the initializer is applied by the
+  generated constructor
 
 Layout queries are compile-time, matching the compiled representation:
 `sizeof(T)`, `alignof(T)`, `offsetof(T, field)`.

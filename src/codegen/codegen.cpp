@@ -365,6 +365,7 @@ void CodeGen::emit_class(ClassDecl& c) {
     if (c.packed) layout += " __attribute__((packed))";
     out << "struct" << layout << " " << c.name << inherit << " {\n";
     indent = 1;
+    std::vector<std::pair<std::string, std::string>> bitfields;
     for (auto& f : c.fields) {
         if (f->is_signal) {
             std::string t = f->type.names.empty() ? std::string() : type_to_str(f->type);
@@ -372,7 +373,19 @@ void CodeGen::emit_class(ClassDecl& c) {
             continue;
         }
         std::string al = f->align > 0 ? "alignas(" + std::to_string(f->align) + ") " : std::string();
+        if (f->bits > 0) {
+            // C++17 bitfields cannot have default member initializers:
+            // the zero/initial value is applied by the constructor below.
+            line(al + type_to_str(f->type) + " " + f->name + " : " + std::to_string(f->bits) + ";");
+            bitfields.push_back({f->name, f->init ? expr_str(*f->init, true) : std::string("0")});
+            continue;
+        }
         line(al + (f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, true) : "") + ";");
+    }
+    if (!bitfields.empty()) {
+        std::string inits;
+        for (auto& b : bitfields) inits += (inits.empty() ? "" : ", ") + b.first + "(" + b.second + ")";
+        line(c.name + "() : " + inits + " {}");
     }
     // properties: getter + setter + a transparent proxy member.
     for (auto& pr : c.props) {

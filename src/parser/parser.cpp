@@ -479,6 +479,13 @@ std::unique_ptr<FieldDecl> Parser::parse_field(Access acc) {
         f->align = std::stoi(expect(TokenKind::INT_LIT, "alignment").text);
         expect(TokenKind::RPAREN, ")");
     }
+    // $bits(N): bitfield of N bits (hardware registers, packed flags).
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "bits") {
+        advance(); advance();
+        expect(TokenKind::LPAREN, "(");
+        f->bits = std::stoi(expect(TokenKind::INT_LIT, "bit width").text);
+        expect(TokenKind::RPAREN, ")");
+    }
     if (match(TokenKind::SIGNAL_KW)) {          // signal name: Type
         f->is_signal = true;
         f->name = expect_ident("signal name").text;
