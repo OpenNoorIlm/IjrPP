@@ -18,6 +18,7 @@ random       libraries/random       # seed, randint, randrange, choice, shuffle,
 textwrap     libraries/textwrap     # wrap, fill, dedent, indent, shorten, center
 base64       libraries/base64       # b64encode/decode + urlsafe variants
 html         libraries/html         # escape / unescape HTML entities
+csv          libraries/csv          # parse/join CSV records (RFC 4180 quoting)
 fnmatch      libraries/fnmatch      # shell-style wildcards: * ? [seq] [!seq]
 calendar     libraries/calendar     # isleap, leapdays, weekday, monthrange, month grid
 fractions    libraries/fractions    # rational arithmetic on [numerator, denominator] pairs

@@ -1034,7 +1034,11 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     if (auto* ar = dynamic_cast<ArrayLit*>(&e)) {
         std::string s;
         if (ar->types.empty()) {
-            s = "std::vector{";   // element type deduced by the C++ compiler
+            // All string literals: an Ijr array of str (std::string), not
+            // const char* - C++ CTAD would pick the pointer type.
+            bool allStr = !ar->items.empty();
+            for (auto& it : ar->items) if (!dynamic_cast<StrLit*>(it.get())) allStr = false;
+            s = allStr ? "std::vector<std::string>{" : "std::vector{";   // element type deduced by the C++ compiler
         } else {
             s = "std::vector<";
             for (size_t i = 0; i < ar->types.size(); ++i) { if (i) s += ","; s += type_to_str(ar->types[i]); }

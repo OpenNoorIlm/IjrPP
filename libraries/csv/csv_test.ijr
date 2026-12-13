@@ -1,0 +1,20 @@
+import ijr::csv
+
+func main() -> int:
+    array[str] f = csv_parse("a,b,c")
+    if f.size() != 3 or f[0] != "a" or f[2] != "c": return 1
+    array[str] q = csv_parse("\"a,b\",c")
+    if q.size() != 2 or q[0] != "a,b" or q[1] != "c": return 2
+    array[str] e = csv_parse("")
+    if e.size() != 0: return 3
+    array[str] t = csv_parse("a,")
+    if t.size() != 2 or t[1] != "": return 4
+    array[str] d = csv_parse("1;2;3", ";")
+    if d.size() != 3 or d[1] != "2": return 5
+    if csv_join(["a", "b"]) != "a,b": return 6
+    array[str] rows = ["x,y", "a\"b", "line\nbreak"]
+    if csv_join(rows) != "\"x,y\",\"a\"\"b\",\"line\nbreak\"": return 7
+    array[str] back = csv_parse(csv_join(rows))
+    if back.size() != 3 or back[0] != "x,y" or back[1] != "a\"b" or back[2] != "line\nbreak": return 8
+    printl("csv ok")
+    return 0

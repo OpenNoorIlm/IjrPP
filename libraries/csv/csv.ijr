@@ -1,0 +1,59 @@
+` ijr::csv - read and write CSV records (ported from Python 3.14's csv).
+` RFC 4180: fields are separated by a delimiter; quoted fields may contain
+` the delimiter, doubled quotes and line breaks.
+` Names carry a csv_ prefix because imported modules share one namespace.
+
+` True if sub occurs in s.
+func csv_contains(str(s), str(sub)) -> bool:
+    if sub.size() == 0: return true
+    for (int i = 0; i + sub.size() <= s.size(); i++):
+        if s.substr(i, sub.size()) == sub: return true
+    return false
+
+` Parse one CSV record into its fields (an empty line has no fields).
+func csv_parse(str(line), str(delimiter = ",")) -> array[str]:
+    array[str] fields
+    if line.size() == 0: return fields
+    str cur = ""
+    bool quoted = false
+    for (int i = 0; i < line.size(); i++):
+        str c = line.substr(i, 1)
+        if quoted:
+            if c == "\"":
+                if i + 1 < line.size() and line.substr(i + 1, 1) == "\"":
+                    cur = cur + "\""
+                    i = i + 1
+                else:
+                    quoted = false
+            else:
+                cur = cur + c
+        else if c == delimiter:
+            fields.push_back(cur)
+            cur = ""
+        else if c == "\"" and cur.size() == 0:
+            quoted = true
+        else:
+            cur = cur + c
+    fields.push_back(cur)
+    return fields
+
+` Quote a field if it contains the delimiter, a quote or a line break.
+func csv_quote(str(field), str(delimiter = ",")) -> str:
+    if not csv_contains(field, delimiter) and not csv_contains(field, "\"") and not csv_contains(field, "\n") and not csv_contains(field, "\r"):
+        return field
+    str r = "\""
+    for (int i = 0; i < field.size(); i++):
+        str c = field.substr(i, 1)
+        if c == "\"":
+            r = r + "\"\""
+        else:
+            r = r + c
+    return r + "\""
+
+` Join fields into one CSV record, quoting where needed.
+func csv_join(array[str](fields), str(delimiter = ",")) -> str:
+    str r = ""
+    for (int i = 0; i < fields.size(); i++):
+        if i > 0: r = r + delimiter
+        r = r + csv_quote(fields[i], delimiter)
+    return r
