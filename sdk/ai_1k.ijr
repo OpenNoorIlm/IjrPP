@@ -1,0 +1,264 @@
+` ai_1k.ijr - a ~1K parameter neural net on IjrSDK:
+`   1) train it from scratch on a 2-D circle classification task
+`   2) fine-tune it after growing the hidden layers (~2K params)
+`   3) run it (accuracy + predictions)
+import ijr::sdk
+
+func sigmoid(float(x)) -> float:
+    return 1.0 / (1.0 + sdk_exp(-x))
+
+` Deterministic pseudo-random floats in [-0.5, 0.5] (32-bit safe LCG).
+func randf(int(n), int(seedv)) -> array[float]:
+    array[float] a
+    a.resize(n)
+    int state = (seedv < 0 ? -seedv : seedv) % 65536
+    if state == 0: state = 1
+    for (int i = 0; i < n; i++):
+        state = (state * 25173 + 13849) % 65536
+        a[i] = float(state) / 65536.0 - 0.5
+    return a
+
+func zeros(int(n)) -> array[float]:
+    array[float] a
+    a.resize(n)
+    for (int i = 0; i < n; i++): a[i] = 0.0
+    return a
+
+` ---------------- the model ----------------
+
+class Net():
+    Private int nin = 0
+    Private int h1 = 0
+    Private int h2 = 0
+    Private int nout = 0
+    Private array[float] w1
+    Private array[float] b1
+    Private array[float] w2
+    Private array[float] b2
+    Private array[float] w3
+    Private array[float] b3
+    Private array[float] a1
+    Private array[float] a2
+
+    Public func init(child: self, int(i), int(a), int(b), int(o), int(seedv)) -> nothing:
+        self.nin = i
+        self.h1 = a
+        self.h2 = b
+        self.nout = o
+        self.w1 = randf(i * a, seedv)
+        self.b1 = randf(a, seedv + 1)
+        self.w2 = randf(a * b, seedv + 2)
+        self.b2 = randf(b, seedv + 3)
+        self.w3 = randf(b * o, seedv + 4)
+        self.b3 = randf(o, seedv + 5)
+
+    Public func params(child: self) -> int:
+        return self.nin * self.h1 + self.h1 + self.h1 * self.h2 + self.h2 + self.h2 * self.nout + self.nout
+
+    ` Forward one sample; keeps a1/a2 for backprop, returns the output activations.
+    Public func forward(child: self, array[float](x)) -> array[float]:
+        self.a1 = zeros(self.h1)
+        for (int j = 0; j < self.h1; j++):
+            float s = self.b1[j]
+            for (int i = 0; i < self.nin; i++):
+                s = s + x[i] * self.w1[j * self.nin + i]
+            self.a1[j] = sigmoid(s)
+        self.a2 = zeros(self.h2)
+        for (int k = 0; k < self.h2; k++):
+            float s = self.b2[k]
+            for (int j = 0; j < self.h1; j++):
+                s = s + self.a1[j] * self.w2[k * self.h1 + j]
+            self.a2[k] = sigmoid(s)
+        array[float] o = zeros(self.nout)
+        for (int q = 0; q < self.nout; q++):
+            float s = self.b3[q]
+            for (int k = 0; k < self.h2; k++):
+                s = s + self.a2[k] * self.w3[q * self.h2 + k]
+            o[q] = sigmoid(s)
+        return o
+
+    ` Full-batch gradient descent on mean squared error.
+    Public func train(child: self, array[float](X), array[float](Y), int(n), int(epochs), float(lr)) -> float:
+        float loss = 0.0
+        for (int e = 0; e < epochs; e++):
+            array[float] gw1 = zeros(self.nin * self.h1)
+            array[float] gb1 = zeros(self.h1)
+            array[float] gw2 = zeros(self.h1 * self.h2)
+            array[float] gb2 = zeros(self.h2)
+            array[float] gw3 = zeros(self.h2 * self.nout)
+            array[float] gb3 = zeros(self.nout)
+            loss = 0.0
+            for (int s = 0; s < n; s++):
+                array[float] x
+                array[float] y
+                x.resize(self.nin)
+                y.resize(self.nout)
+                for (int i = 0; i < self.nin; i++): x[i] = X[s * self.nin + i]
+                for (int q = 0; q < self.nout; q++): y[q] = Y[s * self.nout + q]
+                array[float] o = self.forward(x)
+                array[float] d3 = zeros(self.nout)
+                for (int q = 0; q < self.nout; q++):
+                    float err = o[q] - y[q]
+                    loss = loss + err * err
+                    d3[q] = err * o[q] * (1.0 - o[q])
+                array[float] d2 = zeros(self.h2)
+                for (int k = 0; k < self.h2; k++):
+                    float sum = 0.0
+                    for (int q = 0; q < self.nout; q++):
+                        sum = sum + d3[q] * self.w3[q * self.h2 + k]
+                    d2[k] = sum * self.a2[k] * (1.0 - self.a2[k])
+                array[float] d1 = zeros(self.h1)
+                for (int j = 0; j < self.h1; j++):
+                    float sum = 0.0
+                    for (int k = 0; k < self.h2; k++):
+                        sum = sum + d2[k] * self.w2[k * self.h1 + j]
+                    d1[j] = sum * self.a1[j] * (1.0 - self.a1[j])
+                for (int q = 0; q < self.nout; q++):
+                    gb3[q] = gb3[q] + d3[q]
+                    for (int k = 0; k < self.h2; k++):
+                        gw3[q * self.h2 + k] = gw3[q * self.h2 + k] + d3[q] * self.a2[k]
+                for (int k = 0; k < self.h2; k++):
+                    gb2[k] = gb2[k] + d2[k]
+                    for (int j = 0; j < self.h1; j++):
+                        gw2[k * self.h1 + j] = gw2[k * self.h1 + j] + d2[k] * self.a1[j]
+                for (int j = 0; j < self.h1; j++):
+                    gb1[j] = gb1[j] + d1[j]
+                    for (int i = 0; i < self.nin; i++):
+                        gw1[j * self.nin + i] = gw1[j * self.nin + i] + d1[j] * x[i]
+            float step = lr / float(n)
+            for (int i = 0; i < self.w1.size(); i++): self.w1[i] = self.w1[i] - step * gw1[i]
+            for (int i = 0; i < self.b1.size(); i++): self.b1[i] = self.b1[i] - step * gb1[i]
+            for (int i = 0; i < self.w2.size(); i++): self.w2[i] = self.w2[i] - step * gw2[i]
+            for (int i = 0; i < self.b2.size(); i++): self.b2[i] = self.b2[i] - step * gb2[i]
+            for (int i = 0; i < self.w3.size(); i++): self.w3[i] = self.w3[i] - step * gw3[i]
+            for (int i = 0; i < self.b3.size(); i++): self.b3[i] = self.b3[i] - step * gb3[i]
+        return loss / float(n)
+
+    ` Grow the hidden layers, keeping the learned weights in the top-left.
+    Public func grow(child: self, int(na), int(nb), int(seedv)) -> nothing:
+        array[float] nw1 = randf(self.nin * na, seedv)
+        for (int j = 0; j < self.h1; j++):
+            for (int i = 0; i < self.nin; i++):
+                nw1[j * self.nin + i] = self.w1[j * self.nin + i]
+        array[float] nb1 = randf(na, seedv + 1)
+        for (int j = 0; j < self.h1; j++): nb1[j] = self.b1[j]
+        array[float] nw2 = randf(na * nb, seedv + 2)
+        for (int k = 0; k < self.h2; k++):
+            for (int j = 0; j < self.h1; j++):
+                nw2[k * na + j] = self.w2[k * self.h1 + j]
+        array[float] nb2 = randf(nb, seedv + 3)
+        for (int k = 0; k < self.h2; k++): nb2[k] = self.b2[k]
+        array[float] nw3 = randf(nb * self.nout, seedv + 4)
+        for (int q = 0; q < self.nout; q++):
+            for (int k = 0; k < self.h2; k++):
+                nw3[q * nb + k] = self.w3[q * self.h2 + k]
+        self.w1 = nw1
+        self.b1 = nb1
+        self.w2 = nw2
+        self.b2 = nb2
+        self.w3 = nw3
+        self.h1 = na
+        self.h2 = nb
+
+    Public func predict(child: self, array[float](x)) -> int:
+        array[float] o = self.forward(x)
+        return o[0] > o[1] ? 0 : 1
+
+    Public func accuracy(child: self, array[float](X), array[float](Y), int(n)) -> float:
+        int good = 0
+        for (int s = 0; s < n; s++):
+            array[float] x
+            x.resize(self.nin)
+            for (int i = 0; i < self.nin; i++): x[i] = X[s * self.nin + i]
+            int want = Y[s * self.nout] > Y[s * self.nout + 1] ? 0 : 1
+            if self.predict(x) == want: good = good + 1
+        return float(good) / float(n)
+
+` ---------------- data ----------------
+
+` Points inside a circle are class 1 (one-hot [0,1]), outside class 0.
+func make_data(int(n), int(dim), int(seedv)) -> array[float]:
+    array[float] X
+    X.resize(n * dim)
+    int state = seedv
+    for (int s = 0; s < n; s++):
+        state = (state * 25173 + 13849) % 65536
+        float x0 = float(state % 1400) / 1000.0 - 0.7
+        state = (state * 25173 + 13849) % 65536
+        float x1 = float(state % 1400) / 1000.0 - 0.7
+        X[s * dim + 0] = x0
+        X[s * dim + 1] = x1
+        for (int i = 2; i < dim; i++):
+            state = (state * 25173 + 13849) % 65536
+            X[s * dim + i] = float(state % 200) / 1000.0 - 0.1
+    return X
+
+func make_labels(array[float](X), int(n), int(dim)) -> array[float]:
+    array[float] Y
+    Y.resize(n * 2)
+    for (int s = 0; s < n; s++):
+        float x0 = X[s * dim + 0]
+        float x1 = X[s * dim + 1]
+        bool inside = x0 * x0 + x1 * x1 < 0.16
+        Y[s * 2 + 0] = inside ? 0.0 : 1.0
+        Y[s * 2 + 1] = inside ? 1.0 : 0.0
+    return Y
+
+func main(args : array[str]) -> int:
+    int dim = 8
+    int n = 160
+    array[float] X = make_data(n, dim, 12345)
+    array[float] Y = make_labels(X, n, dim)
+
+    ` ---- 1) train from scratch: 8 -> 32 -> 8 -> 2 = 570 params ----
+    Net net
+    net.init(dim, 32, 8, 2, 7)
+    printl("[1] train from scratch: ", net.params(), " parameters")
+    float loss = net.train(X, Y, n, 1200, 20.0)
+    float acc = net.accuracy(X, Y, n)
+    printl("    loss ", loss, "  accuracy ", acc)
+    if acc < 0.8:
+        printl("    training failed")
+        return 1
+
+    ` ---- 2) fine-tune after growing: 8 -> 64 -> 24 -> 2 = 2186 params ----
+    net.grow(64, 24, 99)
+    printl("[2] fine-tune after growing: ", net.params(), " parameters")
+    float loss2 = net.train(X, Y, n, 500, 10.0)
+    float acc2 = net.accuracy(X, Y, n)
+    printl("    loss ", loss2, "  accuracy ", acc2)
+    if acc2 < acc:
+        printl("    fine-tuning made it worse")
+        return 2
+
+    ` ---- 3) run it ----
+    str mode = "cpu"
+    if args.size() > 0:
+        mode = args[0]
+    Device d = Device::open(mode)
+    printl("[3] run (", d.name(), " backend):")
+    array[float] probe
+    probe.resize(dim)
+    for (int i = 0; i < dim; i++): probe[i] = 0.0
+    array[float] p1 = net.forward(probe)
+    Tensor probs = d.tensor(2)
+    probs.set(0, p1[0])
+    probs.set(1, p1[1])
+    bool failed = false
+    Tensor sm = d.softmax(probs) else (failed = true; probs)
+    if failed:
+        printl("    unavailable: the GPU backend has no compute path for this workload yet")
+        printl("    (GPU kernels today: lane-parallel vecadd - make amd-vecadd)")
+        return 4
+    printl("    (0,0): class ", net.predict(probe), "  p ", sm.get(0), " / ", sm.get(1))
+    probe[0] = 0.6
+    probe[1] = 0.6
+    array[float] p2 = net.forward(probe)
+    probs.set(0, p2[0])
+    probs.set(1, p2[1])
+    Tensor sm2 = d.softmax(probs)
+    printl("    (0.6,0.6): class ", net.predict(probe), "  p ", sm2.get(0), " / ", sm2.get(1))
+    if acc2 < 0.9:
+        return 3
+    printl("ai_1k ok")
+    return 0

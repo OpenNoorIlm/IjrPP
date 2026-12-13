@@ -160,6 +160,8 @@ func main() -> int:
     $DYN x = 1           ` force Dyn
     $ANY y = "anything"  ` force Any
     $SIMD v := 7         ` SIMD binding (scalar broadcasts)
+    $volatile int reg = 0  ` volatile memory (MMIO, driver state)
+    $volatile int* mmio = &reg
 
     array[int] xs = [1, 2, 3]
     array[str] names = ["a", "b"]
@@ -185,6 +187,7 @@ func main() -> int:
 ## 6. Operators
 
 - Arithmetic: `+ - * / // %`
+- Bitwise: `& | ^ ~ << >>` (on integers; `&` is also address-of in prefix position)
 - Comparison: `== != < > <= >=`
 - Logic: `and or not`
 - Ternary: `cond ? a : b`

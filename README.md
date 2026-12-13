@@ -36,6 +36,9 @@ that to `g++`.
          compile testbench fromimport brute leak-check leak-check-internal \
          clean-check jip-test
     make libraries-test   # the Ijr++ standard library catalog
+    make interpreter-test # ijr-interpreter (fast debug runs + REPL)
+    make notebook-test    # the Ijr-Notebook backend
+    make sdk-test         # IjrSDK (AI compute, CPU backend)
 
 `brute` is the feature-coverage suite: `tests/brute/brute.ijr` exercises every
 language feature and `tests/brute/brute_tb.rsijr` asserts each one.

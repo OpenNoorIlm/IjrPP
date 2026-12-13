@@ -197,10 +197,14 @@ Token Lexer::lex_op() {
             throw std::runtime_error("bad ! at line " + std::to_string(ln));
         case '<':
             if (n == '=') { advance(); return make(TokenKind::LE,"<=",ln,cl); }
+            if (n == '<') { advance(); return make(TokenKind::SHL,"<<",ln,cl); }
             return make(TokenKind::LT,"<",ln,cl);
         case '>':
             if (n == '=') { advance(); return make(TokenKind::GE,">=",ln,cl); }
+            if (n == '>') { advance(); return make(TokenKind::SHR,">>",ln,cl); }
             return make(TokenKind::GT,">",ln,cl);
+        case '^': return make(TokenKind::CARET,"^",ln,cl);
+        case '~': return make(TokenKind::TILDE,"~",ln,cl);
         case '&': return make(TokenKind::AMP,"&",ln,cl);
         case '|': return make(TokenKind::PIPE,"|",ln,cl);
         case '?': return make(TokenKind::QUESTION,"?",ln,cl);

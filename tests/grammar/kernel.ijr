@@ -1,0 +1,12 @@
+` $kernel marks a GPU kernel that is still a normal Ijr function.
+$kernel func vecadd(array[float](a), array[float](b), ref array[float](c), int(i)) -> nothing:
+    c[i] = a[i] + b[i]
+
+func main() -> int:
+    array[float] a = [1.0, 2.0]
+    array[float] b = [3.0, 4.0]
+    array[float] c = [0.0, 0.0]
+    for (int i = 0; i < 2; i++):
+        vecadd(a, b, c, i)
+    if c[0] != 4.0 or c[1] != 6.0: return 1
+    return 0

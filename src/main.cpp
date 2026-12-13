@@ -334,7 +334,7 @@ void print_usage() {
 }
 
 int main(int argc, char** argv) {
-    enum class Action { Parse, DumpAst, Check, EmitCpp, Resolve, Compile, Test, Run, Repl };
+    enum class Action { Parse, DumpAst, Check, EmitCpp, Resolve, Compile, Test, Run, Repl, EmitGpu };
 
     std::string invoked = base_name(argc > 0 ? argv[0] : "ijr-parse");
     bool compile_tool = (invoked == "ijr-compile");
@@ -384,6 +384,7 @@ int main(int argc, char** argv) {
         else if (a == "--check")      action = Action::Check;
         else if (a == "--dump-ast")   action = Action::DumpAst;
         else if (a == "--emit-cpp")   action = Action::EmitCpp;
+        else if (a == "--emit-gpu")   action = Action::EmitGpu;
         else if (a == "--resolve")    action = Action::Resolve;
         else if (a == "-o") {
             if (i + 1 >= args.size()) { std::cerr << "-o needs an argument\n"; return 1; }
@@ -549,6 +550,8 @@ int main(int argc, char** argv) {
                               + prog->free_funcs.size()) << " top-level decls)\n";
             } else if (action == Action::EmitCpp) {
                 std::cout << emit_cpp(*prog, dir_of(fname), copts.simd_sdk, copts.qt_qml);
+            } else if (action == Action::EmitGpu) {
+                std::cout << Ijr::emit_gpu_kernels(*prog);
             } else if (want_internal || want_external) {
                 Ijr::SemanticChecker sema;
                 sema.check(*prog);

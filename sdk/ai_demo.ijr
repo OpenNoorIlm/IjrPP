@@ -1,0 +1,62 @@
+` ai_demo.ijr - a tiny AI model trained on IjrSDK.
+` Logistic regression (a 1-layer neural net) learning to separate
+` two clusters, using the SDK's Tensor, matmul, sum, scale and vecadd.
+import ijr::sdk
+
+func sigmoid(float(x)) -> float:
+    return 1.0 / (1.0 + sdk_exp(-x))
+
+func main() -> int:
+    Device d = Device::open()
+
+    ` dataset: 6 points, 2 features, 2 classes (a diagonal boundary)
+    int n = 6
+    int dim = 2
+    array[float] xs = [0.0, 0.0,  0.0, 1.0,  1.0, 0.0,  1.0, 1.0,  2.0, 1.0,  1.0, 2.0]
+    array[float] ys = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+
+    Tensor X = d.tensor(n * dim)
+    for (int i = 0; i < n * dim; i++):
+        X.set(i, xs[i])
+    Tensor W = d.tensor(dim)
+    Tensor B = d.tensor(1)
+    W.fill(0.0)
+    B.fill(0.0)
+
+    float lr = 0.5
+    float loss = 1.0
+    Tensor g = d.tensor(n)
+    for (int epoch = 0; epoch < 2000; epoch++):
+        Tensor logits = d.matmul(X, W, n, dim, 1)
+        loss = 0.0
+        for (int i = 0; i < n; i++):
+            float p = sigmoid(logits.get(i) + B.get(0))
+            float err = p - ys[i]
+            g.set(i, err)
+            loss = loss + err * err
+        loss = loss / float(n)
+        ` gradients: dW = X^T * g, dB = sum(g)
+        for (int j = 0; j < dim; j++):
+            float dw = 0.0
+            for (int i = 0; i < n; i++):
+                dw = dw + X.get(i * dim + j) * g.get(i)
+            W.set(j, W.get(j) - lr * dw)
+        B.set(0, B.get(0) - lr * d.sum(g))
+
+    ` accuracy
+    int correct = 0
+    Tensor logits = d.matmul(X, W, n, dim, 1)
+    for (int i = 0; i < n; i++):
+        float p = sigmoid(logits.get(i) + B.get(0))
+        int pred = p > 0.5 ? 1 : 0
+        if float(pred) == ys[i]:
+            correct = correct + 1
+    printl("final loss: ", loss)
+    printl("accuracy:   ", correct, "/", n)
+    printl("weights:    ", W.get(0), ", ", W.get(1), "  bias ", B.get(0))
+    if correct != n:
+        return 1
+    if loss > 0.1:
+        return 2
+    printl("ai demo ok")
+    return 0

@@ -1,0 +1,112 @@
+` amd_mem.ijr - M2 step 2: GPU memory from Ijr++.
+` Allocates a GEM buffer through the amdgpu kernel driver, maps it into
+` the CPU, roundtrips data, maps it into the GPU virtual address space,
+` then unmaps and frees it. No Vulkan, no ROCm, no libdrm code.
+include <fcntl.h>
+include <unistd.h>
+include <sys/ioctl.h>
+include <sys/mman.h>
+include <cstring>
+include <cstdint>
+include <amdgpu_drm.h>
+include <drm.h>
+
+func main() -> int:
+    int fd = open("/dev/dri/renderD128", O_RDWR)
+    if fd < 0:
+        printl("cannot open /dev/dri/renderD128")
+        return 1
+
+    ` ---- device info: where the GPU virtual address space starts ----
+    drm_amdgpu_info info
+    memset(&info, 0, sizeof(info))
+    drm_amdgpu_info_device dev
+    memset(&dev, 0, sizeof(dev))
+    info.return_pointer = uintptr_t(&dev)
+    info.return_size = sizeof(dev)
+    info.query = AMDGPU_INFO_DEV_INFO
+    if ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &info) != 0:
+        printl("device info failed")
+        return 2
+
+    ` ---- allocate a 4 KiB GEM buffer in GTT (CPU accessible) ----
+    ` Note: the union members are named `in`/`out`, which are Ijr keywords,
+    ` so the request/response halves are filled through memcpy.
+    int size = 4096
+    drm_amdgpu_gem_create create
+    memset(&create, 0, sizeof(create))
+    drm_amdgpu_gem_create_in cin
+    memset(&cin, 0, sizeof(cin))
+    cin.bo_size = size
+    cin.alignment = 4096
+    cin.domains = AMDGPU_GEM_DOMAIN_GTT
+    cin.domain_flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED
+    memcpy(&create, &cin, sizeof(cin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_GEM_CREATE, &create) != 0:
+        printl("gem create failed")
+        return 3
+    drm_amdgpu_gem_create_out cout
+    memset(&cout, 0, sizeof(cout))
+    memcpy(&cout, &create, sizeof(cout))
+    int handle = cout.handle
+    printl("gem handle:    ", handle)
+
+    ` ---- map it into the CPU and roundtrip data ----
+    drm_amdgpu_gem_mmap mm
+    memset(&mm, 0, sizeof(mm))
+    drm_amdgpu_gem_mmap_in mmin
+    memset(&mmin, 0, sizeof(mmin))
+    mmin.handle = handle
+    memcpy(&mm, &mmin, sizeof(mmin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_GEM_MMAP, &mm) != 0:
+        printl("gem mmap failed")
+        return 4
+    drm_amdgpu_gem_mmap_out mmout
+    memset(&mmout, 0, sizeof(mmout))
+    memcpy(&mmout, &mm, sizeof(mmout))
+    void* map = mmap(null, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, mmout.addr_ptr)
+    if map == MAP_FAILED:
+        printl("mmap failed")
+        return 5
+    array[int] src = [11, 22, 33, 44]
+    memcpy(map, &src[0], 16)
+    array[int] dst = [0, 0, 0, 0]
+    memcpy(&dst[0], map, 16)
+    if dst[0] != 11 or dst[1] != 22 or dst[2] != 33 or dst[3] != 44:
+        printl("memory roundtrip mismatch: ", dst[0], " ", dst[1], " ", dst[2], " ", dst[3])
+        return 6
+    printl("cpu roundtrip: ok")
+    munmap(map, size)
+
+    ` ---- map the buffer into the GPU virtual address space ----
+    int align = dev.virtual_address_alignment
+    if align < 4096:
+        align = 4096
+    __u64 va = (dev.virtual_address_offset + 1048576 + align - 1) / align * align
+    drm_amdgpu_gem_va gva
+    memset(&gva, 0, sizeof(gva))
+    gva.handle = handle
+    gva.operation = AMDGPU_VA_OP_MAP
+    gva.flags = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE
+    gva.va_address = va
+    gva.offset_in_bo = 0
+    gva.map_size = size
+    if ioctl(fd, DRM_IOCTL_AMDGPU_GEM_VA, &gva) != 0:
+        printl("gem va map failed (va=", va, ")")
+        return 7
+    printl("gpu va:        ", va)
+    gva.operation = AMDGPU_VA_OP_UNMAP
+    if ioctl(fd, DRM_IOCTL_AMDGPU_GEM_VA, &gva) != 0:
+        printl("gem va unmap failed")
+        return 8
+
+    ` ---- free ----
+    drm_gem_close close_args
+    memset(&close_args, 0, sizeof(close_args))
+    close_args.handle = handle
+    if ioctl(fd, DRM_IOCTL_GEM_CLOSE, &close_args) != 0:
+        printl("gem close failed")
+        return 9
+    close(fd)
+    printl("amd memory ok")
+    return 0

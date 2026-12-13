@@ -1,0 +1,388 @@
+` ijr::sdk - IjrSDK: portable AI compute for Ijr++.
+`
+` The API is backend-agnostic: Device, Tensor, and the compute ops
+` (vecadd, scale, matmul, dot, sum, softmax, relu). Backends are selected
+` at runtime. The CPU backend below is pure Ijr++ - no external compute
+` library, no Vulkan, no vendor runtime. GPU backends implement the same
+` Device methods by driving the hardware directly.
+
+ERROR class SdkError(str(text)) -> str:
+    Public func InMySelf(child: self, str(text)) -> str:
+        return text
+
+` ---------------- math helpers (pure Ijr++) ----------------
+
+` e^x with range reduction (x = k*ln2 + r) and a Taylor series.
+func sdk_exp(float(x)) -> float:
+    float ln2 = 0.6931471805599453
+    int k = int(x / ln2)
+    float r = x - float(k) * ln2
+    float term = 1.0
+    float total = 1.0
+    for (int i = 1; i <= 16; i++):
+        term = term * r / float(i)
+        total = total + term
+    if k >= 0:
+        for (int i = 0; i < k; i++):
+            total = total * 2.0
+    else:
+        for (int i = 0; i < -k; i++):
+            total = total / 2.0
+    return total
+
+func sdk_sqrt(float(x)) -> float:
+    if x <= 0.0:
+        return 0.0
+    float g = x / 2.0
+    for (int i = 0; i < 24; i++):
+        g = (g + x / g) / 2.0
+    return g
+
+func sdk_abs(float(x)) -> float:
+    return x < 0.0 ? -x : x
+
+` ---------------- tensor ----------------
+
+` A flat, growable float tensor. 1-D by convention; 2-D ops pass
+` rows/cols explicitly. Data is owned; copies are deep (Ijr value types).
+class Tensor():
+    Private array[float] values
+    Private int count = 0
+
+    Public func resize(child: self, int(n)) -> nothing:
+        self.values.resize(n)
+        self.count = n
+
+    Public func size(child: self) -> int:
+        return self.count
+
+    Public func fill(child: self, float(v)) -> nothing:
+        for (int i = 0; i < self.values.size(); i++):
+            self.values[i] = v
+
+    Public func get(child: self, int(i)) -> float:
+        if i < 0 or i >= self.count:
+            call @ERROR SdkError("tensor index out of range")
+        return self.values[i]
+
+    Public func set(child: self, int(i), float(v)) -> nothing:
+        if i < 0 or i >= self.count:
+            call @ERROR SdkError("tensor index out of range")
+        self.values[i] = v
+
+    Public func copy_from(child: self, Tensor(other)) -> nothing:
+        self.resize(other.size())
+        for (int i = 0; i < other.size(); i++):
+            self.values[i] = other.get(i)
+
+    Public func print(child: self, int(limit)) -> nothing:
+        int n = self.count < limit ? self.count : limit
+        str line = "["
+        for (int i = 0; i < n; i++):
+            if i > 0:
+                line = line + ", "
+            line = line + str(self.values[i])
+        if self.count > limit:
+            line = line + ", ..."
+        printl(line + "]")
+        ` touch the parameter so every backend keeps the same signature
+        if limit < 0:
+            printl("")
+
+` ---------------- device ----------------
+
+class Device():
+    Private str backend = "cpu"
+
+    ` The pure-Ijr CPU backend (always available).
+    Public static func cpu() -> Device:
+        Device d
+        d.backend = "cpu"
+        return d
+
+    ` The SIMD-flavoured CPU backend (portable ijr::SIMD kernels).
+    Public static func simd_cpu() -> Device:
+        Device d
+        d.backend = "simd"
+        return d
+
+    ` Hybrid: use the GPU for kernels that have one, fall back to SIMD.
+    ` (The GPU currently exposes vecadd-level kernels only.)
+    Public static func hybrid() -> Device:
+        Device d
+        d.backend = "hybrid"
+        return d
+
+    ` The GPU backend. Device discovery works today (see sdk/amd_probe.ijr);
+    ` compute ops report a clear error until the M2 bring-up lands.
+    Public static func gpu() -> Device:
+        Device d
+        d.backend = "gpu"
+        return d
+
+    ` Auto-select the best available backend.
+    Public static func open() -> Device:
+        return Device::cpu()
+
+    ` Open a specific backend: cpu | simd | gpu | auto.
+    Public static func open(str(want)) -> Device:
+        if want == "simd":
+            return Device::simd_cpu()
+        if want == "gpu":
+            return Device::gpu()
+        if want == "hybrid":
+            return Device::hybrid()
+        if want == "auto" or want == "cpu":
+            return Device::open()
+        call @ERROR SdkError("unknown backend: " + want)
+        return Device::cpu()
+
+    Public func name(child: self) -> str:
+        return self.backend
+
+    ` Switch the backend of this device at runtime.
+    Public func set_mode(child: self, str(mode)) -> nothing:
+        if mode != "cpu" and mode != "simd" and mode != "gpu":
+            call @ERROR SdkError("unknown backend: " + mode)
+        self.backend = mode
+
+    Public func tensor(child: self, int(n)) -> Tensor:
+        Tensor t
+        t.resize(n)
+        t.fill(0.0)
+        return t
+
+    ` ---------------- compute ops ----------------
+
+    Public func vecadd(child: self, Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
+        if self.backend == "cpu":
+            CpuVecadd(a, b, c)
+        else if self.backend == "simd" or self.backend == "hybrid":
+            SimdVecadd(a, b, c)
+        else:
+            NoGpu(self.backend)
+
+    Public func scale(child: self, Tensor(a), float(s), ref Tensor(c)) -> nothing:
+        if self.backend == "cpu":
+            CpuScale(a, s, c)
+        else if self.backend == "simd" or self.backend == "hybrid":
+            SimdScale(a, s, c)
+        else:
+            NoGpu(self.backend)
+
+    Public func relu(child: self, Tensor(a), ref Tensor(c)) -> nothing:
+        if self.backend == "cpu":
+            CpuRelu(a, c)
+        else if self.backend == "simd" or self.backend == "hybrid":
+            SimdRelu(a, c)
+        else:
+            NoGpu(self.backend)
+
+    Public func dot(child: self, Tensor(a), Tensor(b)) -> float:
+        if self.backend == "cpu":
+            return CpuDot(a, b)
+        else if self.backend == "simd" or self.backend == "hybrid":
+            return SimdDot(a, b)
+        NoGpu(self.backend)
+        return 0.0
+
+    Public func sum(child: self, Tensor(a)) -> float:
+        if self.backend == "cpu":
+            return CpuSum(a)
+        else if self.backend == "simd" or self.backend == "hybrid":
+            return CpuSum(a)
+        NoGpu(self.backend)
+        return 0.0
+
+    Public func matmul(child: self, Tensor(a), Tensor(b), int(rows), int(inner), int(cols)) -> Tensor:
+        if self.backend == "cpu":
+            return CpuMatmul(a, b, rows, inner, cols)
+        else if self.backend == "simd" or self.backend == "hybrid":
+            return SimdMatmul(a, b, rows, inner, cols)
+        NoGpu(self.backend)
+        Tensor empty
+        return empty
+
+    Public func softmax(child: self, Tensor(a)) -> Tensor:
+        if self.backend == "cpu":
+            return CpuSoftmax(a)
+        else if self.backend == "simd" or self.backend == "hybrid":
+            return CpuSoftmax(a)
+        NoGpu(self.backend)
+        Tensor empty
+        return empty
+
+` The GPU backend is part of the M2 bring-up; the device is real but the
+` compute path is not implemented yet.
+func NoGpu(str(backend)) -> nothing:
+    call @ERROR SdkError("backend '" + backend + "' has no compute path yet - see sdk/amd_probe.ijr (M2)")
+
+` ---------------- CPU backend (pure Ijr++) ----------------
+
+func CpuVecadd(Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
+    if a.size() != b.size():
+        call @ERROR SdkError("vecadd: size mismatch")
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, a.get(i) + b.get(i))
+
+func CpuScale(Tensor(a), float(s), ref Tensor(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, a.get(i) * s)
+
+func CpuRelu(Tensor(a), ref Tensor(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        float v = a.get(i)
+        c.set(i, v > 0.0 ? v : 0.0)
+
+func CpuDot(Tensor(a), Tensor(b)) -> float:
+    if a.size() != b.size():
+        call @ERROR SdkError("dot: size mismatch")
+    float s = 0.0
+    for (int i = 0; i < a.size(); i++):
+        s = s + a.get(i) * b.get(i)
+    return s
+
+func CpuSum(Tensor(a)) -> float:
+    float s = 0.0
+    for (int i = 0; i < a.size(); i++):
+        s = s + a.get(i)
+    return s
+
+func CpuMatmul(Tensor(a), Tensor(b), int(rows), int(inner), int(cols)) -> Tensor:
+    if a.size() != rows * inner or b.size() != inner * cols:
+        call @ERROR SdkError("matmul: shape mismatch")
+    Tensor c
+    c.resize(rows * cols)
+    for (int i = 0; i < rows; i++):
+        for (int j = 0; j < cols; j++):
+            float s = 0.0
+            for (int k = 0; k < inner; k++):
+                s = s + a.get(i * inner + k) * b.get(k * cols + j)
+            c.set(i * cols + j, s)
+    return c
+
+func CpuSoftmax(Tensor(a)) -> Tensor:
+    Tensor c
+    c.resize(a.size())
+    if a.size() == 0:
+        return c
+    float mx = a.get(0)
+    for (int i = 1; i < a.size(); i++):
+        if a.get(i) > mx:
+            mx = a.get(i)
+    float total = 0.0
+    for (int i = 0; i < a.size(); i++):
+        float e = sdk_exp(a.get(i) - mx)
+        c.set(i, e)
+        total = total + e
+    if total == 0.0:
+        return c
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, c.get(i) / total)
+    return c
+
+` ---------------- SIMD backend (portable ijr::SIMD) ----------------
+` Four independent accumulators; every ijr::SIMD has at least four lanes,
+` and --simd-sdk selects the native width (8 for AVX2 on x86).
+
+func SimdVecadd(Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
+    if a.size() != b.size():
+        call @ERROR SdkError("vecadd: size mismatch")
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::float va = 0.0
+        SIMD::float vb = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+            vb[l] = b.get(i + l)
+        SIMD::float vc = va + vb
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, vc[l])
+        i = i + 4
+    while i < n:
+        c.set(i, a.get(i) + b.get(i))
+        i = i + 1
+
+func SimdScale(Tensor(a), float(s), ref Tensor(c)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::float va = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+        SIMD::float vc = va * s
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, vc[l])
+        i = i + 4
+    while i < n:
+        c.set(i, a.get(i) * s)
+        i = i + 1
+
+func SimdRelu(Tensor(a), ref Tensor(c)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::float va = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+        for (int l = 0; l < 4; l++):
+            float v = va[l]
+            va[l] = v > 0.0 ? v : 0.0
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, va[l])
+        i = i + 4
+    while i < n:
+        float v = a.get(i)
+        c.set(i, v > 0.0 ? v : 0.0)
+        i = i + 1
+
+func SimdDot(Tensor(a), Tensor(b)) -> float:
+    if a.size() != b.size():
+        call @ERROR SdkError("dot: size mismatch")
+    SIMD::float acc = 0.0
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::float va = 0.0
+        SIMD::float vb = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+            vb[l] = b.get(i + l)
+        acc = acc + va * vb
+        i = i + 4
+    float s = acc.sum()
+    while i < n:
+        s = s + a.get(i) * b.get(i)
+        i = i + 1
+    return s
+
+func SimdMatmul(Tensor(a), Tensor(b), int(rows), int(inner), int(cols)) -> Tensor:
+    if a.size() != rows * inner or b.size() != inner * cols:
+        call @ERROR SdkError("matmul: shape mismatch")
+    Tensor c
+    c.resize(rows * cols)
+    for (int i = 0; i < rows; i++):
+        for (int j = 0; j < cols; j++):
+            SIMD::float acc = 0.0
+            int k = 0
+            while k + 4 <= inner:
+                SIMD::float va = 0.0
+                SIMD::float vb = 0.0
+                for (int l = 0; l < 4; l++):
+                    va[l] = a.get(i * inner + k + l)
+                    vb[l] = b.get((k + l) * cols + j)
+                acc = acc + va * vb
+                k = k + 4
+            float s = acc.sum()
+            while k < inner:
+                s = s + a.get(i * inner + k) * b.get(k * cols + j)
+                k = k + 1
+            c.set(i * cols + j, s)
+    return c

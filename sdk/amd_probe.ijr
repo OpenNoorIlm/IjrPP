@@ -1,0 +1,58 @@
+` amd_probe.ijr - first step of the from-scratch AMD GPU backend (M2).
+` It opens the kernel render node and asks the amdgpu driver for device
+` information. No Vulkan, no ROCm, no libdrm code - only the kernel ABI
+` header for struct layouts, and all the logic is Ijr++.
+include <fcntl.h>
+include <unistd.h>
+include <sys/ioctl.h>
+include <cstring>
+include <cstdint>
+include <amdgpu_drm.h>
+
+func DevInfo(int(fd)) -> int:
+    drm_amdgpu_info info
+    memset(&info, 0, sizeof(info))
+    drm_amdgpu_info_device dev
+    memset(&dev, 0, sizeof(dev))
+    info.return_pointer = uintptr_t(&dev)
+    info.return_size = sizeof(dev)
+    info.query = AMDGPU_INFO_DEV_INFO
+    if ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &info) != 0:
+        printl("AMDGPU_INFO_DEV_INFO failed")
+        return 1
+    printl("device id:     ", dev.device_id)
+    printl("family:        ", dev.family)
+    printl("compute units: ", dev.cu_active_number)
+    printl("engine clock:  ", dev.max_engine_clock, " kHz")
+    printl("va max:        ", dev.virtual_address_max)
+    return 0
+
+func MemInfo(int(fd)) -> int:
+    drm_amdgpu_info info
+    memset(&info, 0, sizeof(info))
+    drm_amdgpu_info_vram_gtt mem
+    memset(&mem, 0, sizeof(mem))
+    info.return_pointer = uintptr_t(&mem)
+    info.return_size = sizeof(mem)
+    info.query = AMDGPU_INFO_MEMORY
+    if ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &info) != 0:
+        printl("AMDGPU_INFO_MEMORY failed")
+        return 1
+    printl("vram:          ", mem.vram_size / 1048576, " MiB")
+    printl("cpu vram:      ", mem.vram_cpu_accessible_size / 1048576, " MiB")
+    printl("gtt:           ", mem.gtt_size / 1048576, " MiB")
+    return 0
+
+func main() -> int:
+    int fd = open("/dev/dri/renderD128", O_RDWR)
+    if fd < 0:
+        printl("cannot open /dev/dri/renderD128")
+        return 1
+    printl("opened /dev/dri/renderD128 (fd ", fd, ")")
+    int rc = DevInfo(fd)
+    if rc == 0:
+        rc = MemInfo(fd)
+    close(fd)
+    if rc == 0:
+        printl("amd probe ok")
+    return rc

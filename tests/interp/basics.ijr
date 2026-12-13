@@ -23,4 +23,7 @@ func main() -> int:
     if n != 5: return 6
     for x in xs:
         if x < 0: return 7
+    if (12 & 10) != 8: return 8
+    if (1 << 5) != 32: return 9
+    if (~0) != -1: return 10
     return 0

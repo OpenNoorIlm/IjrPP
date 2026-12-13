@@ -1,0 +1,71 @@
+` sdk_test.ijr - IjrSDK core + CPU backend test.
+import ijr::sdk
+
+func near(float(a), float(b), float(eps)) -> bool:
+    return sdk_abs(a - b) < eps
+
+func main() -> int:
+    Device d = Device::open()
+    if d.name() != "cpu":
+        printl("unexpected backend: ", d.name())
+        return 1
+
+    Tensor a = d.tensor(4)
+    Tensor b = d.tensor(4)
+    for (int i = 0; i < 4; i++):
+        a.set(i, float(i + 1))     ` 1 2 3 4
+        b.set(i, float(i * 2))     ` 0 2 4 6
+
+    Tensor c = d.tensor(0)
+    d.vecadd(a, b, c)
+    if c.size() != 4: return 2
+    if not near(c.get(0), 1.0, 0.0001): return 3
+    if not near(c.get(3), 10.0, 0.0001): return 4
+
+    if not near(d.dot(a, b), 0.0 + 4.0 + 12.0 + 24.0, 0.0001): return 5
+    if not near(d.sum(a), 10.0, 0.0001): return 6
+
+    Tensor s = d.tensor(0)
+    d.scale(a, 2.5, s)
+    if not near(s.get(3), 10.0, 0.0001): return 7
+
+    Tensor r = d.tensor(0)
+    d.relu(s, r)
+    if not near(r.get(0), 2.5, 0.0001): return 8
+
+    ` 2x3 * 3x2 = 2x2
+    Tensor m1 = d.tensor(6)        ` [[1,2,3],[4,5,6]]
+    Tensor m2 = d.tensor(6)        ` [[7,8],[9,10],[11,12]]
+    for (int i = 0; i < 6; i++):
+        m1.set(i, float(i + 1))
+    for (int i = 0; i < 6; i++):
+        m2.set(i, float(i + 7))
+    Tensor mm = d.matmul(m1, m2, 2, 3, 2)
+    if mm.size() != 4: return 9
+    if not near(mm.get(0), 58.0, 0.0001): return 10
+    if not near(mm.get(3), 154.0, 0.0001): return 11
+
+    Tensor sm = d.softmax(a)
+    if not near(d.sum(sm), 1.0, 0.0001): return 12
+    if not near(sdk_exp(0.0), 1.0, 0.0001): return 13
+    if not near(sdk_exp(1.0), 2.718281828, 0.001): return 14
+    if not near(sdk_sqrt(9.0), 3.0, 0.0001): return 15
+
+    ` switchable modes: the SIMD backend must agree with the scalar CPU one.
+    Device sd = Device::open("simd")
+    if sd.name() != "simd": return 16
+    Tensor c2 = sd.tensor(0)
+    sd.vecadd(a, b, c2)
+    if not near(c2.get(3), c.get(3), 0.0001): return 17
+    if not near(sd.dot(a, b), d.dot(a, b), 0.0001): return 18
+    Tensor mm2 = sd.matmul(m1, m2, 2, 3, 2)
+    if not near(mm2.get(3), mm.get(3), 0.0001): return 19
+
+    ` the GPU backend exists as a mode; compute reports a clear error for now.
+    Device gd = Device::open("gpu")
+    if gd.name() != "gpu": return 20
+    gd.set_mode("cpu")
+    if gd.name() != "cpu": return 21
+
+    printl("sdk ok (backends cpu, simd, gpu-mode)")
+    return 0

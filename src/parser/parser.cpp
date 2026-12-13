@@ -43,6 +43,13 @@ void Parser::skip_newlines() { while (match(TokenKind::NEWLINE)) {} }
 // ---------------- types / params ----------------
 
 TypeNode Parser::parse_type_ref(bool allow_union) {
+    // $volatile T - volatile memory (MMIO registers, driver state, DMA rings).
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "volatile") {
+        advance(); advance();
+        TypeNode t = parse_type_ref(allow_union);
+        t.is_volatile = true;
+        return t;
+    }
     TypeNode t;
     // Compile-time value argument in a generic list: Fixed[3], Flag[true].
     if (check(TokenKind::INT_LIT) || check(TokenKind::TRUE_KW) || check(TokenKind::FALSE_KW)) {
@@ -258,6 +265,13 @@ void Parser::parse_top_decl() {
             // $QML : expose this function to QML (Qt Quick projects).
             advance(); advance();
             decors.push_back("qml");
+        } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
+                   peek(1).text == "kernel") {
+            // $kernel : mark a function as a GPU kernel. It stays a normal
+            // Ijr function for the CPU/SIMD backends; the GPU backend can
+            // lower it to ISA (see sdk/).
+            advance(); advance();
+            decors.push_back("kernel");
         } else break;
         skip_newlines();
     }
@@ -652,6 +666,17 @@ StmtPtr Parser::parse_statement() {
         declare(v->name);
         return v;
     }
+    // $volatile T x [= e]   (volatile declaration)
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "volatile") {
+        advance(); advance();
+        auto v = std::make_unique<VarDecl>();
+        v->type = parse_type_ref(true);
+        v->type.is_volatile = true;
+        v->name = expect_ident("variable name").text;
+        if (match(TokenKind::EQ)) v->init = parse_expr();
+        declare(v->name);
+        return v;
+    }
     // $DYN x = e  /  $ANY x = e   (explicit dynamic flavor)
     if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
         (peek(1).text == "DYN" || peek(1).text == "ANY")) {
@@ -938,13 +963,40 @@ ExprPtr Parser::parse_or() {
 }
 
 ExprPtr Parser::parse_and() {
-    auto e = parse_equality();
+    auto e = parse_bitor();
     while (match(TokenKind::AND_KW)) {
         auto b = std::make_unique<BinaryExpr>();
         b->op = BinOp::And;
         b->l = std::move(e);
-        b->r = parse_equality();
+        b->r = parse_bitor();
         e = std::move(b);
+    }
+    return e;
+}
+
+ExprPtr Parser::parse_bitor() {
+    auto e = parse_bitxor();
+    while (match(TokenKind::PIPE)) {
+        auto b = std::make_unique<BinaryExpr>();
+        b->op = BinOp::BitOr; b->l = std::move(e); b->r = parse_bitxor(); e = std::move(b);
+    }
+    return e;
+}
+
+ExprPtr Parser::parse_bitxor() {
+    auto e = parse_bitand();
+    while (match(TokenKind::CARET)) {
+        auto b = std::make_unique<BinaryExpr>();
+        b->op = BinOp::BitXor; b->l = std::move(e); b->r = parse_bitand(); e = std::move(b);
+    }
+    return e;
+}
+
+ExprPtr Parser::parse_bitand() {
+    auto e = parse_equality();
+    while (match(TokenKind::AMP)) {
+        auto b = std::make_unique<BinaryExpr>();
+        b->op = BinOp::BitAnd; b->l = std::move(e); b->r = parse_equality(); e = std::move(b);
     }
     return e;
 }
@@ -964,13 +1016,26 @@ ExprPtr Parser::parse_equality() {
 }
 
 ExprPtr Parser::parse_relational() {
-    auto e = parse_additive();
+    auto e = parse_shift();
     while (true) {
         BinOp op;
         if (match(TokenKind::LT)) op = BinOp::Lt;
         else if (match(TokenKind::GT)) op = BinOp::Gt;
         else if (match(TokenKind::LE)) op = BinOp::Le;
         else if (match(TokenKind::GE)) op = BinOp::Ge;
+        else break;
+        auto b = std::make_unique<BinaryExpr>();
+        b->op = op; b->l = std::move(e); b->r = parse_shift(); e = std::move(b);
+    }
+    return e;
+}
+
+ExprPtr Parser::parse_shift() {
+    auto e = parse_additive();
+    while (true) {
+        BinOp op;
+        if (match(TokenKind::SHL)) op = BinOp::Shl;
+        else if (match(TokenKind::SHR)) op = BinOp::Shr;
         else break;
         auto b = std::make_unique<BinaryExpr>();
         b->op = op; b->l = std::move(e); b->r = parse_additive(); e = std::move(b);
@@ -1015,6 +1080,9 @@ ExprPtr Parser::parse_unary() {
     }
     if (match(TokenKind::AMP)) {
         auto u = std::make_unique<UnaryExpr>(); u->op = UnOp::AddrOf; u->operand = parse_unary(); return u;
+    }
+    if (match(TokenKind::TILDE)) {
+        auto u = std::make_unique<UnaryExpr>(); u->op = UnOp::BitNot; u->operand = parse_unary(); return u;
     }
     if (match(TokenKind::STAR)) {
         auto u = std::make_unique<DerefExpr>(); u->operand = parse_unary(); return u;

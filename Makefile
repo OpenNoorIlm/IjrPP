@@ -277,7 +277,7 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test notebook notebook-test
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs
 
 # ijr-interpreter: fast debug runs + REPL, no g++ involved.
 interpreter: ijr-compile
@@ -307,3 +307,49 @@ notebook-test: ijr-compile
 	@set -e; ./ijr-compile notebook/notebook_test.ijr -o /tmp/ijr_notebook_test >/dev/null; \
 	IJR_INTERPRETER="$(CURDIR)/ijr-interpreter" IJR_COMPILER="$(CURDIR)/ijr-compile" /tmp/ijr_notebook_test; \
 	echo "NOTEBOOK TEST OK"
+
+# IjrSDK: AI compute SDK written in Ijr++ (CPU backend first).
+sdk-test: ijr-compile
+	@set -e; ./ijr-compile sdk/sdk_test.ijr -o /tmp/ijr_sdk_test >/dev/null; /tmp/ijr_sdk_test; \
+	./ijr-compile sdk/ai_demo.ijr -o /tmp/ijr_ai_demo >/dev/null; /tmp/ijr_ai_demo; \
+	echo "SDK OK"
+
+# AMD GPU bring-up probe: talks to the kernel driver directly (no Vulkan/ROCm).
+amd-probe: ijr-compile
+	@set -e; ./ijr-compile sdk/amd_probe.ijr -o /tmp/ijr_amd_probe -Xcc -I/usr/include/libdrm >/dev/null; \
+	/tmp/ijr_amd_probe; echo "AMD PROBE OK"
+
+# AMD GPU memory bring-up: GEM alloc + CPU roundtrip + GPU VA map.
+amd-mem: ijr-compile
+	@set -e; ./ijr-compile sdk/amd_mem.ijr -o /tmp/ijr_amd_mem -Xcc -I/usr/include/libdrm >/dev/null; \
+	/tmp/ijr_amd_mem; echo "AMD MEM OK"
+
+# AMD GPU command submission: context + BO list + PM4 IB + fence wait.
+amd-cs: ijr-compile
+	@set -e; ./ijr-compile sdk/amd_cs.ijr -o /tmp/ijr_amd_cs -Xcc -I/usr/include/libdrm >/dev/null; \
+	/tmp/ijr_amd_cs; echo "AMD CS OK"
+
+# AMD GPU compute: first dispatch (shader writes a constant to memory).
+amd-compute: ijr-compile
+	@set -e; ./ijr-compile sdk/amd_dispatch.ijr -o /tmp/ijr_amd_dispatch -Xcc -I/usr/include/libdrm >/dev/null; \
+	/tmp/ijr_amd_dispatch; echo "AMD COMPUTE OK"
+
+# AMD GPU vecadd: one lane per element across the wavefront.
+amd-vecadd: ijr-compile
+	@set -e; ./ijr-compile sdk/amd_vecadd.ijr -o /tmp/ijr_amd_vecadd -Xcc -I/usr/include/libdrm >/dev/null; \
+	/tmp/ijr_amd_vecadd; echo "AMD VECADD OK"
+
+# A ~1K parameter AI: train from scratch, fine-tune after growing, run.
+ai-1k: ijr-compile
+	@set -e; ./ijr-compile sdk/ai_1k.ijr -o /tmp/ijr_ai_1k >/dev/null; /tmp/ijr_ai_1k; echo "AI 1K OK"
+
+# AMD GPU compute backend module (reusable GpuVecadd, 2 runs).
+amd-gpu: ijr-compile
+	@set -e; ./ijr-compile sdk/amd_gpu_test.ijr -o /tmp/ijr_amd_gpu -Xcc -I/usr/include/libdrm >/dev/null; \
+	/tmp/ijr_amd_gpu; echo "AMD GPU OK"
+
+# $kernel lowering: an Ijr++ kernel becomes backend ISA (no assembly source).
+kernel-test: ijr-compile
+	@set -e; ./ijr-compile tests/grammar/kernel.ijr --emit-gpu | grep -q "global_store_dword"; \
+	./ijr-compile tests/grammar/kernel.ijr --emit-gpu | grep -q "s_endpgm"; \
+	echo "KERNEL LOWERING OK"

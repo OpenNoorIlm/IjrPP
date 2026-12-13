@@ -1,0 +1,258 @@
+` amd_cs.ijr - M2 step 3: command submission from Ijr++.
+` Creates an amdgpu context, a BO list and an IB (a PM4 NOP), submits it to
+` the compute ring, waits on the fence and reads back the fence sequence the
+` GPU wrote into memory. No Vulkan, no ROCm, no libdrm code.
+include <fcntl.h>
+include <unistd.h>
+include <sys/ioctl.h>
+include <sys/mman.h>
+include <cstring>
+include <cstdint>
+include <ctime>
+include <cerrno>
+include <amdgpu_drm.h>
+include <drm.h>
+
+` The IB holds one PM4 type-2 NOP.
+func IbDwords() -> int:
+    return 2
+
+func main() -> int:
+    int fd = open("/dev/dri/renderD128", O_RDWR)
+    if fd < 0:
+        printl("cannot open /dev/dri/renderD128")
+        return 1
+
+    ` ---- device info (VA range) ----
+    drm_amdgpu_info info
+    memset(&info, 0, sizeof(info))
+    drm_amdgpu_info_device dev
+    memset(&dev, 0, sizeof(dev))
+    info.return_pointer = uintptr_t(&dev)
+    info.return_size = sizeof(dev)
+    info.query = AMDGPU_INFO_DEV_INFO
+    if ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &info) != 0:
+        printl("device info failed")
+        return 2
+
+    ` ---- IB buffer (4 KiB GTT) ----
+    int size = 4096
+    drm_amdgpu_gem_create create
+    memset(&create, 0, sizeof(create))
+    drm_amdgpu_gem_create_in cin
+    memset(&cin, 0, sizeof(cin))
+    cin.bo_size = size
+    cin.alignment = 4096
+    cin.domains = AMDGPU_GEM_DOMAIN_GTT
+    cin.domain_flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED
+    memcpy(&create, &cin, sizeof(cin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_GEM_CREATE, &create) != 0:
+        printl("gem create failed")
+        return 3
+    drm_amdgpu_gem_create_out cout
+    memset(&cout, 0, sizeof(cout))
+    memcpy(&cout, &create, sizeof(cout))
+    int handle = cout.handle
+
+    ` ---- fence buffer (4 KiB GTT) ----
+    memset(&create, 0, sizeof(create))
+    memcpy(&create, &cin, sizeof(cin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_GEM_CREATE, &create) != 0:
+        printl("fence gem create failed")
+        return 3
+    memset(&cout, 0, sizeof(cout))
+    memcpy(&cout, &create, sizeof(cout))
+    int fenceHandle = cout.handle
+
+    ` ---- CPU map both buffers ----
+    drm_amdgpu_gem_mmap mm
+    memset(&mm, 0, sizeof(mm))
+    drm_amdgpu_gem_mmap_in mmin
+    memset(&mmin, 0, sizeof(mmin))
+    mmin.handle = handle
+    memcpy(&mm, &mmin, sizeof(mmin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_GEM_MMAP, &mm) != 0:
+        printl("gem mmap failed")
+        return 4
+    drm_amdgpu_gem_mmap_out mmout
+    memset(&mmout, 0, sizeof(mmout))
+    memcpy(&mmout, &mm, sizeof(mmout))
+    void* map = mmap(null, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, mmout.addr_ptr)
+    if map == MAP_FAILED:
+        printl("mmap failed")
+        return 5
+    ` PM4 type-3 NOP: PKT3(PKT3_NOP, 0, 0) = 0xC0001000, padded to 8 bytes.
+    array[int] ib = [-1073737728, -1073737728]
+    memcpy(map, &ib[0], 4)
+
+    memset(&mm, 0, sizeof(mm))
+    mmin.handle = fenceHandle
+    memcpy(&mm, &mmin, sizeof(mmin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_GEM_MMAP, &mm) != 0:
+        printl("fence gem mmap failed")
+        return 4
+    memset(&mmout, 0, sizeof(mmout))
+    memcpy(&mmout, &mm, sizeof(mmout))
+    void* fenceMap = mmap(null, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, mmout.addr_ptr)
+    if fenceMap == MAP_FAILED:
+        printl("fence mmap failed")
+        return 5
+    __u64 zero = 0
+    memcpy(fenceMap, &zero, 8)
+
+    ` ---- map the IB into the GPU address space (executable) ----
+    int align = dev.virtual_address_alignment
+    if align < 4096:
+        align = 4096
+    __u64 va = (dev.virtual_address_offset + 1048576 + align - 1) / align * align
+    drm_amdgpu_gem_va gva
+    memset(&gva, 0, sizeof(gva))
+    gva.handle = handle
+    gva.operation = AMDGPU_VA_OP_MAP
+    gva.flags = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE | AMDGPU_VM_PAGE_EXECUTABLE
+    gva.va_address = va
+    gva.offset_in_bo = 0
+    gva.map_size = size
+    if ioctl(fd, DRM_IOCTL_AMDGPU_GEM_VA, &gva) != 0:
+        printl("gem va map failed")
+        return 6
+
+    ` ---- context ----
+    drm_amdgpu_ctx ctx
+    memset(&ctx, 0, sizeof(ctx))
+    drm_amdgpu_ctx_in ctxin
+    memset(&ctxin, 0, sizeof(ctxin))
+    ctxin.op = AMDGPU_CTX_OP_ALLOC_CTX
+    ctxin.priority = AMDGPU_CTX_PRIORITY_NORMAL
+    memcpy(&ctx, &ctxin, sizeof(ctxin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_CTX, &ctx) != 0:
+        printl("ctx alloc failed")
+        return 7
+    int ctxId = 0
+    memcpy(&ctxId, &ctx, 4)
+    printl("context:       ", ctxId)
+
+    ` ---- BO list with both buffers ----
+    array[drm_amdgpu_bo_list_entry] entries
+    drm_amdgpu_bo_list_entry e1
+    memset(&e1, 0, sizeof(e1))
+    e1.bo_handle = handle
+    entries.push_back(e1)
+    drm_amdgpu_bo_list_entry e2
+    memset(&e2, 0, sizeof(e2))
+    e2.bo_handle = fenceHandle
+    entries.push_back(e2)
+    drm_amdgpu_bo_list bolist
+    memset(&bolist, 0, sizeof(bolist))
+    drm_amdgpu_bo_list_in blin
+    memset(&blin, 0, sizeof(blin))
+    blin.operation = AMDGPU_BO_LIST_OP_CREATE
+    blin.list_handle = 0
+    blin.bo_number = entries.size()
+    blin.bo_info_size = sizeof(e1)
+    blin.bo_info_ptr = uintptr_t(&entries[0])
+    memcpy(&bolist, &blin, sizeof(blin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_BO_LIST, &bolist) != 0:
+        printl("bo list create failed")
+        return 8
+    int boList = 0
+    memcpy(&boList, &bolist, 4)
+
+    ` ---- submit the IB to the compute ring ----
+    drm_amdgpu_cs_chunk_ib ibdata
+    memset(&ibdata, 0, sizeof(ibdata))
+    ibdata.flags = 0
+    ibdata.va_start = va
+    ibdata.ib_bytes = IbDwords() * 4
+    ibdata.ip_type = AMDGPU_HW_IP_COMPUTE
+    ibdata.ip_instance = 0
+    ibdata.ring = 0
+
+    drm_amdgpu_cs_chunk_fence fencedata
+    memset(&fencedata, 0, sizeof(fencedata))
+    fencedata.handle = fenceHandle
+    fencedata.offset = 0
+
+    drm_amdgpu_cs_chunk ibchunk
+    memset(&ibchunk, 0, sizeof(ibchunk))
+    ibchunk.chunk_id = AMDGPU_CHUNK_ID_IB
+    ibchunk.length_dw = sizeof(ibdata) / 4
+    ibchunk.chunk_data = uintptr_t(&ibdata)
+    drm_amdgpu_cs_chunk fencechunk
+    memset(&fencechunk, 0, sizeof(fencechunk))
+    fencechunk.chunk_id = AMDGPU_CHUNK_ID_FENCE
+    fencechunk.length_dw = sizeof(fencedata) / 4
+    fencechunk.chunk_data = uintptr_t(&fencedata)
+    ` cs.in.chunks is an array of pointers to the chunks (kernel ABI).
+    array[__u64] chunks
+    chunks.push_back(uintptr_t(&ibchunk))
+    chunks.push_back(uintptr_t(&fencechunk))
+
+    drm_amdgpu_cs cs
+    memset(&cs, 0, sizeof(cs))
+    drm_amdgpu_cs_in csin
+    memset(&csin, 0, sizeof(csin))
+    csin.ctx_id = ctxId
+    csin.bo_list_handle = boList
+    csin.num_chunks = chunks.size()
+    csin.flags = 0
+    csin.chunks = uintptr_t(&chunks[0])
+    memcpy(&cs, &csin, sizeof(csin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_CS, &cs) != 0:
+        printl("cs submit failed: errno ", errno, " (", str(std::strerror(errno)), ")")
+        return 9
+    __u64 csFence = 0
+    memcpy(&csFence, &cs, 8)
+
+    ` ---- wait for the GPU (absolute CLOCK_MONOTONIC ns) ----
+    timespec ts
+    clock_gettime(CLOCK_MONOTONIC, &ts)
+    __u64 timeout = __u64(ts.tv_sec) * 1000000000 + __u64(ts.tv_nsec) + 5000000000
+    drm_amdgpu_wait_cs waitArgs
+    memset(&waitArgs, 0, sizeof(waitArgs))
+    drm_amdgpu_wait_cs_in waitin
+    memset(&waitin, 0, sizeof(waitin))
+    waitin.handle = csFence
+    waitin.timeout = timeout
+    waitin.ip_type = AMDGPU_HW_IP_COMPUTE
+    waitin.ip_instance = 0
+    waitin.ring = 0
+    waitin.ctx_id = ctxId
+    memcpy(&waitArgs, &waitin, sizeof(waitin))
+    if ioctl(fd, DRM_IOCTL_AMDGPU_WAIT_CS, &waitArgs) != 0:
+        printl("wait cs failed: errno ", errno, " (", str(std::strerror(errno)), ")")
+        return 10
+    __u64 status = 0
+    memcpy(&status, &waitArgs, 8)
+    if status != 0:
+        printl("fence still busy")
+        return 11
+    __u64 seq = 0
+    memcpy(&seq, fenceMap, 8)
+    printl("fence seq:     ", seq)
+    if seq == 0:
+        printl("no fence written")
+        return 12
+
+    ` ---- cleanup ----
+    ctxin.op = AMDGPU_CTX_OP_FREE_CTX
+    ctxin.ctx_id = ctxId
+    memcpy(&ctx, &ctxin, sizeof(ctxin))
+    ioctl(fd, DRM_IOCTL_AMDGPU_CTX, &ctx)
+    blin.operation = AMDGPU_BO_LIST_OP_DESTROY
+    blin.list_handle = boList
+    memcpy(&bolist, &blin, sizeof(blin))
+    ioctl(fd, DRM_IOCTL_AMDGPU_BO_LIST, &bolist)
+    gva.operation = AMDGPU_VA_OP_UNMAP
+    ioctl(fd, DRM_IOCTL_AMDGPU_GEM_VA, &gva)
+    munmap(map, size)
+    munmap(fenceMap, size)
+    drm_gem_close closeArgs
+    memset(&closeArgs, 0, sizeof(closeArgs))
+    closeArgs.handle = handle
+    ioctl(fd, DRM_IOCTL_GEM_CLOSE, &closeArgs)
+    closeArgs.handle = fenceHandle
+    ioctl(fd, DRM_IOCTL_GEM_CLOSE, &closeArgs)
+    close(fd)
+    printl("amd cs ok")
+    return 0

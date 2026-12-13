@@ -10,11 +10,15 @@ static const char* binop_str(BinOp op) {
         case BinOp::Gt: return ">";      case BinOp::Le: return "<=";
         case BinOp::Ge: return ">=";     case BinOp::And: return "and";
         case BinOp::Or: return "or";
+        case BinOp::BitAnd: return "&";  case BinOp::BitOr: return "|";
+        case BinOp::BitXor: return "^";  case BinOp::Shl: return "<<";
+        case BinOp::Shr: return ">>";
     }
     return "?";
 }
 std::string TypeNode::to_str() const {
     std::string s;
+    if (is_volatile) s += "volatile ";
     for (size_t i = 0; i < names.size(); ++i) { if (i) s += "::"; s += names[i]; }
     if (!generics.empty()) {
         s += "[";
@@ -47,7 +51,7 @@ void TernaryExpr::dump(int d) const {
     indent(d); std::cout << ")\n";
 }
 void UnaryExpr::dump(int d) const {
-    indent(d); std::cout << "(unop " << (op == UnOp::Neg ? "-" : op == UnOp::Not ? "not" : "&") << "\n";
+    indent(d); std::cout << "(unop " << (op == UnOp::Neg ? "-" : op == UnOp::Not ? "not" : op == UnOp::AddrOf ? "&" : "~") << "\n";
     if (operand) operand->dump(d + 1);
     indent(d); std::cout << ")\n";
 }

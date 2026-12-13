@@ -29,11 +29,13 @@ using namespace Ijr;
 
 // ---------------------------------------------------------------- values
 
-enum class VK { Null, Int, Float, Bool, Str, Array, Object, Func, Error };
+enum class VK { Null, Int, Float, Bool, Str, Array, Object, Func, Error, Ref };
 
 struct Env;
 struct Object;
 struct FuncVal;
+struct Value;
+using Cell = std::shared_ptr<Value>;
 
 struct Value {
     VK k = VK::Null;
@@ -44,9 +46,8 @@ struct Value {
     std::shared_ptr<std::vector<Value>> arr;
     std::shared_ptr<Object> obj;
     std::shared_ptr<FuncVal> fn;
+    Cell ref;   // VK::Ref: a pointer to a variable cell (&x)
 };
-
-using Cell = std::shared_ptr<Value>;
 
 struct Env {
     std::shared_ptr<Env> parent;
@@ -137,6 +138,7 @@ std::string toStr(const Value& v) {
         case VK::Bool: return v.b ? "true" : "false";
         case VK::Str: return v.s;
         case VK::Error: return v.s;
+        case VK::Ref: return v.ref ? toStr(*v.ref) : "null";
         case VK::Func: return "<func>";
         case VK::Object: {
             std::string r = v.obj ? v.obj->cls : "object";
@@ -435,7 +437,8 @@ struct InterpImpl {
                 for (auto& g : p.group) {
                     Value v = ai < args.size() ? args[ai] : (p.default_value ? eval(*p.default_value, env) : defaultForType(p.type));
                     if (ai < args.size() || !p.default_value) ai++;
-                    env->declare(g, cloneValue(v));
+                    if (p.is_ref && v.k == VK::Ref && v.ref) env->vars[g] = v.ref;
+                    else env->declare(g, cloneValue(v));
                 }
                 continue;
             }
@@ -449,7 +452,11 @@ struct InterpImpl {
             if (ai < args.size()) v = args[ai++];
             else if (p.default_value) v = eval(*p.default_value, env);
             else v = defaultForType(p.type);
-            env->declare(p.name, cloneValue(v));
+            if (p.is_ref && v.k == VK::Ref && v.ref) {
+                env->vars[p.name] = v.ref;   // alias the caller's variable
+            } else {
+                env->declare(p.name, cloneValue(v));
+            }
         }
         for (auto& nr : f.named_rets) env->declare(nr.name, defaultForType(nr.type));
         try {
@@ -468,6 +475,34 @@ struct InterpImpl {
             return tup;
         }
         return mkNull();
+    }
+
+    // Turn `f(x)` into a by-reference binding when the matching parameter is
+    // declared ref/out: the argument's variable cell is passed along.
+    void prepareRefArgs(const FuncDecl& f, const CallExpr& c, std::shared_ptr<Env> env, std::vector<Value>& args) {
+        size_t ai = 0;
+        for (auto& p : f.params) {
+            if (p.kind == ParamKind::Self) continue;
+            if (p.kind == ParamKind::Grouped) {
+                for (size_t g = 0; g < p.group.size(); ++g, ++ai) {
+                    if (p.is_ref && ai < args.size() && ai < c.args.size()) {
+                        if (auto* id = dynamic_cast<const IdentExpr*>(c.args[ai].get())) {
+                            Cell cell = env->find(id->name);
+                            if (cell) { Value r; r.k = VK::Ref; r.ref = cell; args[ai] = r; }
+                        }
+                    }
+                }
+                continue;
+            }
+            if (p.is_variadic) break;
+            if (p.is_ref && ai < args.size() && ai < c.args.size()) {
+                if (auto* id = dynamic_cast<const IdentExpr*>(c.args[ai].get())) {
+                    Cell cell = env->find(id->name);
+                    if (cell) { Value r; r.k = VK::Ref; r.ref = cell; args[ai] = r; }
+                }
+            }
+            ai++;
+        }
     }
 
     Value callValue(Value callee, std::vector<Value> args, std::vector<std::string> kwargs, int line) {
@@ -825,7 +860,14 @@ struct InterpImpl {
                 return mkInt(-asInt(v));
             }
             if (x->op == UnOp::Not) return mkBool(!truthy(v));
-            return v; // & address-of is a no-op at runtime
+            if (x->op == UnOp::BitNot) return mkInt(~asInt(v));
+            if (x->op == UnOp::AddrOf) {
+                if (auto* id = dynamic_cast<const IdentExpr*>(x->operand.get())) {
+                    Cell c = env->find(id->name);
+                    if (c) { Value r; r.k = VK::Ref; r.ref = c; return r; }
+                }
+            }
+            return v;
         }
         if (auto* x = dynamic_cast<const TernaryExpr*>(&e))
             return truthy(eval(*x->cond, env)) ? eval(*x->then_e, env) : eval(*x->else_e, env);
@@ -838,7 +880,11 @@ struct InterpImpl {
             Value obj = eval(*x->obj, env);
             return nativeMember(obj, x->member, {}, false);
         }
-        if (auto* x = dynamic_cast<const DerefExpr*>(&e)) return eval(*x->operand, env);
+        if (auto* x = dynamic_cast<const DerefExpr*>(&e)) {
+            Value v = eval(*x->operand, env);
+            if (v.k == VK::Ref && v.ref) return *v.ref;
+            return v;
+        }
         if (auto* x = dynamic_cast<const IndexExpr*>(&e)) {
             Value obj = eval(*x->obj, env);
             Value idx = eval(*x->index, env);
@@ -936,6 +982,11 @@ struct InterpImpl {
             case BinOp::Mod:
                 if (asInt(r) == 0) fail("modulo by zero");
                 return mkInt(asInt(l) % asInt(r));
+            case BinOp::BitAnd: return mkInt(asInt(l) & asInt(r));
+            case BinOp::BitOr: return mkInt(asInt(l) | asInt(r));
+            case BinOp::BitXor: return mkInt(asInt(l) ^ asInt(r));
+            case BinOp::Shl: return mkInt(asInt(l) << asInt(r));
+            case BinOp::Shr: return mkInt(asInt(l) >> asInt(r));
             case BinOp::Eq: return mkBool(equals(l, r));
             case BinOp::Ne: return mkBool(!equals(l, r));
             case BinOp::Lt: return mkBool(less(l, r));
@@ -1007,6 +1058,8 @@ struct InterpImpl {
             fail("cannot index-assign this value");
         }
         if (auto* d = dynamic_cast<const DerefExpr*>(&target)) {
+            Value pv = eval(*d->operand, env);
+            if (pv.k == VK::Ref && pv.ref) { *pv.ref = v; return; }
             assign(*d->operand, v, env);
             return;
         }
@@ -1022,6 +1075,7 @@ struct InterpImpl {
             Value obj = eval(*m->obj, env);
             if (obj.k == VK::Object && obj.obj) {
                 if (auto* fn = findMethod(obj.obj->cls, m->member)) {
+                    prepareRefArgs(*fn, c, env, args);
                     FuncVal fv; fv.fn = fn; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
                     return callFunc(fv, args, c.kwargs, c.line);
                 }
@@ -1052,6 +1106,7 @@ struct InterpImpl {
             }
             auto fi = funcs.find(name);
             if (fi != funcs.end()) {
+                prepareRefArgs(*fi->second, c, env, args);
                 FuncVal fv; fv.fn = fi->second; fv.closure = globals;
                 return callFunc(fv, args, c.kwargs, c.line);
             }

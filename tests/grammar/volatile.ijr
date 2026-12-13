@@ -1,0 +1,19 @@
+` $volatile declarations - MMIO/driver-style memory access.
+func peek(p : $volatile int*) -> int:
+    return *p
+
+func poke(p : $volatile int*, int(v)) -> nothing:
+    *p = v
+
+func main() -> int:
+    $volatile int reg = 3
+    if reg != 3: return 1
+    reg = reg + 1
+    if reg != 4: return 2
+    $volatile int* p = &reg
+    if *p != 4: return 3
+    *p = 9
+    if reg != 9: return 4
+    poke(p, 11)
+    if peek(p) != 11: return 5
+    return 0

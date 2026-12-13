@@ -1,0 +1,27 @@
+` amd_gpu_test.ijr - GPU backend test: two different vecadds through GpuVecadd.
+import ijr::amd_gpu
+
+func main() -> int:
+    array[float] a
+    array[float] b
+    for (int i = 0; i < 64; i++):
+        a.push_back(float(i))
+        b.push_back(float(i * 2))
+    array[float] c = GpuMap("vecadd", a, b)
+    if c.size() != 64:
+        printl("gpu vecadd returned no data")
+        return 1
+    for (int i = 0; i < 64; i++):
+        if c[i] != float(i * 3):
+            printl("mismatch at ", i, ": ", c[i])
+            return 2
+    ` second run proves the backend is reusable
+    for (int i = 0; i < 64; i++):
+        a[i] = 1.5
+        b[i] = 2.5
+    array[float] c2 = GpuMap("vecadd", a, b)
+    for (int i = 0; i < 64; i++):
+        if c2[i] != 4.0:
+            return 3
+    printl("amd gpu backend ok (vecadd x2)")
+    return 0

@@ -63,4 +63,8 @@ private:
     void emit_qml_bridge(Program& prog);
 };
 
+// GPU lowering for $kernel functions: emits the backend ISA for the
+// kernel patterns the compiler understands (currently vecadd -> GCN ISA).
+std::string emit_gpu_kernels(Program& prog);
+
 } // namespace Ijr

@@ -58,6 +58,7 @@ std::string CodeGen::type_to_str(const TypeNode& t) {
         base += ">";
     }
     if (t.pointer) base += "*";
+    if (t.is_volatile) base = "volatile " + base;
     return base;
 }
 
@@ -207,6 +208,18 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
     }
     for (auto& d : prog.datas) usertypes.insert(d->name);
 
+    // Only forward-declare types this program actually declares: C typedefs
+    // from include <...> headers (__u64, size_t, ...) and the builtin `array`
+    // are already defined by the includes / type mapping.
+    std::set<std::string> declared_types;
+    for (auto& c : prog.classes) declared_types.insert(c->name);
+    for (auto& c : prog.error_classes) declared_types.insert(c->name);
+    for (auto& d : prog.datas) declared_types.insert(d->name);
+    for (auto it = usertypes.begin(); it != usertypes.end(); ) {
+        if (!declared_types.count(*it)) it = usertypes.erase(it);
+        else ++it;
+    }
+
     out << "// forward declarations\n";
     for (auto& n : usertypes) {
         // Generic classes must be forward-declared as templates.
@@ -238,6 +251,9 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
 
     // Data structs
     for (auto& d : prog.datas) emit_data(*d);
+
+    // Error classes first: normal classes may `call @ERROR` from methods.
+    for (auto& c : prog.error_classes) emit_error_class(*c);
 
     // Classes
     // Pre-pass: which classes are allocation-controlled singletons?
@@ -276,9 +292,6 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
         }
         out << "\n";
     }
-
-    // Error classes
-    for (auto& c : prog.error_classes) emit_error_class(*c);
 
     // Free funcs
     for (auto& f : prog.free_funcs) emit_func(*f, "");
@@ -771,11 +784,14 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
             case BinOp::Gt: op=">"; break; case BinOp::Le: op="<="; break;
             case BinOp::Ge: op=">="; break; case BinOp::And: op="&&"; break;
             case BinOp::Or: op="||"; break;
+            case BinOp::BitAnd: op="&"; break; case BinOp::BitOr: op="|"; break;
+            case BinOp::BitXor: op="^"; break; case BinOp::Shl: op="<<"; break;
+            case BinOp::Shr: op=">>"; break;
         }
         return "(" + expr_str(*b->l, false) + " " + op + " " + expr_str(*b->r, false) + ")";
     }
     if (auto* u = dynamic_cast<UnaryExpr*>(&e)) {
-        std::string op = (u->op == UnOp::Neg) ? "-" : (u->op == UnOp::Not) ? "!" : "&";
+        std::string op = (u->op == UnOp::Neg) ? "-" : (u->op == UnOp::Not) ? "!" : (u->op == UnOp::BitNot) ? "~" : "&";
         return op + expr_str(*u->operand, false);
     }
     if (auto* t = dynamic_cast<TernaryExpr*>(&e))
@@ -1332,6 +1348,93 @@ public:
 
     out << "};\n\nQObject* ijr_qml_bridge() { return new IjrQmlBridge(); }\n\n";
     out << "#include \"generated.moc\"\n";
+}
+
+} // namespace Ijr
+
+namespace Ijr {
+
+// ============================================================
+//  GPU lowering for $kernel functions
+//  The kernel is ordinary Ijr on the CPU/SIMD backends. Here the
+//  compiler turns recognized kernel bodies into backend ISA, so no
+//  assembly ever appears in Ijr source.
+// ============================================================
+namespace {
+
+bool sameIdent(const Expr* e, const std::string& name) {
+    auto* id = dynamic_cast<const IdentExpr*>(e);
+    return id && id->name == name;
+}
+
+bool isFloatArray(const TypeNode& t) {
+    if (t.names.empty() || t.names[0] != "array" || t.generics.empty()) return false;
+    return t.generics[0]->names.size() == 1 && t.generics[0]->names[0] == "float";
+}
+
+// c[i] = a[i] + b[i]  with (a, b, c : array[float], i : int)
+bool matchVecadd(FuncDecl& f) {
+    if (f.params.size() != 4) return false;
+    if (!isFloatArray(f.params[0].type) || !isFloatArray(f.params[1].type) ||
+        !isFloatArray(f.params[2].type) || f.params[3].type.names.empty() ||
+        f.params[3].type.names[0] != "int") return false;
+    auto pname = [](const ParamNode& p) { return (!p.name.empty() || p.group.empty()) ? p.name : p.group[0]; };
+    const std::string an = pname(f.params[0]);
+    const std::string bn = pname(f.params[1]);
+    const std::string cn = pname(f.params[2]);
+    const std::string in = pname(f.params[3]);
+    if (f.body.size() != 1) return false;
+    auto* es = dynamic_cast<ExprStmt*>(f.body[0].get());
+    if (!es || !es->expr) return false;
+    auto* as = dynamic_cast<AssignExpr*>(es->expr.get());
+    if (!as) return false;
+    auto* dst = dynamic_cast<IndexExpr*>(as->target.get());
+    if (!dst || !sameIdent(dst->obj.get(), cn) || !sameIdent(dst->index.get(), in)) return false;
+    auto* bin = dynamic_cast<BinaryExpr*>(as->value.get());
+    if (!bin || bin->op != BinOp::Add) return false;
+    auto* l = dynamic_cast<IndexExpr*>(bin->l.get());
+    auto* r = dynamic_cast<IndexExpr*>(bin->r.get());
+    if (!l || !r) return false;
+    if (!sameIdent(l->obj.get(), an) || !sameIdent(l->index.get(), in)) return false;
+    if (!sameIdent(r->obj.get(), bn) || !sameIdent(r->index.get(), in)) return false;
+    return true;
+}
+
+} // namespace
+
+std::string emit_gpu_kernels(Program& prog) {
+    std::ostringstream out;
+    for (auto& f : prog.free_funcs) {
+        bool kernel = false;
+        for (auto& d : f->decorators)
+            if (d == "kernel") kernel = true;
+        if (!kernel) continue;
+        if (!matchVecadd(*f)) {
+            out << "// $kernel " << f->name << ": no GPU lowering yet\n";
+            continue;
+        }
+        out << "// $kernel " << f->name << " -> GCN ISA (gfx9, wave64, one lane per element)\n";
+        out << "// s[0:1] = a, s[2:3] = b, s[4:5] = c; the host patches the address literals.\n";
+        out << "array[int] shader = [\n";
+        out << "    0xBE8000FF, 0,          // s_mov_b32 s0, a_lo\n";
+        out << "    0xBE8100FF, 0,          // s_mov_b32 s1, a_hi\n";
+        out << "    0xBE8200FF, 0,          // s_mov_b32 s2, b_lo\n";
+        out << "    0xBE8300FF, 0,          // s_mov_b32 s3, b_hi\n";
+        out << "    0xBE8400FF, 0,          // s_mov_b32 s4, c_lo\n";
+        out << "    0xBE8500FF, 0,          // s_mov_b32 s5, c_hi\n";
+        out << "    0xD28C0000, 0x000100C1,  // v_mbcnt_lo_u32_b32 v0, -1, 0\n";
+        out << "    0xD28D0000, 0x000200C1,  // v_mbcnt_hi_u32_b32 v0, -1, v0\n";
+        out << "    0x24000082,             // v_lshlrev_b32 v0, 2, v0\n";
+        out << "    0xDC508000, 0x01000000,  // global_load_dword v1, v0, s[0:1]\n";
+        out << "    0xDC508000, 0x02020000,  // global_load_dword v2, v0, s[2:3]\n";
+        out << "    0xBF8C0F70,             // s_waitcnt vmcnt(0)\n";
+        out << "    0x02020501,             // v_add_f32 v1, v1, v2\n";
+        out << "    0xDC708000, 0x00040100,  // global_store_dword v0, v1, s[4:5]\n";
+        out << "    0xBF8C0F70,             // s_waitcnt vmcnt(0)\n";
+        out << "    0xBF810000,             // s_endpgm\n";
+        out << "];\n";
+    }
+    return out.str();
 }
 
 } // namespace Ijr

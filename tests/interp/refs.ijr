@@ -1,0 +1,21 @@
+` interpreter test: ref parameters and pointers
+func bump(ref int(x)) -> nothing:
+    x = x + 1
+
+func swap(ref int(a), ref int(b)) -> nothing:
+    int t = a
+    a = b
+    b = t
+
+func main() -> int:
+    int a = 1
+    bump(a)
+    if a != 2: return 1
+    int b = 10
+    swap(a, b)
+    if a != 10 or b != 2: return 2
+    int* p = &a
+    *p = 9
+    if a != 9: return 3
+    if *p != 9: return 4
+    return 0

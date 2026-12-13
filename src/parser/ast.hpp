@@ -16,6 +16,7 @@ struct TypeNode {
     std::vector<std::string> names;                 // Chunk | ijr :: Math
     std::vector<std::unique_ptr<TypeNode>> generics; // Foo[int, str]
     bool pointer = false;                           // trailing *
+    bool is_volatile = false;                       // $volatile T (MMIO, driver state)
     bool type_union = false;                        // int|str|bool (array[...])
     std::string to_str() const;
 };
@@ -42,8 +43,9 @@ struct Stmt;
 using ExprPtr = std::unique_ptr<Expr>;
 using StmtPtr = std::unique_ptr<Stmt>;
 
-enum class BinOp { Add, Sub, Mul, Div, IntDiv, Mod, Eq, Ne, Lt, Gt, Le, Ge, And, Or };
-enum class UnOp  { Neg, Not, AddrOf };
+enum class BinOp { Add, Sub, Mul, Div, IntDiv, Mod, Eq, Ne, Lt, Gt, Le, Ge, And, Or,
+                   BitAnd, BitOr, BitXor, Shl, Shr };
+enum class UnOp  { Neg, Not, AddrOf, BitNot };
 
 struct Expr {
     int line = 0;

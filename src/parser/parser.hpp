@@ -69,6 +69,10 @@ private:
     Ijr::ExprPtr parse_ternary();
     Ijr::ExprPtr parse_or();
     Ijr::ExprPtr parse_and();
+    Ijr::ExprPtr parse_bitor();
+    Ijr::ExprPtr parse_bitxor();
+    Ijr::ExprPtr parse_bitand();
+    Ijr::ExprPtr parse_shift();
     Ijr::ExprPtr parse_equality();
     Ijr::ExprPtr parse_relational();
     Ijr::ExprPtr parse_additive();
