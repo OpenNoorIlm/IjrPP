@@ -71,9 +71,10 @@ std::string cache_root() {
     return "/tmp/ijr-cache";
 }
 
-std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const std::string& simd_sdk, bool qml_bridge = false) {
+std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const std::string& simd_sdk, bool qml_bridge = false,
+                     const std::vector<std::string>& module_paths = {}) {
     Ijr::ModuleResolver mr;
-    mr.resolve(prog, source_dir);
+    mr.resolve(prog, source_dir, module_paths);
     std::vector<std::string> includes;
     for (auto& r : mr.resolved())
         if (r.is_include) {
@@ -125,6 +126,7 @@ struct CompileOpts {
     bool no_cache  = false;
     bool keep_cpp  = false;
     std::string simd_sdk;  // --simd-sdk target (amd, intel, riscv, arm, none)
+    std::vector<std::string> module_paths; // --module-path <dir> (extra Ijr module roots)
     std::vector<std::string> extra_cc; // raw flags forwarded to g++ (-Xcc <flag>)
     std::vector<std::string> link_flags; // flags appended after the source (--link <flag>, e.g. -lvulkan)
     // ---- native Qt support ----
@@ -146,7 +148,7 @@ int do_compile(const std::string& fname, const std::string& source_dir,
     using clock = std::chrono::steady_clock;
     auto t0 = clock::now();
 
-    std::string cpp = emit_cpp(prog, source_dir, o.simd_sdk, o.qt_qml);
+    std::string cpp = emit_cpp(prog, source_dir, o.simd_sdk, o.qt_qml, o.module_paths);
     std::string out = o.output.empty() ? strip_ext(base_name(fname)) : o.output;
 
     // ---- native Qt project modes ----
@@ -408,6 +410,10 @@ int main(int argc, char** argv) {
             if (i + 1 >= args.size()) { std::cerr << "--link needs an argument\n"; return 1; }
             copts.link_flags.push_back(args[++i]);
         }
+        else if (a == "--module-path") {
+            if (i + 1 >= args.size()) { std::cerr << "--module-path needs an argument\n"; return 1; }
+            copts.module_paths.push_back(args[++i]);
+        }
         else if (a == "--simd-sdk") {
             if (i + 1 >= args.size()) { std::cerr << "--simd-sdk needs an argument\n"; return 1; }
             std::string v = args[++i];
@@ -489,7 +495,7 @@ int main(int argc, char** argv) {
         if (action == Action::Run) {
             primary_file = files[0];
             auto prog = parse_file(files[0]);
-            Ijr::ModuleLoader().load(*prog, dir_of(files[0]));
+            Ijr::ModuleLoader().load(*prog, dir_of(files[0]), copts.module_paths);
             std::vector<std::string> extra(files.begin() + 1, files.end());
             Ijr::Interpreter interp;
             return interp.run(*prog, extra);
@@ -503,7 +509,7 @@ int main(int argc, char** argv) {
             }
             primary_file = files[0];
             auto prog = parse_file(files[0]);
-            Ijr::ModuleLoader().load(*prog, dir_of(files[0]));
+            Ijr::ModuleLoader().load(*prog, dir_of(files[0]), copts.module_paths);
             Ijr::SemanticChecker().check(*prog);
             if (want_internal) run_sanitized(*prog, "internal", dir_of(files[0]));
             // Qt modes: --qt-project defaults to inbuilt when a Qt folder was
@@ -535,7 +541,7 @@ int main(int argc, char** argv) {
             prog->dump();
         } else if (action == Action::Resolve) {
             Ijr::ModuleResolver mr;
-            mr.resolve(*prog, dir_of(fname));
+            mr.resolve(*prog, dir_of(fname), copts.module_paths);
             for (auto& r : mr.resolved()) {
                 std::string text;
                 for (size_t k = 0; k < r.path.size(); ++k) { if (k) text += "::"; text += r.path[k]; }
@@ -543,7 +549,7 @@ int main(int argc, char** argv) {
             }
         } else {
             Ijr::ModuleLoader loader;
-            loader.load(*prog, dir_of(fname));
+            loader.load(*prog, dir_of(fname), copts.module_paths);
 
             if (action == Action::Check) {
                 Ijr::SemanticChecker sema;
@@ -552,7 +558,7 @@ int main(int argc, char** argv) {
                           << (prog->classes.size() + prog->error_classes.size() + prog->datas.size()
                               + prog->free_funcs.size()) << " top-level decls)\n";
             } else if (action == Action::EmitCpp) {
-                std::cout << emit_cpp(*prog, dir_of(fname), copts.simd_sdk, copts.qt_qml);
+                std::cout << emit_cpp(*prog, dir_of(fname), copts.simd_sdk, copts.qt_qml, copts.module_paths);
             } else if (action == Action::EmitGpu) {
                 std::cout << Ijr::emit_gpu_kernels(*prog);
             } else if (want_internal || want_external) {

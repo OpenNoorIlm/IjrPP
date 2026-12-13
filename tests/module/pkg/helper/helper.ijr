@@ -1,0 +1,3 @@
+` A module found through --module-path <pkg>: <pkg>/helper/helper.ijr.
+func helper_twice(int(x)) -> int:
+    return x * 2

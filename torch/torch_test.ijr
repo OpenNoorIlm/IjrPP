@@ -1,0 +1,40 @@
+` torch_test.ijr - torch_ijrsdk: shapes, elementwise ops, device compute.
+import ijr::torch
+
+func main() -> int:
+    Device d = Device::cpu()
+    array[int] sh = [2, 3]
+    TTensor a = TOnes(sh)
+    if a.dims() != 2 or a.size(0) != 2 or a.size(1) != 3 or a.numel() != 6: return 1
+    if a.get(0) != 1.0: return 2
+    TTensor z = TZeros(sh)
+    TTensor s = a.add(z)
+    if s.get(5) != 1.0: return 3
+    TTensor m = a.mul(TFull(sh, 2.0))
+    if m.get(0) != 2.0: return 4
+    ` matmul: identity * b = b
+    array[int] sq = [2, 2]
+    array[float] idv = [1.0, 0.0, 0.0, 1.0]
+    array[float] bv = [1.0, 2.0, 3.0, 4.0]
+    TTensor idm = TFromData(idv, sq)
+    TTensor bm = TFromData(bv, sq)
+    TTensor c = TMatmul(d, idm, bm, 2, 2, 2)
+    if c.get(0) != 1.0 or c.get(1) != 2.0 or c.get(2) != 3.0 or c.get(3) != 4.0: return 5
+    ` softmax of equal logits is uniform
+    array[float] lgv = [0.0, 0.0]
+    array[int] one = [2]
+    TTensor lg = TFromData(lgv, one)
+    TTensor sm = TSoftmax(d, lg)
+    if sm.get(0) < 0.499 or sm.get(0) > 0.501: return 6
+    ` reductions
+    array[float] rv = [1.0, 2.0, 3.0]
+    array[int] three = [3]
+    TTensor rt = TFromData(rv, three)
+    if TSum(d, rt) != 6.0: return 7
+    if TDot(d, rt, rt) != 14.0: return 8
+    ` relu
+    array[float] nv = [-1.0, 2.0]
+    TTensor rr = TRelu(d, TFromData(nv, one))
+    if rr.get(0) != 0.0 or rr.get(1) != 2.0: return 9
+    printl("torch ok")
+    return 0

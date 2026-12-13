@@ -1,0 +1,146 @@
+` ijr::torch - torch_ijrsdk: a Torch-style tensor API over IjrSDK.
+` Every compute op goes through the SDK Device; this layer never talks to
+` hardware itself. Shapes are row-major and stored with the tensor.
+import ijr::sdk
+
+ERROR class TorchError(str(text)) -> str:
+    Public func InMySelf(child: self, str(text)) -> str:
+        return text
+
+` An N-D float tensor: a flat row-major buffer plus its shape.
+class TTensor():
+    Private array[float] vals
+    Private array[int] shape
+
+    Public func dims(child: self) -> int:
+        return self.shape.size()
+
+    Public func numel(child: self) -> int:
+        return self.vals.size()
+
+    Public func size(child: self, int(d)) -> int:
+        if d < 0 or d >= self.shape.size():
+            call @ERROR TorchError("size: dimension out of range")
+        return self.shape[d]
+
+    Public func shape_of(child: self) -> array[int]:
+        return self.shape
+
+    ` Resize to the shape and fill with v (the one initializer).
+    Public func init_shape(child: self, array[int](sh), float(v)) -> nothing:
+        self.shape = sh
+        int n = 1
+        for (int d = 0; d < sh.size(); d++):
+            n = n * sh[d]
+        self.vals.resize(n)
+        for (int i = 0; i < n; i++):
+            self.vals[i] = v
+
+    Public func get(child: self, int(i)) -> float:
+        if i < 0 or i >= self.vals.size():
+            call @ERROR TorchError("index out of range")
+        return self.vals[i]
+
+    Public func set(child: self, int(i), float(v)) -> nothing:
+        if i < 0 or i >= self.vals.size():
+            call @ERROR TorchError("index out of range")
+        self.vals[i] = v
+
+    Public func flat(child: self) -> array[float]:
+        return self.vals
+
+    ` Elementwise a op b: k = 0 add, 1 sub, 2 mul, 3 div.
+    Public func ew(child: self, TTensor(o), int(k)) -> TTensor:
+        if self.vals.size() != o.numel():
+            call @ERROR TorchError("shape mismatch in elementwise op")
+        TTensor r
+        r.init_shape(self.shape, 0.0)
+        for (int i = 0; i < self.vals.size(); i++):
+            float a = self.vals[i]
+            float b = o.get(i)
+            if k == 0:
+                r.set(i, a + b)
+            else if k == 1:
+                r.set(i, a - b)
+            else if k == 2:
+                r.set(i, a * b)
+            else:
+                r.set(i, a / b)
+        return r
+
+    Public func add(child: self, TTensor(o)) -> TTensor:
+        return self.ew(o, 0)
+
+    Public func sub(child: self, TTensor(o)) -> TTensor:
+        return self.ew(o, 1)
+
+    Public func mul(child: self, TTensor(o)) -> TTensor:
+        return self.ew(o, 2)
+
+    Public func div(child: self, TTensor(o)) -> TTensor:
+        return self.ew(o, 3)
+
+` ---------------- factories ----------------
+
+func TZeros(array[int](sh)) -> TTensor:
+    TTensor t
+    t.init_shape(sh, 0.0)
+    return t
+
+func TOnes(array[int](sh)) -> TTensor:
+    TTensor t
+    t.init_shape(sh, 1.0)
+    return t
+
+func TFull(array[int](sh), float(v)) -> TTensor:
+    TTensor t
+    t.init_shape(sh, v)
+    return t
+
+func TFromData(array[float](vals), array[int](sh)) -> TTensor:
+    TTensor t
+    t.init_shape(sh, 0.0)
+    for (int i = 0; i < vals.size(); i++):
+        t.set(i, vals[i])
+    return t
+
+` ---------------- SDK bridge ----------------
+
+func ToSdk(TTensor(t)) -> Tensor:
+    array[float] f = t.flat()
+    Tensor s
+    s.resize(f.size())
+    for (int i = 0; i < f.size(); i++):
+        s.set(i, f[i])
+    return s
+
+func FromSdk(Tensor(s), array[int](sh)) -> TTensor:
+    TTensor t
+    t.init_shape(sh, 0.0)
+    for (int i = 0; i < s.size(); i++):
+        t.set(i, s.get(i))
+    return t
+
+` ---------------- device ops (compute goes through IjrSDK) ----------------
+
+` C(rows x cols) = A(rows x inner) * B(inner x cols) on the device.
+func TMatmul(Device(d), TTensor(a), TTensor(b), int(rows), int(inner), int(cols)) -> TTensor:
+    Tensor c = d.matmul(ToSdk(a), ToSdk(b), rows, inner, cols)
+    array[int] sh = [rows, cols]
+    return FromSdk(c, sh)
+
+func TSoftmax(Device(d), TTensor(a)) -> TTensor:
+    Tensor c = d.softmax(ToSdk(a))
+    return FromSdk(c, a.shape_of())
+
+func TRelu(Device(d), TTensor(a)) -> TTensor:
+    Tensor s = ToSdk(a)
+    Tensor c
+    d.relu(s, c)
+    return FromSdk(c, a.shape_of())
+
+func TSum(Device(d), TTensor(a)) -> float:
+    return d.sum(ToSdk(a))
+
+func TDot(Device(d), TTensor(a), TTensor(b)) -> float:
+    return d.dot(ToSdk(a), ToSdk(b))

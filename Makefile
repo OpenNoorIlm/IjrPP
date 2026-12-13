@@ -63,6 +63,7 @@ codegen: $(OUT)
 module: $(OUT)
 	./$(OUT) --resolve tests/module/imports.ijr
 	./$(OUT) --check tests/module/cycle_a.ijr
+	./$(OUT) --module-path tests/module/pkg --check tests/module/usepkg.ijr
 	@echo "MODULE RESOLUTION OK"
 
 importmerge: $(OUT)
@@ -314,6 +315,10 @@ notebook-test: ijr-compile
 	echo "NOTEBOOK TEST OK"
 
 # IjrSDK: AI compute SDK written in Ijr++ (CPU backend first).
+torch-test: ijr-compile
+	@set -e; ./ijr-compile torch/torch_test.ijr -o /tmp/ijr_torch_test --module-path . >/dev/null; /tmp/ijr_torch_test; \
+	echo "TORCH OK"
+
 sdk-test: ijr-compile
 	@set -e; ./ijr-compile sdk/sdk_test.ijr -o /tmp/ijr_sdk_test >/dev/null; /tmp/ijr_sdk_test; \
 	./ijr-compile sdk/ai_demo.ijr -o /tmp/ijr_ai_demo >/dev/null; /tmp/ijr_ai_demo; \

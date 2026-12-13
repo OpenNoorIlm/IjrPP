@@ -1,0 +1,6 @@
+` Resolved via --module-path: the module root is not next to this file.
+import ijr::helper
+
+func main() -> int:
+    if helper_twice(21) != 42: return 1
+    return 0

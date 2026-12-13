@@ -30,7 +30,9 @@ bool ModuleResolver::file_exists(const std::string& path) const {
     return false;
 }
 
-void ModuleResolver::resolve(Ijr::Program& prog, const std::string& source_dir) {
+void ModuleResolver::resolve(Ijr::Program& prog, const std::string& source_dir,
+                             const std::vector<std::string>& search_paths) {
+    search_paths_ = search_paths;
     resolved_.clear();
     source_dir_ = source_dir;
     for (const auto& im : prog.imports) resolve_import(im);
@@ -94,6 +96,11 @@ void ModuleResolver::resolve_ijr(const ImportDecl& im) {
         bases.push_back(source_dir_ + "/stdlib/" + low + "/" + rel);
         bases.push_back(source_dir_ + "/libs/ijr/" + rel);  // packages installed by jip
         bases.push_back(source_dir_ + "/" + rel);
+    }
+    // --module-path roots: <path>/X (flat) and <path>/X/X (packaged).
+    for (auto& sp : search_paths_) {
+        bases.push_back(sp + "/" + rel);
+        bases.push_back(sp + "/" + rel + "/" + rel);
     }
     for (auto& b : bases) {
         std::string found = find_ijr_file(b, im.extension);
@@ -159,15 +166,17 @@ static std::string dir_of(const std::string& path) {
     return (slash == std::string::npos) ? "" : path.substr(0, slash);
 }
 
-void ModuleLoader::load(Program& prog, const std::string& source_dir) {
+void ModuleLoader::load(Program& prog, const std::string& source_dir,
+                        const std::vector<std::string>& search_paths) {
     visited_.clear();
+    search_paths_ = search_paths;
     // Resolve and merge every `import ijr::*` at the top level.
     for (auto& im : prog.imports) {
         if (im.path.empty() || im.path[0] != "ijr") continue;
         Program scratch;
         scratch.imports.push_back(im);
         ModuleResolver res;
-        res.resolve(scratch, source_dir);
+        res.resolve(scratch, source_dir, search_paths);
         for (auto& r : res.resolved()) {
             if (r.root == ImportRoot::Ijr)
                 merge_file(prog, r.target, dir_of(r.target));
@@ -209,7 +218,7 @@ void ModuleLoader::merge_file(Program& prog, const std::string& path, const std:
         Program scratch;
         scratch.imports.push_back(im);
         ModuleResolver res;
-        res.resolve(scratch, dir);
+        res.resolve(scratch, dir, search_paths_);
         for (auto& r : res.resolved()) {
             if (r.root == ImportRoot::Ijr)
                 merge_file(prog, r.target, dir_of(r.target));
