@@ -93,6 +93,7 @@ std::string CodeGen::template_str(const std::vector<TemplateParam>& tps) {
 
 // The main entry: emit the whole program.
 std::string CodeGen::emit(Program& prog) {
+    prog_ = &prog;
     out.str("");
     // Index variadic functions so call sites can pack their tail arguments.
     variadic_params_.clear();
@@ -826,6 +827,9 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
         else if (dynamic_cast<ContinueStmt*>(s.get())) {
             out << "continue;\n";
         }
+        else if (auto* cb = dynamic_cast<ComptimeBlockStmt*>(s.get())) {
+            out << stmts_str(cb->body);   // no braces: the declarations stay visible
+        }
         else if (auto* i = dynamic_cast<IfStmt*>(s.get())) {
             out << (i->is_comptime ? "if constexpr (" : "if (") << expr_str(*i->cond, true) << ") {\n";
             indent++; out << stmts_str(i->then_body); indent--;
@@ -994,6 +998,21 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     }
     if (auto* tn = dynamic_cast<TypeNameExpr*>(&e))
         return "std::string(\"" + tn->type.to_str() + "\")";
+    if (auto* fn = dynamic_cast<FieldNamesExpr*>(&e)) {
+        std::string r = "std::vector<std::string>{";
+        bool first = true;
+        if (prog_)
+            for (auto& c : prog_->classes)
+                if (c->name == fn->type.names[0]) {
+                    for (auto& fld : c->fields) {
+                        if (!first) r += ", ";
+                        r += "\"" + fld->name + "\"";
+                        first = false;
+                    }
+                    break;
+                }
+        return r + "}";
+    }
     if (auto* in = dynamic_cast<InsnExpr*>(&e)) {
         std::string a = in->arg ? expr_str(*in->arg, false) : std::string();
         if (in->name == "popcnt") return "__builtin_popcountll(" + a + ")";

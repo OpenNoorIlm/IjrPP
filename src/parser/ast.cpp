@@ -111,6 +111,7 @@ void SyscallExpr::dump(int d) const {
     for (auto& a : args) if (a) a->dump(d + 1);
     indent(d); std::cout << ")\n";
 }
+void FieldNamesExpr::dump(int d) const { indent(d); std::cout << "(fields " << type.to_str() << ")\n"; }
 void TypeNameExpr::dump(int d) const { indent(d); std::cout << "(typename " << type.to_str() << ")\n"; }
 void InsnExpr::dump(int d) const {
     indent(d); std::cout << "(insn " << name;
@@ -204,6 +205,10 @@ void AtomicStmt::dump(int d) const {
     indent(d); std::cout << ")\n";
 }
 void ContinueStmt::dump(int d) const { indent(d); std::cout << "(continue)\n"; }
+void ComptimeBlockStmt::dump(int d) const {
+    indent(d); std::cout << "(comptime-block)\n";
+    for (auto& s : body) s->dump(d + 1);
+}
 void IfStmt::dump(int d) const {
     indent(d); std::cout << "(if\n";
     if (cond) cond->dump(d + 1);

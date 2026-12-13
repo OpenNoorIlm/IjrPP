@@ -763,6 +763,15 @@ StmtPtr Parser::parse_statement() {
             if (auto* i = dynamic_cast<IfStmt*>(s.get())) i->is_comptime = true;
             return s;
         }
+        // $comptime:  block - declarations become constexpr and stay visible
+        if (check(TokenKind::COLON)) {
+            advance();
+            auto blk = std::make_unique<ComptimeBlockStmt>();
+            blk->body = parse_block_or_inline();
+            for (auto& st : blk->body)
+                if (auto* v = dynamic_cast<VarDecl*>(st.get())) v->is_comptime = true;
+            return blk;
+        }
         auto v = std::make_unique<VarDecl>();
         v->is_comptime = true;
         v->type = parse_type_ref(true);
@@ -1300,6 +1309,15 @@ void Parser::parse_callerr_args(std::vector<ExprPtr>& args) {
 }
 
 ExprPtr Parser::parse_primary() {
+    // $fields(T) - the field names of a class, as array[str].
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "fields") {
+        advance(); advance();
+        expect(TokenKind::LPAREN, "(");
+        auto e = std::make_unique<FieldNamesExpr>();
+        e->type = parse_type_ref(true);
+        expect(TokenKind::RPAREN, ")");
+        return e;
+    }
     // $typename(T) - the type's Ijr name, as a string.
     if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "typename") {
         advance(); advance();

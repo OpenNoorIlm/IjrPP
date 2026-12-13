@@ -39,6 +39,7 @@ private:
     const std::vector<ParamNode>* named_rets_ = nullptr;
     bool simd_func_ = false;   // current function is $SIMD (hint loop vectorization)
     bool qml_bridge_ = false;  // emit the QML bridge for $QML functions
+    Program* prog_ = nullptr;  // the program being emitted (for reflection)
 
     void pad();
     void line(const std::string& s);

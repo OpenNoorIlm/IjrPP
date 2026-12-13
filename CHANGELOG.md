@@ -3,6 +3,36 @@
 All notable changes to Ijr++ are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.9.0] - 2026-12-13
+
+### Added
+- Reflection: `$typename(T)` (the Ijr spelling of a type) and `$fields(T)`
+  (a class's field names as `array[str]`).
+- Compile-time branches: `$comptime if` (`if constexpr`) and `$comptime:`
+  blocks (declarations become `constexpr` and stay in scope).
+- GPU reductions: `sum`/`dot` kernels lower to GCN ISA, `GpuMap` kinds
+  `"sum"`/`"dot"`, and `Device.gpuSum`/`gpuDot` hooks.
+- `$insn(popcnt|clz|ctz, x)` inside `$kernel`s lowers to GCN ISA
+  (`v_bcnt_u32_b32`, `v_ffbh_u32`, `v_ffbl_b32`).
+- `$lane` as an arithmetic term in elementwise kernels
+  (`c[i] = a[i] + float($lane)`).
+- Per-buffer GPU cache policies: `GpuMap(..., mtype)` selects
+  UC/CC/WC/NC/RW for the output mapping.
+- `array[auto]`: deduce the element type from the initializer.
+- Libraries (the Python 3.14 stdlib port): `csv`, `string`, `shlex`.
+
+### Changed
+- Matmul runs in one GPU dispatch for the whole matrix (the kernel source
+  loops rows; each lane owns a column) instead of one submission per row.
+- Module import cycles now resolve (all modules merge into one program).
+- Default arguments live on the forward declaration, so they work across
+  modules.
+- The VS Code extension is 0.8.0.
+
+### Fixed
+- Array literals made only of string literals are `array[str]` (C++ CTAD
+  used to pick `std::vector<const char*>`).
+
 ## [0.8.0] - 2026-12-13
 
 ### Added

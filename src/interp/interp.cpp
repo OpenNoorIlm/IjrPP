@@ -362,6 +362,9 @@ struct InterpImpl {
         }
         if (dynamic_cast<const BreakStmt*>(&s)) throw BreakSig{};
         if (dynamic_cast<const ContinueStmt*>(&s)) throw ContinueSig{};
+        if (auto* cb = dynamic_cast<const ComptimeBlockStmt*>(&s)) {
+            return execBlock(cb->body, env);   // same scope: declarations stay visible
+        }
         if (auto* i = dynamic_cast<const IfStmt*>(&s)) {
             if (truthy(eval(*i->cond, env))) return execScoped(i->then_body, env);
             if (!i->else_body.empty()) return execScoped(i->else_body, env);
@@ -923,6 +926,15 @@ struct InterpImpl {
         if (auto* x = dynamic_cast<const TernaryExpr*>(&e))
             return truthy(eval(*x->cond, env)) ? eval(*x->then_e, env) : eval(*x->else_e, env);
         if (auto* x = dynamic_cast<const TypeNameExpr*>(&e)) return mkStr(x->type.to_str());
+        if (auto* x = dynamic_cast<const FieldNamesExpr*>(&e)) {
+            Value a = mkArray();
+            if (!x->type.names.empty()) {
+                auto ci = classes.find(x->type.names[0]);
+                if (ci != classes.end())
+                    for (auto& fld : ci->second->fields) a.arr->push_back(mkStr(fld->name));
+            }
+            return a;
+        }
         if (auto* x = dynamic_cast<const InsnExpr*>(&e)) {
             unsigned long long v = x->arg ? (unsigned long long)asInt(eval(*x->arg, env)) : 0;
             if (x->name == "popcnt") return mkInt(__builtin_popcountll(v));

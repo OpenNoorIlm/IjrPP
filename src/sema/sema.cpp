@@ -216,6 +216,10 @@ void SemanticChecker::check_stmt(Stmt& s) {
         for (auto& st : i->else_body) check_stmt(*st);
         return;
     }
+    if (auto* cb = dynamic_cast<ComptimeBlockStmt*>(&s)) {
+        for (auto& st : cb->body) check_stmt(*st);
+        return;
+    }
     if (auto* w = dynamic_cast<WhileStmt*>(&s)) {
         if (w->cond) check_expr(*w->cond);
         loop_depth_++;

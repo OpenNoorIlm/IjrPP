@@ -82,6 +82,7 @@ struct LambdaExpr : Expr { std::vector<std::string> params; std::vector<StmtPtr>
 struct SyscallExpr : Expr { std::vector<ExprPtr> args; void dump(int d) const override; };  // $syscall(n, args...)
 struct InsnExpr : Expr { std::string name; ExprPtr arg; void dump(int d) const override; };  // $insn(name[, arg])
 struct TypeNameExpr : Expr { TypeNode type; void dump(int d) const override; };  // $typename(T)
+struct FieldNamesExpr : Expr { TypeNode type; void dump(int d) const override; };  // $fields(T)
 
 // ---------- Statements ----------
 struct Stmt;
@@ -129,6 +130,8 @@ struct AtomicStmt : Stmt { ExprPtr target; std::string op; ExprPtr value; void d
 // $thread t = f(args)  /  $join t
 struct ThreadStmt : Stmt { std::string name; ExprPtr call;   void dump(int d) const override; };
 struct JoinStmt   : Stmt { std::string name;                  void dump(int d) const override; };
+
+struct ComptimeBlockStmt : Stmt { std::vector<StmtPtr> body; void dump(int d) const override; };
 
 struct IfStmt : Stmt {
     ExprPtr cond;

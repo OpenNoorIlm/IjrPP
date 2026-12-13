@@ -1,0 +1,10 @@
+` $fields(T) - the field names of a class, as array[str].
+class Point():
+    Public int x = 0
+    Public int y = 0
+
+func main() -> int:
+    array[str] fs = $fields(Point)
+    if fs.size() != 2 or fs[0] != "x" or fs[1] != "y": return 1
+    if $fields(int).size() != 0: return 2
+    return 0

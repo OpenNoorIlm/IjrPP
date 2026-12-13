@@ -1,0 +1,7 @@
+` $comptime: - declarations in the block are constexpr and stay visible.
+func main() -> int:
+    $comptime:
+        int a = 6
+        int b = a * 7
+    if b != 42: return 1
+    return 0
