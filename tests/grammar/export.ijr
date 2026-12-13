@@ -1,0 +1,7 @@
+` $export: C linkage and default visibility (a stable ABI surface).
+$export func ExportedAdd(int(a), int(b)) -> int:
+    return a + b
+
+func main() -> int:
+    if ExportedAdd(20, 22) != 42: return 1
+    return 0

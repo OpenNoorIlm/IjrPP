@@ -455,6 +455,8 @@ $move class Buffer():
   (an `int` 3-bit field holds -4..3), and the initializer is applied by the
   generated constructor
 - `$section("name")` - place a function or static field in a linker section
+- `$export` - C linkage and default visibility for a free function (a stable
+  ABI surface, e.g. for dlsym or C callers)
 
 Layout queries are compile-time, matching the compiled representation:
 `sizeof(T)`, `alignof(T)`, `offsetof(T, field)`.

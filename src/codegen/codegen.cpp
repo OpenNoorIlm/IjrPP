@@ -262,6 +262,9 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
         if (ret == "auto") continue;  // can't forward-declare with auto return type
         if (!f->template_params.empty())
             out << template_str(f->template_params) << "\n";
+        bool exported = false;
+        for (auto& d : f->decorators) if (d == "export") exported = true;
+        if (exported) out << "extern \"C\" ";
         out << type_to_str(f->ret) << " " << func_cname(*f)
             << "(" << param_list(*f, false) << ");\n";
     }
@@ -573,6 +576,9 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
     for (auto& d : f.decorators)
         if (d.rfind("section(", 0) == 0)
             head = "__attribute__((section(\"" + d.substr(8, d.size() - 9) + "\"))) " + head;
+    for (auto& d : f.decorators)
+        if (d == "export")
+            head = "extern \"C\" __attribute__((visibility(\"default\"))) " + head;
     if (!f.template_params.empty())
         line(template_str(f.template_params));
     if (f.risk_try) {

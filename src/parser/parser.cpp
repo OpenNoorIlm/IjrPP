@@ -290,6 +290,11 @@ void Parser::parse_top_decl() {
             advance(); advance();
             decors.push_back("kernel");
         } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
+                   peek(1).text == "export") {
+            // $export func f(): C linkage, default visibility (ABI surface).
+            advance(); advance();
+            decors.push_back("export");
+        } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
                    peek(1).text == "section") {
             // $section("name") func f(): place the symbol in a linker section.
             advance(); advance();

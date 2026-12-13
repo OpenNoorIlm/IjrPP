@@ -67,7 +67,7 @@ These five rules decide every feature question for the language:
 | exact GPU instructions | have (`$kernel` lowers to GCN ISA) |
 | bit-level operations | have (`& | ^ ~ << >>`, `b'` widths) |
 | intrinsics / exact CPU instructions | planned (`$insn("...", ...)` mapped per backend) |
-| sections, linkage, exports | planned (`$section("...")`, `$export`) |
+| sections, linkage, exports | done (`$section("...")`, `$export` = C linkage + default visibility) |
 | calling conventions, naked functions | planned (`$cc(...)`, `$naked`) |
 | memory / execution fences | planned (`$fence`) |
 | direct syscalls | planned (`$syscall(n, args...)`) |
