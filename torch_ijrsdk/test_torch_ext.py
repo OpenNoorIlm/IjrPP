@@ -47,6 +47,16 @@ def main():
     (torch.softmax(s2, dim=0) * gw).sum().backward()
     if close("softmax grad", s.grad, s2.grad, 0.01) != 0: return 7
 
+    t = torch.tensor([-1.0, 0.5, 2.0], requires_grad=True)
+    if close("relu", torch.ops.torch_ijrsdk.relu(t), torch.relu(t)) != 0: return 8
+    torch.ops.torch_ijrsdk.relu(t).sum().backward()
+    if not torch.equal(t.grad, torch.tensor([0.0, 1.0, 1.0])): return 9
+
+    u = torch.tensor([1.0, -2.0], requires_grad=True)
+    if close("scale", torch.ops.torch_ijrsdk.scale(u, 3.0), u * 3.0) != 0: return 10
+    torch.ops.torch_ijrsdk.scale(u, 3.0).sum().backward()
+    if not torch.equal(u.grad, torch.tensor([3.0, 3.0])): return 11
+
     print("torch ext ok (abi", torch_ijrsdk.ABI_VERSION, ")")
     return 0
 

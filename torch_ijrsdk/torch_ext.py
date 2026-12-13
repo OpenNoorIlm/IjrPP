@@ -9,6 +9,10 @@ torch_vulkan uses Vulkan tensors and torch_xla uses XLA devices.
 import torch
 
 
+def _flat(c, shape):
+    return torch.frombuffer(c, dtype=torch.float32).reshape(shape).clone()
+
+
 def _matmul_raw(a, b, rows, inner, cols):
     import torch_ijrsdk as ti
     c = ti.matmul(a, b, rows, inner, cols)
@@ -53,6 +57,38 @@ class IjrVecadd(torch.autograd.Function):
         return g, g
 
 
+class IjrRelu(torch.autograd.Function):
+    """max(x, 0) computed by IjrSDK."""
+
+    @staticmethod
+    def forward(ctx, a):
+        import torch_ijrsdk as ti
+        c = ti.relu(a.contiguous(), a.numel())
+        y = _flat(c, a.shape)
+        ctx.save_for_backward(y)
+        return y
+
+    @staticmethod
+    def backward(ctx, g):
+        (y,) = ctx.saved_tensors
+        return g * (y > 0).float()
+
+
+class IjrScale(torch.autograd.Function):
+    """s * x computed by IjrSDK."""
+
+    @staticmethod
+    def forward(ctx, a, s):
+        import torch_ijrsdk as ti
+        c = ti.scale(a.contiguous(), a.numel(), float(s))
+        ctx.s = float(s)
+        return _flat(c, a.shape)
+
+    @staticmethod
+    def backward(ctx, g):
+        return g * ctx.s, None
+
+
 class IjrSoftmax(torch.autograd.Function):
     """Softmax computed by IjrSDK; the small backward runs in Torch."""
 
@@ -84,8 +120,12 @@ def register():
     lib.define("matmul(Tensor a, Tensor b) -> Tensor")
     lib.define("vecadd(Tensor a, Tensor b) -> Tensor")
     lib.define("softmax(Tensor a) -> Tensor")
+    lib.define("relu(Tensor a) -> Tensor")
+    lib.define("scale(Tensor a, float s) -> Tensor")
     lib.impl("matmul", IjrMatmul.apply)
     lib.impl("vecadd", IjrVecadd.apply)
     lib.impl("softmax", IjrSoftmax.apply)
+    lib.impl("relu", IjrRelu.apply)
+    lib.impl("scale", IjrScale.apply)
     _registered = lib
     return lib

@@ -399,8 +399,8 @@ func GpuSoftmaxT(Tensor(a)) -> Tensor:
     sargs.push_back(a.size())
     array[float] c = GpuMap("softmax", av, av, sargs)
     Tensor t
-    t.resize(c.size())
-    for (int i = 0; i < c.size(); i++):
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
         t.set(i, c[i])
     return t
 
@@ -415,8 +415,36 @@ func GpuMatmulT(Tensor(a), Tensor(b), int(rows), int(inner), int(cols)) -> Tenso
     array[int] margs = [inner, cols, rows]
     array[float] c = GpuMap("matmul", av, bv, margs)
     Tensor t
-    t.resize(c.size())
-    for (int i = 0; i < c.size(); i++):
+    t.resize(rows * cols)
+    for (int i = 0; i < rows * cols; i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level relu on the GPU.
+func GpuReluT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("relu", av, av, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level scale on the GPU: c = s * a.
+func GpuScaleT(Tensor(a), float(s)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[float] sb
+    sb.push_back(s)
+    array[int] noargs
+    array[float] c = GpuMap("scale", av, sb, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
         t.set(i, c[i])
     return t
 
@@ -430,8 +458,8 @@ func GpuVecaddT(Tensor(a), Tensor(b)) -> Tensor:
     array[int] noargs
     array[float] c = GpuMap("vecadd", av, bv, noargs)
     Tensor t
-    t.resize(c.size())
-    for (int i = 0; i < c.size(); i++):
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
         t.set(i, c[i])
     return t
 

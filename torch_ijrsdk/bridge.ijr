@@ -24,6 +24,8 @@ func BridgeDev() -> Device:
     d.gpuDot = GpuDotT
     d.gpuSum = GpuSumT
     d.gpuVecadd = GpuVecaddT
+    d.gpuRelu = GpuReluT
+    d.gpuScale = GpuScaleT
     return d
 
 func BridgeIn(float*(p), int(n)) -> Tensor:
@@ -33,9 +35,13 @@ func BridgeIn(float*(p), int(n)) -> Tensor:
         t.set(i, p[i])
     return t
 
-func BridgeOut(Tensor(t), float*(p)) -> nothing:
-    for (int i = 0; i < t.size(); i++):
+` Copy t into p (n elements expected). Returns 0, or 2 on a size mismatch:
+` a foreign runtime must never get more elements than its buffer holds.
+func BridgeOut(Tensor(t), float*(p), int(n)) -> int:
+    if t.size() != n: return 2
+    for (int i = 0; i < n; i++):
         p[i] = t.get(i)
+    return 0
 
 ` 0 = cpu (the default), 1 = gpu. Returns 0 on success.
 $export func ijrsdk_set_backend(int(which)) -> int:
@@ -51,23 +57,34 @@ $export func ijrsdk_backend() -> int:
 $export func ijrsdk_matmul(float*(a), float*(b), float*(c), int(rows), int(inner), int(cols)) -> int:
     if rows < 0 or inner < 0 or cols < 0: return 1
     Tensor r = BridgeDev().matmul(BridgeIn(a, rows * inner), BridgeIn(b, inner * cols), rows, inner, cols)
-    BridgeOut(r, c)
-    return 0
+    return BridgeOut(r, c, rows * cols)
 
 ` c = a + b, n elements.
 $export func ijrsdk_vecadd(float*(a), float*(b), float*(c), int(n)) -> int:
     if n < 0: return 1
     Tensor r
     BridgeDev().vecadd(BridgeIn(a, n), BridgeIn(b, n), r)
-    BridgeOut(r, c)
-    return 0
+    return BridgeOut(r, c, n)
 
 ` c = softmax(a), n elements.
 $export func ijrsdk_softmax(float*(a), float*(c), int(n)) -> int:
     if n < 0: return 1
     Tensor r = BridgeDev().softmax(BridgeIn(a, n))
-    BridgeOut(r, c)
-    return 0
+    return BridgeOut(r, c, n)
+
+` c = max(a, 0), n elements.
+$export func ijrsdk_relu(float*(a), float*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor r
+    BridgeDev().relu(BridgeIn(a, n), r)
+    return BridgeOut(r, c, n)
+
+` c = s * a, n elements.
+$export func ijrsdk_scale(float*(a), float*(c), int(n), float(s)) -> int:
+    if n < 0: return 1
+    Tensor r
+    BridgeDev().scale(BridgeIn(a, n), s, r)
+    return BridgeOut(r, c, n)
 
 ` Dot product of a and b (n elements each).
 $export func ijrsdk_dot(float*(a), float*(b), int(n)) -> float:
