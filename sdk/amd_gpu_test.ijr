@@ -1,27 +1,46 @@
-` amd_gpu_test.ijr - GPU backend test: two different vecadds through GpuVecadd.
+` amd_gpu_test.ijr - GPU backend test: every lowered kernel runs on the GPU.
 import ijr::amd_gpu
+
+func Check(str(name), array[float](got), array[float](want)) -> int:
+    if got.size() != want.size():
+        printl(name, ": dispatch failed")
+        return 1
+    for (int i = 0; i < want.size(); i++):
+        if got[i] != want[i]:
+            printl(name, " mismatch at ", i, ": ", got[i], " != ", want[i])
+            return 1
+    return 0
 
 func main() -> int:
     array[float] a
     array[float] b
+    array[float] want
     for (int i = 0; i < 64; i++):
         a.push_back(float(i))
         b.push_back(float(i * 2))
-    array[float] c = GpuMap("vecadd", a, b)
-    if c.size() != 64:
-        printl("gpu vecadd returned no data")
-        return 1
+        want.push_back(float(i * 3))
+    if Check("vecadd", GpuMap("vecadd", a, b), want) != 0: return 2
+
+    ` copy: c[i] = a[i]
+    if Check("copy", GpuMap("copy", a, b), a) != 0: return 3
+
+    ` relu: c[i] = max(a[i], 0) - feed it negative values
+    array[float] neg
+    array[float] wantRelu
     for (int i = 0; i < 64; i++):
-        if c[i] != float(i * 3):
-            printl("mismatch at ", i, ": ", c[i])
-            return 2
-    ` second run proves the backend is reusable
+        neg.push_back(float(i) - 32.0)
+        wantRelu.push_back(i < 32 ? 0.0 : float(i) - 32.0)
+    if Check("relu", GpuMap("relu", neg, b), wantRelu) != 0: return 4
+
+    ` scale: c[i] = 2.5 * a[i]  (the scalar arrives in b[0])
+    array[float] sb
+    sb.push_back(2.5)
+    for (int i = 1; i < 64; i++):
+        sb.push_back(0.0)
+    array[float] wantScale
     for (int i = 0; i < 64; i++):
-        a[i] = 1.5
-        b[i] = 2.5
-    array[float] c2 = GpuMap("vecadd", a, b)
-    for (int i = 0; i < 64; i++):
-        if c2[i] != 4.0:
-            return 3
-    printl("amd gpu backend ok (vecadd x2)")
+        wantScale.push_back(2.5 * float(i))
+    if Check("scale", GpuMap("scale", a, sb), wantScale) != 0: return 5
+
+    printl("amd gpu backend ok (vecadd, copy, relu, scale)")
     return 0

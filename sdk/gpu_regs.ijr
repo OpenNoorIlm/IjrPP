@@ -1,0 +1,50 @@
+` gpu_regs.ijr - read the GPU's compute register block directly from Ijr++.
+` Uses the amdgpu kernel driver's READ_MMR_REG query (no Vulkan, no ROCm).
+` The COMPUTE block lives at MMIO 0x2E00 on GFX9, i.e. dword offset 0xB80.
+include <fcntl.h>
+include <unistd.h>
+include <sys/ioctl.h>
+include <cstring>
+include <cstdint>
+include <amdgpu_drm.h>
+
+` Print one register: name and 32-bit value.
+func Show(array[__u32](regs), int(index), str(name)) -> nothing:
+    if index < 0 or index >= regs.size():
+        return
+    printl(name, " = ", regs[index])
+
+func main() -> int:
+    int fd = open("/dev/dri/renderD128", O_RDWR)
+    if fd < 0:
+        printl("cannot open /dev/dri/renderD128")
+        return 1
+    int count = 32
+    array[__u32] regs
+    regs.resize(count)
+    drm_amdgpu_info info
+    memset(&info, 0, sizeof(info))
+    info.return_pointer = uintptr_t(&regs[0])
+    info.return_size = count * 4
+    info.query = AMDGPU_INFO_READ_MMR_REG
+    info.read_mmr_reg.dword_offset = 2944   ` 0x2E00 >> 2
+    info.read_mmr_reg.count = count
+    info.read_mmr_reg.instance = 0
+    info.read_mmr_reg.flags = 0
+    if ioctl(fd, DRM_IOCTL_AMDGPU_INFO, &info) != 0:
+        printl("READ_MMR_REG failed (the driver may restrict the range)")
+        close(fd)
+        return 2
+    ` indexes are relative to 0x2E00
+    Show(regs, 0, "COMPUTE_DISPATCH_INITIATOR")
+    Show(regs, 7, "COMPUTE_NUM_THREAD_X")
+    Show(regs, 8, "COMPUTE_NUM_THREAD_Y")
+    Show(regs, 12, "COMPUTE_PGM_LO")
+    Show(regs, 13, "COMPUTE_PGM_HI")
+    Show(regs, 18, "COMPUTE_PGM_RSRC1")
+    Show(regs, 19, "COMPUTE_PGM_RSRC2")
+    Show(regs, 21, "COMPUTE_RESOURCE_LIMITS")
+    Show(regs, 24, "COMPUTE_TMPRING_SIZE")
+    close(fd)
+    printl("gpu regs ok")
+    return 0

@@ -354,6 +354,9 @@ amd-gpu: ijr-compile sdk/gen_kernels.ijr
 
 # $kernel lowering: an Ijr++ kernel becomes backend ISA (no assembly source).
 kernel-test: ijr-compile
-	@set -e; ./ijr-compile tests/grammar/kernel.ijr --emit-gpu | grep -q "global_store_dword"; \
-	./ijr-compile tests/grammar/kernel.ijr --emit-gpu | grep -q "s_endpgm"; \
+	@set -e; out=$$(./ijr-compile tests/grammar/kernel.ijr --emit-gpu); \
+	! echo "$$out" | grep -q "no GPU lowering"; \
+	for k in vecadd copy scale relu; do echo "$$out" | grep -q "func Isa_$$k("; done; \
+	echo "$$out" | grep -q "global_store_dword"; \
+	echo "$$out" | grep -q "s_endpgm"; \
 	echo "KERNEL LOWERING OK"

@@ -31,3 +31,6 @@ jit_*.cpp
 
 # generated shader module
 /sdk/gen_kernels.ijr
+
+# local session memory
+/memory.md

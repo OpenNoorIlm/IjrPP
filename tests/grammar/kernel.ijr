@@ -2,6 +2,15 @@
 $kernel func vecadd(array[float](a), array[float](b), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] + b[i]
 
+$kernel func copy(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = a[i]
+
+$kernel func scale(array[float](a), float(s), ref array[float](c), int(i)) -> nothing:
+    c[i] = a[i] * s
+
+$kernel func relu(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = a[i] > 0.0 ? a[i] : 0.0
+
 func main() -> int:
     array[float] a = [1.0, 2.0]
     array[float] b = [3.0, 4.0]
@@ -9,4 +18,14 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         vecadd(a, b, c, i)
     if c[0] != 4.0 or c[1] != 6.0: return 1
+    for (int i = 0; i < 2; i++):
+        scale(a, 2.0, c, i)
+    if c[0] != 2.0 or c[1] != 4.0: return 2
+    array[float] d = [-1.0, 2.0]
+    for (int i = 0; i < 2; i++):
+        relu(d, c, i)
+    if c[0] != 0.0 or c[1] != 2.0: return 3
+    for (int i = 0; i < 2; i++):
+        copy(d, c, i)
+    if c[0] != -1.0 or c[1] != 2.0: return 4
     return 0

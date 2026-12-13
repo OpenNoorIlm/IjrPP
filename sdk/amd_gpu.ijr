@@ -89,10 +89,6 @@ func Fail() -> array[float]:
     return none
 
 func GpuMap(str(kind), array[float](inA), array[float](inB)) -> array[float]:
-    ` Only vecadd is verified on hardware so far. The relu/scale shaders
-    ` below are still bring-up experiments and must not be dispatched yet.
-    if kind != "vecadd":
-        return Fail()
     int fd = open("/dev/dri/renderD128", O_RDWR)
     if fd < 0:
         printl("cannot open /dev/dri/renderD128")
@@ -166,31 +162,32 @@ func GpuMap(str(kind), array[float](inA), array[float](inB)) -> array[float]:
     __u64 bVa = va + 20480
 
     ` ---- the shader: one lane per element ----
+    ` Lowered from Ijr $kernel source by the compiler (sdk/gen_kernels.ijr):
     ` kind "vecadd": c[i] = a[i] + b[i]   "relu": c[i] = max(a[i], 0)
     ` kind "scale":  c[i] = s * a[i]      (s = inB[0])
-    ` s_mov_b32 pairs load the buffer addresses into SGPRs (patched below).
+    ` kind "copy":   c[i] = a[i]
+    IsaAddr at
+    at.a_lo = int(aVa)
+    at.a_hi = int(aVa / 4294967296)
+    at.b_lo = int(bVa)
+    at.b_hi = int(bVa / 4294967296)
+    at.c_lo = int(outVa)
+    at.c_hi = int(outVa / 4294967296)
     array[int] shader
-    if kind == "relu":
-        shader = Isa_vecadd()   ` lowered from $kernel vecadd by the compiler
-    else if kind == "scale":
-        shader = [-1098907393, 0, -1098841857, 0, -1098776321, 0, -1098710785, 0, -1098514177, 0, -762576896, 65729, -762511360, 131265, 603979906, -598704128, 16777216, -1081340048, 167903750, -596606976, 66048, -1081340048, -1082064896]
-    else:
-        shader = [-1098907393, 0, -1098841857, 0, -1098776321, 0, -1098710785, 0, -1098645249, 0, -1098579713, 0, -762576896, 65729, -762511360, 131265, 603979906, -598704128, 16777216, -598704128, 33685504, -1081340048, 33686785, -596606976, 262400, -1081340048, -1082064896]
-    shader[1] = int(aVa)
-    shader[3] = int(aVa / 4294967296)
     if kind == "vecadd":
-        shader[5] = int(bVa)
-        shader[7] = int(bVa / 4294967296)
-        shader[9] = int(outVa)
-        shader[11] = int(outVa / 4294967296)
+        shader = Isa_vecadd(at)
+    else if kind == "copy":
+        shader = Isa_copy(at)
+    else if kind == "relu":
+        shader = Isa_relu(at)
+    else if kind == "scale":
+        int sbits = 0
+        float sv = inB[0]
+        memcpy(&sbits, &sv, 4)
+        at.scalar = sbits
+        shader = Isa_scale(at)
     else:
-        shader[5] = int(outVa)
-        shader[7] = int(outVa / 4294967296)
-        if kind == "scale":
-            int sbits = 0
-            float sv = inB[0]
-            memcpy(&sbits, &sv, 4)
-            shader[9] = sbits
+        return Fail()
     for (int i = shader.size(); i < 64; i++):
         shader.push_back(-1082064896)
     memcpy(shMap, &shader[0], shader.size() * 4)

@@ -1356,10 +1356,6 @@ namespace Ijr {
 
 // ============================================================
 //  GPU lowering for $kernel functions
-//  The kernel is ordinary Ijr on the CPU/SIMD backends. Here the
-//  compiler turns recognized kernel bodies into backend ISA, so no
-//  assembly ever appears in Ijr source.
-// ============================================================
 namespace {
 
 bool sameIdent(const Expr* e, const std::string& name) {
@@ -1372,79 +1368,197 @@ bool isFloatArray(const TypeNode& t) {
     return t.generics[0]->names.size() == 1 && t.generics[0]->names[0] == "float";
 }
 
-// c[i] = a[i] + b[i]  with (a, b, c : array[float], i : int)
-bool matchVecadd(FuncDecl& f) {
-    if (f.params.size() != 4) return false;
-    if (!isFloatArray(f.params[0].type) || !isFloatArray(f.params[1].type) ||
-        !isFloatArray(f.params[2].type) || f.params[3].type.names.empty() ||
-        f.params[3].type.names[0] != "int") return false;
+bool isFloat(const TypeNode& t) {
+    return t.names.size() == 1 && t.names[0] == "float";
+}
+
+bool isInt(const TypeNode& t) {
+    return t.names.size() == 1 && t.names[0] == "int";
+}
+
+// What an elementwise kernel computes: c[i] = f(a[i], b[i], s)
+enum class GpuOp { Copy, Add, MulScalar, Relu };
+
+struct GpuPlan {
+    GpuOp op = GpuOp::Copy;
+    bool usesB = false;
+    bool usesScalar = false;
+};
+
+bool inList(const std::string& s, const std::vector<std::string>& v) {
+    for (auto& x : v) if (x == s) return true;
+    return false;
+}
+
+// A kernel is one assignment c[i] = <expr over a[i], b[i], s>.
+bool matchKernel(FuncDecl& f, GpuPlan& plan) {
     auto pname = [](const ParamNode& p) { return (!p.name.empty() || p.group.empty()) ? p.name : p.group[0]; };
-    const std::string an = pname(f.params[0]);
-    const std::string bn = pname(f.params[1]);
-    const std::string cn = pname(f.params[2]);
-    const std::string in = pname(f.params[3]);
-    if (f.body.size() != 1) return false;
+    std::vector<std::string> arrays, floats;
+    std::string idx;
+    for (auto& p : f.params) {
+        if (isFloatArray(p.type)) arrays.push_back(pname(p));
+        else if (isFloat(p.type)) floats.push_back(pname(p));
+        else if (isInt(p.type)) idx = pname(p);
+    }
+    if (arrays.size() < 2 || idx.empty() || f.body.size() != 1) return false;
+
     auto* es = dynamic_cast<ExprStmt*>(f.body[0].get());
     if (!es || !es->expr) return false;
     auto* as = dynamic_cast<AssignExpr*>(es->expr.get());
     if (!as) return false;
     auto* dst = dynamic_cast<IndexExpr*>(as->target.get());
-    if (!dst || !sameIdent(dst->obj.get(), cn) || !sameIdent(dst->index.get(), in)) return false;
-    auto* bin = dynamic_cast<BinaryExpr*>(as->value.get());
-    if (!bin || bin->op != BinOp::Add) return false;
-    auto* l = dynamic_cast<IndexExpr*>(bin->l.get());
-    auto* r = dynamic_cast<IndexExpr*>(bin->r.get());
-    if (!l || !r) return false;
-    if (!sameIdent(l->obj.get(), an) || !sameIdent(l->index.get(), in)) return false;
-    if (!sameIdent(r->obj.get(), bn) || !sameIdent(r->index.get(), in)) return false;
-    return true;
+    if (!dst || !sameIdent(dst->index.get(), idx)) return false;
+    auto* dsrc = dynamic_cast<IdentExpr*>(dst->obj.get());
+    if (!dsrc || !inList(dsrc->name, arrays)) return false;
+
+    // an indexed read of a float array param at [i]
+    auto arrIndex = [&](const Expr* e, std::string& nm) -> bool {
+        auto* ix = dynamic_cast<const IndexExpr*>(e);
+        if (!ix || !sameIdent(ix->index.get(), idx)) return false;
+        auto* o = dynamic_cast<const IdentExpr*>(ix->obj.get());
+        if (!o || !inList(o->name, arrays)) return false;
+        nm = o->name;
+        return true;
+    };
+    auto isZero = [](const Expr* e) -> bool {
+        if (auto* fl = dynamic_cast<const FloatLit*>(e)) return fl->value == 0.0;
+        if (auto* il = dynamic_cast<const IntLit*>(e)) return il->value == 0;
+        return false;
+    };
+    std::string x, y;
+
+    if (auto* bin = dynamic_cast<BinaryExpr*>(as->value.get())) {
+        if (bin->op == BinOp::Add) {
+            if (!arrIndex(bin->l.get(), x) || !arrIndex(bin->r.get(), y)) return false;
+            plan.op = GpuOp::Add;
+            plan.usesB = true;
+            return true;
+        }
+        if (bin->op == BinOp::Mul) {
+            auto* sl = dynamic_cast<IdentExpr*>(bin->l.get());
+            auto* sr = dynamic_cast<IdentExpr*>(bin->r.get());
+            if (arrIndex(bin->l.get(), x) && sr && inList(sr->name, floats)) {
+                plan.op = GpuOp::MulScalar;
+                plan.usesScalar = true;
+                return true;
+            }
+            if (arrIndex(bin->r.get(), x) && sl && inList(sl->name, floats)) {
+                plan.op = GpuOp::MulScalar;
+                plan.usesScalar = true;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+    if (auto* ter = dynamic_cast<TernaryExpr*>(as->value.get())) {
+        // a[i] > 0 ? a[i] : 0   (relu)
+        auto* cond = dynamic_cast<BinaryExpr*>(ter->cond.get());
+        if (!cond || cond->op != BinOp::Gt) return false;
+        if (!arrIndex(cond->l.get(), x) || !isZero(cond->r.get())) return false;
+        std::string t;
+        if (!arrIndex(ter->then_e.get(), t) || t != x || !isZero(ter->else_e.get())) return false;
+        plan.op = GpuOp::Relu;
+        return true;
+    }
+    // plain copy: c[i] = a[i]
+    if (arrIndex(as->value.get(), x)) {
+        plan.op = GpuOp::Copy;
+        return true;
+    }
+    return false;
+}
+
+// (dword, what it is) - signed on output so the module is valid Ijr source.
+struct GpuW { unsigned v; const char* note; };
+
+std::vector<GpuW> buildIsa(const GpuPlan& plan) {
+    std::vector<GpuW> isa;
+    static const char* movNotes[7][2] = {
+        {"s_mov_b32 s0, a_lo", "a_lo"}, {"s_mov_b32 s1, a_hi", "a_hi"},
+        {"s_mov_b32 s2, b_lo", "b_lo"}, {"s_mov_b32 s3, b_hi", "b_hi"},
+        {"s_mov_b32 s4, c_lo", "c_lo"}, {"s_mov_b32 s5, c_hi", "c_hi"},
+        {"s_mov_b32 s6, scalar", "scalar"},
+    };
+    // The full prologue is always emitted so the patch indices below are fixed.
+    for (int s = 0; s < 7; ++s) {
+        isa.push_back({0xBE8000FFu | (unsigned(s) << 16), movNotes[s][0]});
+        isa.push_back({0, movNotes[s][1]});
+    }
+    isa.push_back({0xD28C0000, "v_mbcnt_lo_u32_b32 v0, -1, 0"});
+    isa.push_back({0x000100C1, ""});
+    isa.push_back({0xD28D0000, "v_mbcnt_hi_u32_b32 v0, -1, v0"});
+    isa.push_back({0x000200C1, ""});
+    isa.push_back({0x24000082, "v_lshlrev_b32 v0, 2, v0"});
+    isa.push_back({0xDC508000, "global_load_dword v1, v0, s[0:1]"});
+    isa.push_back({0x01000000, ""});
+    if (plan.usesB) {
+        isa.push_back({0xDC508000, "global_load_dword v2, v0, s[2:3]"});
+        isa.push_back({0x02020000, ""});
+    }
+    isa.push_back({0xBF8C0F70, "s_waitcnt vmcnt(0)"});
+    switch (plan.op) {
+        case GpuOp::Copy: break;
+        case GpuOp::Add: isa.push_back({0x02020501, "v_add_f32 v1, v1, v2"}); break;
+        case GpuOp::MulScalar: isa.push_back({0x0A020206, "v_mul_f32 v1, s6, v1"}); break;
+        case GpuOp::Relu: isa.push_back({0x16020280, "v_max_f32 v1, 0, v1"}); break;
+    }
+    isa.push_back({0xDC708000, "global_store_dword v0, v1, s[4:5]"});
+    isa.push_back({0x00040100, ""});
+    isa.push_back({0xBF8C0F70, "s_waitcnt vmcnt(0)"});
+    isa.push_back({0xBF810000, "s_endpgm"});
+    return isa;
 }
 
 } // namespace
 
 std::string emit_gpu_kernels(Program& prog) {
     std::ostringstream out;
+    bool header = false;
     for (auto& f : prog.free_funcs) {
         bool kernel = false;
         for (auto& d : f->decorators)
             if (d == "kernel") kernel = true;
         if (!kernel) continue;
-        if (!matchVecadd(*f)) {
+        GpuPlan plan;
+        if (!matchKernel(*f, plan)) {
             out << "` $kernel " << f->name << ": no GPU lowering yet\n";
             continue;
         }
-        // (dword, what it is) - signed ints so the output is valid Ijr source.
-        struct W { unsigned v; const char* note; };
-        static const W isa[] = {
-            {0xBE8000FF, "s_mov_b32 s0, a_lo"}, {0, "a_lo"},
-            {0xBE8100FF, "s_mov_b32 s1, a_hi"}, {0, "a_hi"},
-            {0xBE8200FF, "s_mov_b32 s2, b_lo"}, {0, "b_lo"},
-            {0xBE8300FF, "s_mov_b32 s3, b_hi"}, {0, "b_hi"},
-            {0xBE8400FF, "s_mov_b32 s4, c_lo"}, {0, "c_lo"},
-            {0xBE8500FF, "s_mov_b32 s5, c_hi"}, {0, "c_hi"},
-            {0xD28C0000, "v_mbcnt_lo_u32_b32 v0, -1, 0"}, {0x000100C1, ""},
-            {0xD28D0000, "v_mbcnt_hi_u32_b32 v0, -1, v0"}, {0x000200C1, ""},
-            {0x24000082, "v_lshlrev_b32 v0, 2, v0"},
-            {0xDC508000, "global_load_dword v1, v0, s[0:1]"}, {0x01000000, ""},
-            {0xDC508000, "global_load_dword v2, v0, s[2:3]"}, {0x02020000, ""},
-            {0xBF8C0F70, "s_waitcnt vmcnt(0)"},
-            {0x02020501, "v_add_f32 v1, v1, v2"},
-            {0xDC708000, "global_store_dword v0, v1, s[4:5]"}, {0x00040100, ""},
-            {0xBF8C0F70, "s_waitcnt vmcnt(0)"},
-            {0xBF810000, "s_endpgm"},
-        };
+        if (!header) {
+            out << "` Addresses (lo/hi dwords) and the scalar operand for lowered kernels.\n";
+            out << "class IsaAddr():\n";
+            out << "    Public int a_lo = 0\n";
+            out << "    Public int a_hi = 0\n";
+            out << "    Public int b_lo = 0\n";
+            out << "    Public int b_hi = 0\n";
+            out << "    Public int c_lo = 0\n";
+            out << "    Public int c_hi = 0\n";
+            out << "    Public int scalar = 0\n";
+            out << "\n";
+            header = true;
+        }
+        std::vector<GpuW> isa = buildIsa(plan);
         out << "` generated from $kernel " << f->name << " by `ijr-compile --emit-gpu` - do not edit.\n";
         out << "` GCN ISA (gfx9, wave64, one lane per element).\n";
-        out << "` s[0:1] = a, s[2:3] = b, s[4:5] = c; the host patches the address literals.\n";
-        out << "func Isa_" << f->name << "() -> array[int]:\n";
+        out << "` s[0:1] = a, s[2:3] = b, s[4:5] = c, s6 = scalar.\n";
+        out << "func Isa_" << f->name << "(IsaAddr(at)) -> array[int]:\n";
         out << "    array[int] shader = [";
-        for (size_t i = 0; i < sizeof(isa) / sizeof(isa[0]); ++i) {
+        for (size_t i = 0; i < isa.size(); ++i) {
             if (i) out << ", ";
             long long v = (long long)(int)(unsigned)isa[i].v;
             if (isa[i].v == 0) out << "0";
             else out << v;
         }
         out << "]\n";
+        // the emitter knows exactly where the operands live: it patches them itself
+        out << "    shader[1] = at.a_lo\n";
+        out << "    shader[3] = at.a_hi\n";
+        out << "    shader[5] = at.b_lo\n";
+        out << "    shader[7] = at.b_hi\n";
+        out << "    shader[9] = at.c_lo\n";
+        out << "    shader[11] = at.c_hi\n";
+        out << "    shader[13] = at.scalar\n";
         out << "    return shader\n";
         // per-instruction notes
         for (auto& w : isa)
