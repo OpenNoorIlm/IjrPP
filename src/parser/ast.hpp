@@ -80,6 +80,7 @@ struct CallErrExpr: Expr { bool warning = false; TypeNode type; std::vector<Expr
 struct TupleExpr  : Expr { std::vector<ExprPtr> items; void dump(int d) const override; };  // (a, b, ...) -> std::make_tuple
 struct LambdaExpr : Expr { std::vector<std::string> params; std::vector<StmtPtr> body; void dump(int d) const override; };  // |x, y| expr or |x|: block
 struct SyscallExpr : Expr { std::vector<ExprPtr> args; void dump(int d) const override; };  // $syscall(n, args...)
+struct InsnExpr : Expr { std::string name; ExprPtr arg; void dump(int d) const override; };  // $insn(name[, arg])
 
 // ---------- Statements ----------
 struct Stmt;
@@ -278,6 +279,7 @@ struct Program {
     bool uses_simd = false;  // any SIMD type / $SIMD declaration
     bool uses_thread = false; // any $thread statement
     bool uses_syscall = false; // any $syscall expression
+    bool uses_insn = false;    // any $insn intrinsic
     void dump() const;
 };
 

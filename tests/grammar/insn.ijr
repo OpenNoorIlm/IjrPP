@@ -1,0 +1,9 @@
+` $insn - exact instruction intrinsics.
+func main() -> int:
+    if $insn(popcnt, 0xF0) != 4: return 1
+    if $insn(bswap, 0x0102030405060708) != 0x0807060504030201: return 2
+    if $insn(clz, 1) != 63: return 3
+    if $insn(ctz, 8) != 3: return 4
+    $insn(pause)
+    $insn(nop)
+    return 0

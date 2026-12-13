@@ -113,6 +113,27 @@ std::string CodeGen::emit(Program& prog) {
     // Preamble: forward declarations so fragments compile standalone.
     out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n#include <cmath>\n#include <functional>\n";
     if (prog.uses_thread) out << "#include <thread>\n";
+    if (prog.uses_insn) out << R"(
+// $insn: exact instructions. Portable builtins where GCC has one; the
+// x86-only ones compile away elsewhere.
+static inline void __ijr_pause() {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#endif
+}
+static inline void __ijr_nop() {
+#if defined(__x86_64__) || defined(__i386__)
+    __asm__ __volatile__("nop");
+#endif
+}
+static inline unsigned long long __ijr_rdtsc() {
+#if defined(__x86_64__) || defined(__i386__)
+    return __builtin_ia32_rdtsc();
+#else
+    return 0;
+#endif
+}
+)";
     if (prog.uses_syscall) out << R"(
 // $syscall: the real syscall instruction on Linux x86-64 (no libc wrapper).
 #if defined(__x86_64__) && defined(__linux__)
@@ -945,6 +966,17 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
             return callee + "(" + packed + ")";
         }
         return callee + "(" + exprs_csv(c->args) + ")";
+    }
+    if (auto* in = dynamic_cast<InsnExpr*>(&e)) {
+        std::string a = in->arg ? expr_str(*in->arg, false) : std::string();
+        if (in->name == "popcnt") return "__builtin_popcountll(" + a + ")";
+        if (in->name == "clz") return "__builtin_clzll(" + a + ")";
+        if (in->name == "ctz") return "__builtin_ctzll(" + a + ")";
+        if (in->name == "bswap") return "__builtin_bswap64(" + a + ")";
+        if (in->name == "pause") return "__ijr_pause()";
+        if (in->name == "nop") return "__ijr_nop()";
+        if (in->name == "rdtsc") return "__ijr_rdtsc()";
+        throw std::runtime_error("unknown $insn intrinsic '" + in->name + "'");
     }
     if (auto* sc = dynamic_cast<SyscallExpr*>(&e)) {
         std::string a = "__ijr_syscall(";

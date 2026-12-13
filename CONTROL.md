@@ -97,7 +97,9 @@ direct `$syscall`. The primitive set an OS or driver needs. *Done:
 
 **P4 - exact instruction control.** `$insn` intrinsics with a per-backend
 mapping (CPU: C++ intrinsic / builtin; GPU: ISA dword), naked functions,
-calling conventions. The assembly pillar, in Ijr syntax.
+calling conventions. The assembly pillar, in Ijr syntax. *Done: `$insn`
+with popcnt, clz, ctz, bswap, pause, nop, rdtsc (CPU builtins; the
+interpreter emulates them).*
 
 **P5 - meta and compile time.** `$comptime` blocks and values, richer
 generics (value templates exist), reflection over types.

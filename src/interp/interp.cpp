@@ -922,6 +922,16 @@ struct InterpImpl {
         }
         if (auto* x = dynamic_cast<const TernaryExpr*>(&e))
             return truthy(eval(*x->cond, env)) ? eval(*x->then_e, env) : eval(*x->else_e, env);
+        if (auto* x = dynamic_cast<const InsnExpr*>(&e)) {
+            unsigned long long v = x->arg ? (unsigned long long)asInt(eval(*x->arg, env)) : 0;
+            if (x->name == "popcnt") return mkInt(__builtin_popcountll(v));
+            if (x->name == "clz") return mkInt(v ? __builtin_clzll(v) : 64);
+            if (x->name == "ctz") return mkInt(v ? __builtin_ctzll(v) : 64);
+            if (x->name == "bswap") return mkInt(__builtin_bswap64(v));
+            if (x->name == "rdtsc") { static unsigned long long t = 0; return mkInt(++t); }
+            if (x->name == "pause" || x->name == "nop") return mkNull();
+            fail("unknown $insn intrinsic '" + x->name + "'");
+        }
         if (auto* x = dynamic_cast<const SyscallExpr*>(&e)) {
             std::vector<long long> a;
             for (auto& arg : x->args) a.push_back(asInt(eval(*arg, env)));

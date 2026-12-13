@@ -1269,6 +1269,17 @@ void Parser::parse_callerr_args(std::vector<ExprPtr>& args) {
 }
 
 ExprPtr Parser::parse_primary() {
+    // $insn(name[, arg]) - an exact instruction intrinsic (popcnt, pause...).
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "insn") {
+        advance(); advance();
+        prog->uses_insn = true;
+        auto e = std::make_unique<InsnExpr>();
+        expect(TokenKind::LPAREN, "(");
+        e->name = expect_ident("instruction name").text;
+        if (match(TokenKind::COMMA)) e->arg = parse_expr();
+        expect(TokenKind::RPAREN, ")");
+        return e;
+    }
     // $syscall(n, args...) - a direct kernel syscall.
     if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "syscall") {
         advance(); advance();

@@ -181,6 +181,7 @@ func main() -> int:
     $thread t = Work(1)  ` start a thread running Work(1)
     $join t              ` wait for it
     int pid = $syscall(39)  ` direct kernel syscall (x86-64 Linux: getpid)
+    int n = $insn(popcnt, 0xF0)  ` exact instruction: popcnt, clz, ctz, bswap, pause, nop, rdtsc
 
     array[int] xs = [1, 2, 3]
     array[str] names = ["a", "b"]

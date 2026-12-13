@@ -111,6 +111,11 @@ void SyscallExpr::dump(int d) const {
     for (auto& a : args) if (a) a->dump(d + 1);
     indent(d); std::cout << ")\n";
 }
+void InsnExpr::dump(int d) const {
+    indent(d); std::cout << "(insn " << name;
+    if (arg) { std::cout << "\n"; arg->dump(d + 1); indent(d); }
+    std::cout << ")\n";
+}
 void LambdaExpr::dump(int d) const {
     indent(d); std::cout << "(lambda |";
     for (size_t i = 0; i < params.size(); ++i) { if (i) std::cout << ", "; std::cout << params[i]; }
