@@ -92,7 +92,12 @@ func Fail() -> array[float]:
     array[float] none
     return none
 
-func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args)) -> array[float]:
+` mtype selects the GPU cache policy of the output mapping (0 = default):
+` AMDGPU_VM_MTYPE_UC (uncached, safe readback), _CC (cache coherent),
+` _WC (write combined), _NC (non-coherent), _RW (read-write).
+func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), int(mtype = 0)) -> array[float]:
+    if mtype == 0:
+        mtype = AMDGPU_VM_MTYPE_UC
     int fd = open("/dev/dri/renderD128", O_RDWR)
     if fd < 0:
         printl("cannot open /dev/dri/renderD128")
@@ -154,7 +159,7 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args)) -
     if GemVa(fd, shHandle, va + 12288, size, page) != 0:
         printl("gem va map (shader) failed")
         return Fail()
-    if GemVa(fd, outHandle, va + 8192, size, page | AMDGPU_VM_MTYPE_UC) != 0:
+    if GemVa(fd, outHandle, va + 8192, size, page | mtype) != 0:
         printl("gem va map (output) failed")
         return Fail()
     if GemVa(fd, aHandle, va + 16384, size, page) != 0:

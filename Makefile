@@ -325,6 +325,9 @@ amd-probe: ijr-compile
 	/tmp/ijr_amd_probe; echo "AMD PROBE OK"
 
 # AMD GPU memory bring-up: GEM alloc + CPU roundtrip + GPU VA map.
+amd-cachepolicy: ijr-compile
+	@set -e; ./ijr-compile sdk/amd_cachepolicy.ijr -o /tmp/ijr_amd_cachepolicy -Xcc -I/usr/include/libdrm >/dev/null; /tmp/ijr_amd_cachepolicy; echo "AMD CACHEPOLICY OK"
+
 amd-memspace: ijr-compile
 	@set -e; ./ijr-compile sdk/amd_memspace.ijr -o /tmp/ijr_amd_memspace -Xcc -I/usr/include/libdrm >/dev/null; /tmp/ijr_amd_memspace; echo "AMD MEMSPACE OK"
 

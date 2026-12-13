@@ -1,0 +1,48 @@
+` amd_cachepolicy.ijr - GPU cache policies on VA mappings.
+` Maps one GTT buffer at several GPU virtual addresses with different
+` memory types and round-trips a pattern through each mapping.
+import ijr::amd_gpu
+
+func CheckPolicy(int(fd), int(handle), __u64(va), int(size), int(mtype), str(what)) -> int:
+    int page = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE
+    if GemVa(fd, handle, va, size, page | mtype) != 0:
+        printl(what, ": gem va map failed")
+        return 1
+    void* m = IbMap(fd, handle, size)
+    if m == MAP_FAILED:
+        printl(what, ": mmap failed")
+        return 2
+    for (int i = 0; i < 16; i++):
+        int v = i * 11 + 5
+        memcpy(m + i * 4, &v, 4)
+    for (int i = 0; i < 16; i++):
+        int v = 0
+        memcpy(&v, m + i * 4, 4)
+        if v != i * 11 + 5:
+            printl(what, ": mismatch at ", i)
+            return 3
+    munmap(m, size)
+    if GemVa(fd, handle, va, size, 0) != 0:
+        printl(what, ": gem va unmap failed")
+        return 4
+    printl(what, ": ok")
+    return 0
+
+func main() -> int:
+    int fd = open("/dev/dri/renderD128", O_RDWR)
+    if fd < 0:
+        printl("cannot open /dev/dri/renderD128")
+        return 1
+    int size = 4096
+    int h = GemCreate(fd, size, AMDGPU_GEM_DOMAIN_GTT)
+    if h < 0:
+        printl("gem create failed")
+        return 2
+    __u64 va = 16 * 1048576
+    if CheckPolicy(fd, h, va, size, AMDGPU_VM_MTYPE_UC, "uncached") != 0: return 3
+    if CheckPolicy(fd, h, va, size, AMDGPU_VM_MTYPE_CC, "coherent") != 0: return 4
+    if CheckPolicy(fd, h, va, size, AMDGPU_VM_MTYPE_WC, "write-combined") != 0: return 5
+    if CheckPolicy(fd, h, va, size, AMDGPU_VM_MTYPE_NC, "non-coherent") != 0: return 6
+    close(fd)
+    printl("amd cache policies ok (uc, cc, wc, nc)")
+    return 0
