@@ -102,7 +102,8 @@ with popcnt, clz, ctz, bswap, pause, nop, rdtsc (CPU builtins; the
 interpreter emulates them).*
 
 **P5 - meta and compile time.** `$comptime` blocks and values, richer
-generics (value templates exist), reflection over types.
+generics (value templates exist), reflection over types. *Started:
+`$comptime T x = e` declarations are `constexpr` on the compiled backend.*
 
 **P6 - ABI and ecosystem.** Import cycles, header interop polish, stable ABI
 for the runtime, package catalog growth (the Python 3.14 stdlib port).

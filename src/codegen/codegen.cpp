@@ -771,7 +771,7 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
                 // $balloc / $alloc type: bind to the shared singleton instance.
                 out << tn << "& " << v->name << " = " << tn << "_get();\n";
             } else {
-                out << tn << " " << v->name
+                out << (v->is_comptime ? "constexpr " : "") << tn << " " << v->name
                     << (v->init ? " = " + init : "") << ";\n";
             }
         }

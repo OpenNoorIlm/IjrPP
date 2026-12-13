@@ -113,6 +113,7 @@ struct BindDecl   : Stmt { std::vector<std::string> names; ExprPtr init; void du
 struct VarDecl : Stmt { TypeNode type; std::string name; ExprPtr init;
                         bool inferred = false;   // x := e  (type from initializer)
                         bool is_simd = false;    // $SIMD x := e (broadcast/vector bind)
+                        bool is_comptime = false; // $comptime: constexpr (compile-time value)
                         int  bit_width = 0;      // 0 none, -1 b'IDK, N b'N
                         void dump(int d) const override; };
 struct ScopedDecl : VarDecl { void dump(int d) const override; };

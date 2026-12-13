@@ -754,6 +754,18 @@ StmtPtr Parser::parse_statement() {
         declare(v->name);
         return v;
     }
+    // $comptime T x = e   (compile-time constant)
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "comptime") {
+        advance(); advance();
+        auto v = std::make_unique<VarDecl>();
+        v->is_comptime = true;
+        v->type = parse_type_ref(true);
+        v->name = expect_ident("variable name").text;
+        expect(TokenKind::EQ, "=");
+        v->init = parse_expr();
+        declare(v->name);
+        return v;
+    }
     // $volatile T x [= e]   (volatile declaration)
     if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "volatile") {
         advance(); advance();

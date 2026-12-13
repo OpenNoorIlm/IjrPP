@@ -1,0 +1,8 @@
+` $comptime - compile-time constants (constexpr on the compiled backend).
+func main() -> int:
+    $comptime int N = 4 * 1024
+    $comptime int M = N / 2
+    array[int] buf = [N, M]
+    if buf[0] != 4096 or buf[1] != 2048: return 1
+    if M != 2048: return 2
+    return 0
