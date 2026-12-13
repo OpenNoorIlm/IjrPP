@@ -343,8 +343,12 @@ amd-vecadd: ijr-compile
 ai-1k: ijr-compile
 	@set -e; ./ijr-compile sdk/ai_1k.ijr -o /tmp/ijr_ai_1k >/dev/null; /tmp/ijr_ai_1k; echo "AI 1K OK"
 
+# Generated shader module: an Ijr kernel lowered to ISA by the compiler.
+sdk/gen_kernels.ijr: tests/grammar/kernel.ijr ijr-compile
+	./ijr-compile tests/grammar/kernel.ijr --emit-gpu > $@
+
 # AMD GPU compute backend module (reusable GpuVecadd, 2 runs).
-amd-gpu: ijr-compile
+amd-gpu: ijr-compile sdk/gen_kernels.ijr
 	@set -e; ./ijr-compile sdk/amd_gpu_test.ijr -o /tmp/ijr_amd_gpu -Xcc -I/usr/include/libdrm >/dev/null; \
 	/tmp/ijr_amd_gpu; echo "AMD GPU OK"
 

@@ -3,6 +3,7 @@
 ` workgroup of a trivial shader (s_endpgm), waits on the fence and reads
 ` the fence sequence the GPU wrote. No Vulkan, no ROCm, no libdrm code.
 import ijr::sdk
+import ijr::gen_kernels
 
 include <fcntl.h>
 include <unistd.h>
@@ -170,7 +171,7 @@ func GpuMap(str(kind), array[float](inA), array[float](inB)) -> array[float]:
     ` s_mov_b32 pairs load the buffer addresses into SGPRs (patched below).
     array[int] shader
     if kind == "relu":
-        shader = [-1098907393, 0, -1098841857, 0, -1098776321, 0, -1098710785, 0, -762576896, 65729, -762511360, 131265, 603979906, -598704128, 16777216, -1081340048, 2114192000, 369231105, -596606976, 66048, -1081340048, -1082064896]
+        shader = Isa_vecadd()   ` lowered from $kernel vecadd by the compiler
     else if kind == "scale":
         shader = [-1098907393, 0, -1098841857, 0, -1098776321, 0, -1098710785, 0, -1098514177, 0, -762576896, 65729, -762511360, 131265, 603979906, -598704128, 16777216, -1081340048, 167903750, -596606976, 66048, -1081340048, -1082064896]
     else:

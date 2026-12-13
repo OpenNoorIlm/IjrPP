@@ -1410,29 +1410,46 @@ std::string emit_gpu_kernels(Program& prog) {
             if (d == "kernel") kernel = true;
         if (!kernel) continue;
         if (!matchVecadd(*f)) {
-            out << "// $kernel " << f->name << ": no GPU lowering yet\n";
+            out << "` $kernel " << f->name << ": no GPU lowering yet\n";
             continue;
         }
-        out << "// $kernel " << f->name << " -> GCN ISA (gfx9, wave64, one lane per element)\n";
-        out << "// s[0:1] = a, s[2:3] = b, s[4:5] = c; the host patches the address literals.\n";
-        out << "array[int] shader = [\n";
-        out << "    0xBE8000FF, 0,          // s_mov_b32 s0, a_lo\n";
-        out << "    0xBE8100FF, 0,          // s_mov_b32 s1, a_hi\n";
-        out << "    0xBE8200FF, 0,          // s_mov_b32 s2, b_lo\n";
-        out << "    0xBE8300FF, 0,          // s_mov_b32 s3, b_hi\n";
-        out << "    0xBE8400FF, 0,          // s_mov_b32 s4, c_lo\n";
-        out << "    0xBE8500FF, 0,          // s_mov_b32 s5, c_hi\n";
-        out << "    0xD28C0000, 0x000100C1,  // v_mbcnt_lo_u32_b32 v0, -1, 0\n";
-        out << "    0xD28D0000, 0x000200C1,  // v_mbcnt_hi_u32_b32 v0, -1, v0\n";
-        out << "    0x24000082,             // v_lshlrev_b32 v0, 2, v0\n";
-        out << "    0xDC508000, 0x01000000,  // global_load_dword v1, v0, s[0:1]\n";
-        out << "    0xDC508000, 0x02020000,  // global_load_dword v2, v0, s[2:3]\n";
-        out << "    0xBF8C0F70,             // s_waitcnt vmcnt(0)\n";
-        out << "    0x02020501,             // v_add_f32 v1, v1, v2\n";
-        out << "    0xDC708000, 0x00040100,  // global_store_dword v0, v1, s[4:5]\n";
-        out << "    0xBF8C0F70,             // s_waitcnt vmcnt(0)\n";
-        out << "    0xBF810000,             // s_endpgm\n";
-        out << "];\n";
+        // (dword, what it is) - signed ints so the output is valid Ijr source.
+        struct W { unsigned v; const char* note; };
+        static const W isa[] = {
+            {0xBE8000FF, "s_mov_b32 s0, a_lo"}, {0, "a_lo"},
+            {0xBE8100FF, "s_mov_b32 s1, a_hi"}, {0, "a_hi"},
+            {0xBE8200FF, "s_mov_b32 s2, b_lo"}, {0, "b_lo"},
+            {0xBE8300FF, "s_mov_b32 s3, b_hi"}, {0, "b_hi"},
+            {0xBE8400FF, "s_mov_b32 s4, c_lo"}, {0, "c_lo"},
+            {0xBE8500FF, "s_mov_b32 s5, c_hi"}, {0, "c_hi"},
+            {0xD28C0000, "v_mbcnt_lo_u32_b32 v0, -1, 0"}, {0x000100C1, ""},
+            {0xD28D0000, "v_mbcnt_hi_u32_b32 v0, -1, v0"}, {0x000200C1, ""},
+            {0x24000082, "v_lshlrev_b32 v0, 2, v0"},
+            {0xDC508000, "global_load_dword v1, v0, s[0:1]"}, {0x01000000, ""},
+            {0xDC508000, "global_load_dword v2, v0, s[2:3]"}, {0x02020000, ""},
+            {0xBF8C0F70, "s_waitcnt vmcnt(0)"},
+            {0x02020501, "v_add_f32 v1, v1, v2"},
+            {0xDC708000, "global_store_dword v0, v1, s[4:5]"}, {0x00040100, ""},
+            {0xBF8C0F70, "s_waitcnt vmcnt(0)"},
+            {0xBF810000, "s_endpgm"},
+        };
+        out << "` generated from $kernel " << f->name << " by `ijr-compile --emit-gpu` - do not edit.\n";
+        out << "` GCN ISA (gfx9, wave64, one lane per element).\n";
+        out << "` s[0:1] = a, s[2:3] = b, s[4:5] = c; the host patches the address literals.\n";
+        out << "func Isa_" << f->name << "() -> array[int]:\n";
+        out << "    array[int] shader = [";
+        for (size_t i = 0; i < sizeof(isa) / sizeof(isa[0]); ++i) {
+            if (i) out << ", ";
+            long long v = (long long)(int)(unsigned)isa[i].v;
+            if (isa[i].v == 0) out << "0";
+            else out << v;
+        }
+        out << "]\n";
+        out << "    return shader\n";
+        // per-instruction notes
+        for (auto& w : isa)
+            if (w.note[0] && w.v != 0)
+                out << "` " << w.note << "\n";
     }
     return out.str();
 }

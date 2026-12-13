@@ -28,3 +28,6 @@ jit_*.cpp
 /ijr-interpreter
 /ijr-notebook
 /.vscode/
+
+# generated shader module
+/sdk/gen_kernels.ijr
