@@ -50,6 +50,23 @@ TypeNode Parser::parse_type_ref(bool allow_union) {
         t.is_volatile = true;
         return t;
     }
+    // func(int, float) -> int - the type of a function value.
+    if (match(TokenKind::FUNC_KW)) {
+        TypeNode t;
+        t.names.push_back("func");
+        auto ret = std::make_unique<TypeNode>();
+        ret->names.push_back("void");
+        t.generics.push_back(std::move(ret));
+        expect(TokenKind::LPAREN, "(");
+        if (!check(TokenKind::RPAREN)) {
+            do { t.generics.push_back(std::make_unique<TypeNode>(parse_type_ref())); }
+            while (match(TokenKind::COMMA));
+        }
+        expect(TokenKind::RPAREN, ")");
+        if (match(TokenKind::ARROW))
+            t.generics[0] = std::make_unique<TypeNode>(parse_type_ref());
+        return t;
+    }
     TypeNode t;
     // Compile-time value argument in a generic list: Fixed[3], Flag[true].
     if (check(TokenKind::INT_LIT) || check(TokenKind::TRUE_KW) || check(TokenKind::FALSE_KW)) {
@@ -851,7 +868,8 @@ StmtPtr Parser::parse_statement() {
         parse_callerr_args(s->args);
         return s;
     }
-    if (check(TokenKind::IDENT) || check(TokenKind::ARRAY_KW)) {
+    if (check(TokenKind::IDENT) || check(TokenKind::ARRAY_KW) ||
+        (check(TokenKind::FUNC_KW) && check(TokenKind::LPAREN, 1))) {
         // x = e   (first use in scope -> dynamic declaration, Python-like)
         if (check(TokenKind::IDENT) && check(TokenKind::EQ, 1) && !is_declared(peek(0).text)) {
             auto v = std::make_unique<VarDecl>();

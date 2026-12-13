@@ -1,0 +1,108 @@
+# Control without compromise
+
+Ijr++ should be the union of C, C++ and assembly - every capability of those
+three, in human syntax, with nothing slower or less controllable because it is
+easier to read.
+
+## The contract
+
+These five rules decide every feature question for the language:
+
+1. **Easy by default, exact on demand.** The readable form is the default;
+   the exact form is always reachable (a type, a sigil, an attribute).
+2. **Zero-cost or not done.** An abstraction ships only when it compiles to
+   code as good as the hand-written equivalent. `ijr-compile --emit-gpu`
+   (and the generated C++) is the judge, not the syntax.
+3. **Nothing hidden.** Every abstraction can be inspected: the C++ and the
+   GPU ISA are compiler output you can read.
+4. **Every abstraction has an escape hatch.** If a high-level feature can't
+   express what you need, a lower-level construct takes over - and both
+   compose in the same function.
+5. **Native syntax only.** A new capability is expressed in Ijr++ (a `$`
+   sigil, a keyword, a type) - never by pasting another language into a file.
+
+## Where Ijr++ stands
+
+### C pillar
+
+| capability | status |
+|---|---|
+| manual memory: `new`, `delete`, `alloc` | have |
+| pointers, `*p`, `p->&m`, `&x` | have (pointer arithmetic planned) |
+| unions | have (`data`) |
+| structs | have (classes) |
+| `volatile` memory (MMIO, rings) | have (`$volatile`) |
+| fixed-width integers, big integers | have (`b'8..64`, `IjrBig`) |
+| function pointers | have (`func(int) -> int`) |
+| variadic user functions | planned |
+| bitfields | planned |
+| atomics, fences | planned (`$atomic`, `$fence`) |
+| `restrict` / noalias | planned (`$restrict`) |
+| alignment, packing, offsetof | planned (`$align(n)`, `$packed`, `alignof`) |
+| `goto` / computed goto | planned (`$goto`) |
+| preprocessor | replaced by modules (by design) |
+| `setjmp`/`longjmp` | replaced by error values (by design) |
+
+### C++ pillar
+
+| capability | status |
+|---|---|
+| classes, inheritance | have |
+| generics / templates | have (`temp@type[T]`) |
+| operator overloading | have |
+| lambdas, closures | have |
+| default arguments, named returns | have |
+| namespaces (`::`), modules | have (import cycle support planned) |
+| exceptions | replaced by error values (`@ERROR`, `@Risk Try/Except`) |
+| RAII, destructors | planned (`defer`, destructors) |
+| move semantics | planned (`$move`) |
+| compile-time evaluation | planned (`$comptime`) |
+| smart pointers | planned (`shared[T]`, `unique[T]`) |
+| virtual dispatch polish | verify + planned |
+
+### Assembly pillar
+
+| capability | status |
+|---|---|
+| exact GPU instructions | have (`$kernel` lowers to GCN ISA) |
+| bit-level operations | have (`& | ^ ~ << >>`, `b'` widths) |
+| intrinsics / exact CPU instructions | planned (`$insn("...", ...)` mapped per backend) |
+| sections, linkage, exports | planned (`$section("...")`, `$export`) |
+| calling conventions, naked functions | planned (`$cc(...)`, `$naked`) |
+| memory / execution fences | planned (`$fence`) |
+| direct syscalls | planned (`$syscall(n, args...)`) |
+| register-aware code | via `$kernel` lowering today |
+
+## The route
+
+Phases are ordered by what unblocks the most real work (IjrSDK first).
+
+**P1 - first-class functions.** `func(...) -> T` types, lambdas, named
+functions as values, function values in arrays and fields. *Started: the type
+and both backends work (tests/grammar/funcref.ijr).* Enables backend
+registration in IjrSDK and callbacks everywhere.
+
+**P2 - memory and layout control.** Pointer arithmetic and casts, `$align`,
+`$packed`, `alignof`/`offsetof`, bitfields, `$section`, `$export`. This is
+what drivers, allocators and binary formats need.
+
+**P3 - concurrency and hardware.** `$atomic` operations, `$fence`, `$thread`,
+direct `$syscall`. The primitive set an OS or driver needs.
+
+**P4 - exact instruction control.** `$insn` intrinsics with a per-backend
+mapping (CPU: C++ intrinsic / builtin; GPU: ISA dword), naked functions,
+calling conventions. The assembly pillar, in Ijr syntax.
+
+**P5 - meta and compile time.** `$comptime` blocks and values, richer
+generics (value templates exist), reflection over types.
+
+**P6 - ABI and ecosystem.** Import cycles, header interop polish, stable ABI
+for the runtime, package catalog growth (the Python 3.14 stdlib port).
+
+## The rule for every change
+
+When a feature lands, three things land with it:
+
+1. a test that the easy form and the exact form agree,
+2. a check that the emitted C++/ISA is not worse than the manual version,
+3. a line in LANG.md saying where the escape hatch is.

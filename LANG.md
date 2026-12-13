@@ -110,6 +110,7 @@ Keywords are reserved, including `from`, `to` is not, `new`, `in` is not,
 | `Any` | anything | `ijr::Any` |
 | `IjrBig` | arbitrary-width integer | `ijr::IjrBig` |
 | `SIMD::T` | SIMD lane vector | `ijr::SIMD<T>` |
+| `func(int) -> int` | function value | `std::function<int(int)>` |
 
 Literals: `42`, `3.14`, `"text"`, `f"text {expr}"`, `true`, `false`, `null`.
 
@@ -122,6 +123,19 @@ func main() -> int:
     c := 1 b'IDK        ` arbitrary-width IjrBig
     printl(a, " ", b, " ", c)
     return 0
+```
+
+Function values are first class: lambdas and named functions can be stored,
+passed and returned:
+
+```ijr
+func Apply(int(n), f: func(int) -> int) -> int:
+    return f(n)
+
+func main() -> int:
+    func(int) -> int twice = |x| x * 2
+    array[func(int) -> int] fs = [twice]
+    return Apply(3, fs[0])
 ```
 
 `Dyn` is a variant of `int`, `double`, `std::string` and `bool`; it supports

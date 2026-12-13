@@ -38,6 +38,16 @@ std::string CodeGen::type_to_str(const TypeNode& t) {
         std::string elem = t.generics.empty() ? "int" : type_to_str(*t.generics[0]);
         return "std::vector<" + elem + ">" + (t.pointer ? "*" : "");
     }
+    if (t.names[0] == "func" && !t.generics.empty()) {
+        // func(int, float) -> int  ->  std::function<int(int, float)>
+        std::string ret = type_to_str(*t.generics[0]);
+        std::string args;
+        for (size_t i = 1; i < t.generics.size(); ++i) {
+            if (i > 1) args += ", ";
+            args += type_to_str(*t.generics[i]);
+        }
+        return "std::function<" + ret + "(" + args + ")>" + (t.pointer ? "*" : "");
+    }
     if (t.names[0] == "local") {
         // local[T] -> workgroup-shared memory: LDS on the GPU, a plain
         // vector on the CPU (where lanes run sequentially).
@@ -101,7 +111,7 @@ std::string CodeGen::emit(Program& prog) {
     for (auto& f : prog.free_funcs)
         if (!f->template_params.empty()) template_funcs_.insert(f->name);
     // Preamble: forward declarations so fragments compile standalone.
-    out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n#include <cmath>\n";
+    out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n#include <cmath>\n#include <functional>\n";
     if (prog.uses_dyn) out << "#include <variant>\n#include <type_traits>\n";
     if (prog.uses_any) out << "#include <any>\n#include <typeinfo>\n";
     if (prog.uses_big) out << "#include <type_traits>\n";

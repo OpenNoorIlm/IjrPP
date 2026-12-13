@@ -269,6 +269,13 @@ struct InterpImpl {
                         if (f->name == member) return f->init ? eval(*f->init, env) : defaultForType(f->type);
                 }
             }
+            auto fi = funcs.find(name);
+            if (fi != funcs.end() && fi->second) {
+                auto fv = std::make_shared<FuncVal>();
+                fv->fn = fi->second;
+                fv->closure = globals;
+                return mkFunc(fv);
+            }
             curLine = line;
             fail("undefined name '" + name + "'");
         }
