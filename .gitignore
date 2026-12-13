@@ -35,3 +35,4 @@ jit_*.cpp
 # local session memory
 /memory.md
 .venv/
+__pycache__/
