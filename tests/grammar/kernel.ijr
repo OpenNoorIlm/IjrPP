@@ -11,6 +11,9 @@ $kernel func scale(array[float](a), float(s), ref array[float](c), int(i)) -> no
 $kernel func relu(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] > 0.0 ? a[i] : 0.0
 
+$kernel func laneid(ref array[float](c), int(i)) -> nothing:
+    c[i] = float($lane)
+
 $kernel func matmul(array[float](a), array[float](b), ref array[float](c), int(inner), int(cols), int(row), int(i)) -> nothing:
     float acc = 0.0
     for (int k = 0; k < inner; k++):
@@ -34,6 +37,13 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         copy(d, c, i)
     if c[0] != -1.0 or c[1] != 2.0: return 4
+    ` $lane: the wave64 lane id (i % 64 on the CPU)
+    array[float] lvec
+    lvec.resize(130)
+    for (int i = 0; i < 130; i++):
+        laneid(lvec, i)
+    for (int i = 0; i < 130; i++):
+        if lvec[i] != float(i % 64): return 6
     ` matmul: 2x2 identity times [1, 2; 3, 4]
     array[float] m = [1.0, 0.0, 0.0, 1.0]
     array[float] n = [1.0, 2.0, 3.0, 4.0]

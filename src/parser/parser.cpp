@@ -554,9 +554,15 @@ std::unique_ptr<FuncDecl> Parser::parse_func(Access acc, std::vector<std::string
         }
         expect(TokenKind::RPAREN, ")");
     }
+    cur_index_param.clear();
     for (auto& p : f->params) {
         if (p.kind == ParamKind::Grouped) { for (auto& g : p.group) declare(g); }
         else if (p.kind != ParamKind::Self) declare(p.name);
+        if (p.type.names.size() == 1 && p.type.names[0] == "int") {
+            std::string n = (!p.name.empty() || p.group.empty()) ? p.name : p.group[0];
+            if (cur_index_param.empty()) cur_index_param = n;
+            else cur_index_param = "$many";   // ambiguous: $lane is an error
+        }
     }
     if (match(TokenKind::ARROW)) {
         if (check(TokenKind::LPAREN)) {
@@ -1153,6 +1159,21 @@ void Parser::parse_callerr_args(std::vector<ExprPtr>& args) {
 }
 
 ExprPtr Parser::parse_primary() {
+    // $lane - the wave64 lane id: i % 64 for the kernel's index parameter.
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "lane") {
+        advance(); advance();
+        if (cur_index_param.empty() || cur_index_param == "$many")
+            throw std::runtime_error("$lane needs exactly one int index parameter at line " + std::to_string(peek().line));
+        auto e = std::make_unique<BinaryExpr>();
+        e->op = BinOp::Mod;
+        auto id = std::make_unique<IdentExpr>();
+        id->name = cur_index_param;
+        e->l = std::move(id);
+        auto lit = std::make_unique<IntLit>();
+        lit->value = 64;
+        e->r = std::move(lit);
+        return e;
+    }
     if (check(TokenKind::INT_LIT)) {
         auto e = std::make_unique<IntLit>();
         e->value = std::stoll(advance().text);

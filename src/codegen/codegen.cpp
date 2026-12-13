@@ -1407,7 +1407,7 @@ bool isMulIdents(const Expr* e, const std::string& x, const std::string& y) {
 //  Elementwise kernels: c[i] = f(a[i], b[i], s)
 // ============================================================
 
-enum class GpuOp { Copy, Add, MulScalar, Relu };
+enum class GpuOp { Copy, Add, MulScalar, Relu, LaneFloat };
 
 struct GpuPlan {
     GpuOp op = GpuOp::Copy;
@@ -1423,7 +1423,7 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
         else if (isFloat(p.type)) floats.push_back(pname(p));
         else if (isInt(p.type)) idx = pname(p);
     }
-    if (arrays.size() < 2 || idx.empty() || f.body.size() != 1) return false;
+    if (arrays.empty() || idx.empty() || f.body.size() != 1) return false;
 
     auto* es = dynamic_cast<ExprStmt*>(f.body[0].get());
     if (!es || !es->expr) return false;
@@ -1481,6 +1481,17 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
         if (!arrIndex(ter->then_e.get(), t) || t != x || !isZero(ter->else_e.get())) return false;
         plan.op = GpuOp::Relu;
         return true;
+    }
+    if (auto* cl = dynamic_cast<CallExpr*>(as->value.get())) {
+        // float($lane) - the lane id as a float
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "float")) {
+            auto* mod = asBin(cl->args[0].get(), BinOp::Mod);
+            if (mod && sameIdent(mod->l.get(), idx)) {
+                if (auto* n = dynamic_cast<const IntLit*>(mod->r.get()))
+                    if (n->value == 64) { plan.op = GpuOp::LaneFloat; return true; }
+            }
+        }
+        return false;
     }
     if (arrIndex(as->value.get(), x)) {
         plan.op = GpuOp::Copy;
@@ -1606,6 +1617,15 @@ void prologue(GpuAsm& g, const std::vector<std::string>& ops) {
 
 void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
     prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
+    if (plan.op == GpuOp::LaneFloat) {
+        g.emit(0x20020082, "v_lshrrev_b32 v1, 2, v0");   // byte offset -> lane id
+        g.emit(0x7E020D01, "v_cvt_f32_u32 v1, v1");
+        g.emit(0xDC708000, "global_store_dword v0, v1, s[4:5]");
+        g.emit(0x00040100);
+        g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+        g.emit(0xBF810000, "s_endpgm");
+        return;
+    }
     g.emit(0xDC508000, "global_load_dword v1, v0, s[0:1]");
     g.emit(0x01000000);
     if (plan.usesB) {

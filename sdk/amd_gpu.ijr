@@ -189,6 +189,8 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args)) -
         memcpy(&sbits, &sv, 4)
         at.scalar = sbits
         shader = Isa_scale(at)
+    else if kind == "lane":
+        shader = Isa_laneid(at)
     else if kind == "matmul":
         at.x0 = args[0]   ` inner
         at.x1 = args[1]   ` cols

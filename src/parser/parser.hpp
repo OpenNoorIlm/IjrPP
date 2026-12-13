@@ -15,6 +15,9 @@ private:
     size_t pos = 0;
     std::unique_ptr<Ijr::Program> prog;
 
+    // ---- $kernel context: the int index parameter, for $lane ----
+    std::string cur_index_param;
+
     // ---- scope tracking (for Python-like `x = ...` declarations) ----
     std::vector<std::vector<std::string>> scopes_;
     void push_scope();

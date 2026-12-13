@@ -170,6 +170,16 @@ func main() -> int:
     return 0
 ```
 
+`$`-sigils in expressions:
+
+```ijr
+$kernel func laneid(ref array[float](c), int(i)) -> nothing:
+    c[i] = float($lane)   ` wave64 lane id: the hardware lane on the GPU,
+                          ` (i % 64) on the CPU/SIMD/interpreter
+```
+
+`$lane` needs a function with exactly one `int` index parameter.
+
 Reassignment uses `=`:
 
 ```ijr
