@@ -289,6 +289,19 @@ void Parser::parse_top_decl() {
             // lower it to ISA (see sdk/).
             advance(); advance();
             decors.push_back("kernel");
+        } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
+                   peek(1).text == "packed") {
+            // $packed class C(): no padding between members.
+            advance(); advance();
+            decors.push_back("packed");
+        } else if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) &&
+                   peek(1).text == "align") {
+            // $align(N) class C(): align the whole object to N bytes.
+            advance(); advance();
+            expect(TokenKind::LPAREN, "(");
+            std::string n = expect(TokenKind::INT_LIT, "alignment").text;
+            expect(TokenKind::RPAREN, ")");
+            decors.push_back("align(" + n + ")");
         } else break;
         skip_newlines();
     }
@@ -346,6 +359,10 @@ std::unique_ptr<ClassDecl> Parser::parse_class(std::vector<std::string> decors,
                                                 std::vector<TemplateParam> template_params) {
     auto cls = std::make_unique<ClassDecl>();
     cls->decorators = std::move(decors);
+    for (auto& d : cls->decorators) {
+        if (d == "packed") cls->packed = true;
+        else if (d.rfind("align(", 0) == 0) cls->align = std::stoi(d.substr(6));
+    }
     cls->template_params = std::move(template_params);
     if (match(TokenKind::PUBLIC_KW)) cls->kind = "Public";
     else if (match(TokenKind::PRIVATE_KW)) cls->kind = "Private";
@@ -454,6 +471,14 @@ void Parser::parse_error_body(ErrorClassDecl& cls) {
 std::unique_ptr<FieldDecl> Parser::parse_field(Access acc) {
     auto f = std::make_unique<FieldDecl>();
     f->access = acc;
+    // $align(N): explicit member alignment (SIMD vectors, DMA descriptors,
+    // hardware register blocks).
+    if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "align") {
+        advance(); advance();
+        expect(TokenKind::LPAREN, "(");
+        f->align = std::stoi(expect(TokenKind::INT_LIT, "alignment").text);
+        expect(TokenKind::RPAREN, ")");
+    }
     if (match(TokenKind::SIGNAL_KW)) {          // signal name: Type
         f->is_signal = true;
         f->name = expect_ident("signal name").text;

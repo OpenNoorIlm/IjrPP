@@ -133,41 +133,24 @@ Token Lexer::lex_op() {
             }
             return make(TokenKind::DOT,".",ln,cl);
         case '@': return make(TokenKind::AT,"@",ln,cl);
-        case '$':
+        case '$': {
             if (n == '$') { advance(); return make(TokenKind::DOLLAR_DOLLAR,"$$",ln,cl); }
             if (n == 'b' && peek(1) == '\'') {
                 advance(); advance();
                 return make(TokenKind::BIT_WIDTH,"$b'",ln,cl);
             }
-            if (n == 'b' && isalpha((unsigned char)peek(1))) {
-                // $balloc
-                std::string w; w += advance(); w += advance(); // 'b'
-                while (!eof() && isalpha((unsigned char)peek())) w += advance();
-                if (w == "balloc") return make(TokenKind::DOLLAR_BALLOC,"$balloc",ln,cl);
-                return make(TokenKind::DOLLAR,"$",ln,cl);
-            }
-            if (n == 'a' && isalpha((unsigned char)peek(1))) {
-                // $alloc
-                std::string w; w += advance(); w += advance(); // 'a'
-                while (!eof() && isalpha((unsigned char)peek())) w += advance();
-                if (w == "alloc") return make(TokenKind::DOLLAR_ALLOC,"$alloc",ln,cl);
-                return make(TokenKind::DOLLAR,"$",ln,cl);
-            }
-            if (n == 'm') {
-                // $move
-                std::string w; w += advance(); w += advance(); // 'm'
-                while (!eof() && isalpha((unsigned char)peek())) w += advance();
-                if (w == "move") return make(TokenKind::DOLLAR_MOVE,"$move",ln,cl);
-                return make(TokenKind::DOLLAR,"$",ln,cl);
-            }
-            if (n == 'c') {
-                // $const
-                std::string w; w += advance(); w += advance(); // 'c'
-                while (!eof() && isalpha((unsigned char)peek())) w += advance();
-                if (w == "const") return make(TokenKind::DOLLAR_CONST,"$const",ln,cl);
-                return make(TokenKind::DOLLAR,"$",ln,cl);
-            }
+            // Known $-words get their own token. Read the word without
+            // consuming it, so unknown decorators ($align, $packed, $lane,
+            // $volatile, ...) stay DOLLAR + IDENT for the parser.
+            std::string w;
+            for (int k = 0; isalpha((unsigned char)peek(k)); k++) w += peek(k);
+            auto consume = [&]() { for (size_t i = 0; i < w.size(); i++) advance(); };
+            if (w == "balloc") { consume(); return make(TokenKind::DOLLAR_BALLOC,"$balloc",ln,cl); }
+            if (w == "alloc")  { consume(); return make(TokenKind::DOLLAR_ALLOC,"$alloc",ln,cl); }
+            if (w == "move")   { consume(); return make(TokenKind::DOLLAR_MOVE,"$move",ln,cl); }
+            if (w == "const")  { consume(); return make(TokenKind::DOLLAR_CONST,"$const",ln,cl); }
             return make(TokenKind::DOLLAR,"$",ln,cl);
+        }
         case '#':
             if (n == 'e') {
                 advance(); std::string w = "e";

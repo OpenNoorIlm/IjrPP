@@ -449,6 +449,21 @@ $move class Buffer():
 - `$alloc` - lazy singleton; `$alloc(end="del")` deletes it at exit
 - `$move` - emits default move constructor/assignment
 - `$SIMD` - marks a class/function as SIMD-oriented
+- `$packed` - no padding between class members (binary formats, hardware descriptors)
+- `$align(N)` - align a class (whole object) or a field to N bytes (SIMD vectors, DMA, cache lines)
+
+Layout queries are compile-time, matching the compiled representation:
+`sizeof(T)`, `alignof(T)`, `offsetof(T, field)`.
+
+```ijr
+$packed class Header():
+    Public int magic = 0
+    Public bool flag = false
+
+$align(64) class CacheLine():
+    Public int value = 0
+    $align(16) int vector = 0
+```
 
 Meta annotations such as `@inline`, `@nodiscard`, `@deprecated`, `@noexcept`,
 `@pure`, `@constexpr` are accepted on declarations.

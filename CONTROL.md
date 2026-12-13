@@ -35,10 +35,10 @@ These five rules decide every feature question for the language:
 | fixed-width integers, big integers | have (`b'8..64`, `IjrBig`) |
 | function pointers | have (`func(int) -> int`) |
 | variadic user functions | planned |
-| bitfields | planned |
+| bitfields | planned (`$bits(n)` on fields) |
 | atomics, fences | planned (`$atomic`, `$fence`) |
 | `restrict` / noalias | planned (`$restrict`) |
-| alignment, packing, offsetof | planned (`$align(n)`, `$packed`, `alignof`) |
+| alignment, packing, offsetof | done (`$align(n)` on classes/fields, `$packed`, `sizeof`/`alignof`/`offsetof`) |
 | `goto` / computed goto | planned (`$goto`) |
 | preprocessor | replaced by modules (by design) |
 | `setjmp`/`longjmp` | replaced by error values (by design) |
@@ -84,7 +84,9 @@ registration in IjrSDK and callbacks everywhere.
 
 **P2 - memory and layout control.** Pointer arithmetic and casts, `$align`,
 `$packed`, `alignof`/`offsetof`, bitfields, `$section`, `$export`. This is
-what drivers, allocators and binary formats need.
+what drivers, allocators and binary formats need. *Started: `$align(n)` on
+classes and fields, `$packed`, and `sizeof`/`alignof`/`offsetof` work
+(tests/grammar/layout.ijr).*
 
 **P3 - concurrency and hardware.** `$atomic` operations, `$fence`, `$thread`,
 direct `$syscall`. The primitive set an OS or driver needs.

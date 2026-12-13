@@ -1,0 +1,24 @@
+` $align / $packed - explicit memory layout control.
+` Layout queries (sizeof/alignof/offsetof) are compile-time: they describe
+` the compiled representation, so the interpreter has no C memory layout.
+include <cstdint>
+
+$packed class Packed():
+    Public bool flag = false
+    Public int value = 0
+
+$align(16) class Aligned():
+    Public int x = 0
+
+class FieldAlign():
+    Public bool head = false
+    $align(64) int line = 0
+
+func main() -> int:
+    if int(offsetof(Packed, value)) != 1: return 1
+    if int(sizeof(Packed)) != 5: return 2
+    if int(alignof(Aligned)) != 16: return 3
+    if int(offsetof(FieldAlign, line)) != 64: return 4
+    Aligned a
+    if uintptr_t(&a) % uintptr_t(16) != 0: return 5
+    return 0

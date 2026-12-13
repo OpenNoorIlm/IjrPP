@@ -360,7 +360,10 @@ void CodeGen::emit_class(ClassDecl& c) {
     }
     if (!c.template_params.empty())
         out << template_str(c.template_params) << "\n";
-    out << "struct " << c.name << inherit << " {\n";
+    std::string layout;
+    if (c.align > 0) layout += " alignas(" + std::to_string(c.align) + ")";
+    if (c.packed) layout += " __attribute__((packed))";
+    out << "struct" << layout << " " << c.name << inherit << " {\n";
     indent = 1;
     for (auto& f : c.fields) {
         if (f->is_signal) {
@@ -368,7 +371,8 @@ void CodeGen::emit_class(ClassDecl& c) {
             line("ijr::Signal<" + t + "> " + f->name + ";");
             continue;
         }
-        line((f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, true) : "") + ";");
+        std::string al = f->align > 0 ? "alignas(" + std::to_string(f->align) + ") " : std::string();
+        line(al + (f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, true) : "") + ";");
     }
     // properties: getter + setter + a transparent proxy member.
     for (auto& pr : c.props) {

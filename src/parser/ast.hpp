@@ -184,6 +184,7 @@ struct FieldDecl {
     std::string name;
     ExprPtr init;
     bool is_signal = false;         // signal field -> ijr::Signal<T>
+    int align = 0;                  // $align(N): alignment in bytes (0 = natural)
     void dump(int d) const;
 };
 
@@ -203,6 +204,8 @@ struct ClassDecl {
     std::vector<std::string> inherits; // inherits: A, B (multiple base types)
     TypeNode output;                  // -> type (optional)
     std::vector<std::string> decorators; // $alloc / $balloc / $ (from $$)
+    bool packed = false;              // $packed: no padding between members
+    int align = 0;                    // $align(N): class alignment in bytes
     std::vector<TemplateParam> template_params; // temp@type[T] / temp@int[N]
     std::vector<std::unique_ptr<FuncDecl>> funcs;
     std::vector<std::unique_ptr<FieldDecl>> fields;

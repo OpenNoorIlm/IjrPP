@@ -140,7 +140,7 @@ void SemanticChecker::check_class(ClassDecl& c) {
     for (auto& d : c.decorators) {
         if (d == "balloc") has_balloc = true;
         else if (d == "alloc" || d.rfind("alloc(", 0) == 0) has_alloc = true;
-        else if (d != "$" && d != "move" && d != "simd") throw std::runtime_error("unknown $-decorator on class '" + c.name + "'");
+        else if (d != "$" && d != "move" && d != "simd" && d != "packed" && d.rfind("align(", 0) != 0) throw std::runtime_error("unknown $-decorator on class '" + c.name + "'");
     }
     if (has_balloc && has_alloc)
         throw std::runtime_error("$balloc and $alloc are mutually exclusive on class '" + c.name + "'");
