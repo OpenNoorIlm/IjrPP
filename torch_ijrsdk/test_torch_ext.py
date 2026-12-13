@@ -57,6 +57,14 @@ def main():
     torch.ops.torch_ijrsdk.scale(u, 3.0).sum().backward()
     if not torch.equal(u.grad, torch.tensor([3.0, 3.0])): return 11
 
+    # the nn layers on top of the ops
+    from torch_ijrsdk import nn
+    net = nn.MLP([4, 8, 2])
+    out = net(torch.randn(3, 4))
+    if tuple(out.shape) != (3, 2): return 12
+    out.sum().backward()
+    if net.layers[0].w.grad is None: return 13
+
     print("torch ext ok (abi", torch_ijrsdk.ABI_VERSION, ")")
     return 0
 

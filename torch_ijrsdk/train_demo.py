@@ -13,6 +13,7 @@ import sys
 import torch
 
 import torch_ijrsdk
+from torch_ijrsdk import nn
 
 torch_ijrsdk.register()
 
@@ -24,19 +25,9 @@ if use_gpu:
 print("backend:", "gpu" if torch_ijrsdk.backend() == 1 else "cpu")
 
 
-class Net(torch.nn.Module):
+class Net(nn.MLP):
     def __init__(self):
-        super().__init__()
-        self.w1 = torch.nn.Parameter(torch.randn(2, 8) * 0.5)
-        self.b1 = torch.nn.Parameter(torch.zeros(8))
-        self.w2 = torch.nn.Parameter(torch.randn(8, 2) * 0.5)
-        self.b2 = torch.nn.Parameter(torch.zeros(2))
-
-    def forward(self, x):
-        h = torch.ops.torch_ijrsdk.matmul(x, self.w1) + self.b1
-        h = torch.ops.torch_ijrsdk.relu(h)
-        z = torch.ops.torch_ijrsdk.matmul(h, self.w2) + self.b2
-        return torch.log_softmax(z, dim=1)
+        super().__init__([2, 8, 2])
 
 
 x = torch.tensor([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])

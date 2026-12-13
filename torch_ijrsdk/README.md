@@ -1,0 +1,73 @@
+# torch_ijrsdk
+
+A PyTorch backend extension over **IjrSDK** - the AI-compute SDK written in
+Ijr++ that replaces Vulkan at the API layer and drives CPUs, SIMD and AMD
+GPUs directly (no Vulkan, no ROCm, no CUDA).
+
+Torch stays Torch. The compute of selected ops is dispatched to
+`libijrsdk.so`, a shared library built from `bridge.ijr` (Ijr++ source,
+C ABI). Torch keeps autograd, optimizers, data loading and everything else.
+
+```
+Python / Torch  ->  torch_ijrsdk ops  ->  libijrsdk.so (Ijr)  ->  IjrSDK
+                                                                  |  CPU / SIMD
+                                                                  |  AMD GPU (amdgpu driver)
+```
+
+## Build
+
+```
+make torchsdk-bridge     # build libijrsdk.so and run the ctypes test
+make torch-ext-test      # the Torch-side ops (needs PyTorch: .venv)
+```
+
+The library is built with:
+
+```
+./ijr-compile torch_ijrsdk/bridge.ijr -o torch_ijrsdk/libijrsdk.so \
+    --module-path sdk -Xcc -fPIC -Xcc -I/usr/include/libdrm --link -shared
+```
+
+## Use
+
+```python
+import torch
+import torch_ijrsdk
+
+torch_ijrsdk.register()          # register the ops
+torch_ijrsdk.set_backend(1)       # 0 = CPU (default), 1 = AMD GPU
+
+x = torch.randn(4, 2)
+w = torch.randn(2, 8, requires_grad=True)
+h = torch.ops.torch_ijrsdk.relu(torch.ops.torch_ijrsdk.matmul(x, w))
+h.sum().backward()
+```
+
+Or the layers:
+
+```python
+from torch_ijrsdk import nn
+net = nn.MLP([2, 8, 2])
+loss = torch.nn.CrossEntropyLoss()(net(x), y)
+loss.backward()
+```
+
+## Ops
+
+| op | forward | backward |
+| --- | --- | --- |
+| `matmul(a, b)` | IjrSDK | IjrSDK (both operands) |
+| `vecadd(a, b)` | IjrSDK | trivial |
+| `relu(a)` | IjrSDK | mask |
+| `scale(a, s)` | IjrSDK | `s * g` |
+| `softmax(a)` | IjrSDK | in Torch |
+
+## Demos
+
+```
+python -m torch_ijrsdk.train_demo          # XOR MLP, CPU
+python -m torch_ijrsdk.train_demo --gpu    # the same compute on the AMD GPU
+```
+
+The SDK kernels behind the ops are pure Ijr++ (`sdk/`), lowered to GCN ISA
+by the Ijr++ compiler for the GPU.
