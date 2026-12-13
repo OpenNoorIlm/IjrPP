@@ -1571,7 +1571,7 @@ bool isMulIdents(const Expr* e, const std::string& x, const std::string& y) {
 //  Elementwise kernels: c[i] = f(a[i], b[i], s)
 // ============================================================
 
-enum class GpuOp { Copy, Add, MulScalar, Relu, LaneFloat, Popc, Clz, Ctz };
+enum class GpuOp { Copy, Add, MulScalar, Relu, LaneFloat, AddLane, MulLane, Popc, Clz, Ctz };
 
 struct GpuPlan {
     GpuOp op = GpuOp::Copy;
@@ -1612,15 +1612,27 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
         return false;
     };
     std::string x, y;
+    auto isLaneFloat = [&](const Expr* e) -> bool {
+        auto* cl = dynamic_cast<const CallExpr*>(e);
+        if (!cl || cl->args.size() != 1 || !sameIdent(cl->callee.get(), "float")) return false;
+        auto* mod = asBin(cl->args[0].get(), BinOp::Mod);
+        if (!mod || !sameIdent(mod->l.get(), idx)) return false;
+        auto* n = dynamic_cast<const IntLit*>(mod->r.get());
+        return n && n->value == 64;
+    };
 
     if (auto* bin = dynamic_cast<BinaryExpr*>(as->value.get())) {
         if (bin->op == BinOp::Add) {
+            if (arrIndex(bin->l.get(), x) && isLaneFloat(bin->r.get())) { plan.op = GpuOp::AddLane; return true; }
+            if (isLaneFloat(bin->l.get()) && arrIndex(bin->r.get(), x)) { plan.op = GpuOp::AddLane; return true; }
             if (!arrIndex(bin->l.get(), x) || !arrIndex(bin->r.get(), y)) return false;
             plan.op = GpuOp::Add;
             plan.usesB = true;
             return true;
         }
         if (bin->op == BinOp::Mul) {
+            if (arrIndex(bin->l.get(), x) && isLaneFloat(bin->r.get())) { plan.op = GpuOp::MulLane; return true; }
+            if (isLaneFloat(bin->l.get()) && arrIndex(bin->r.get(), x)) { plan.op = GpuOp::MulLane; return true; }
             auto* sl = dynamic_cast<IdentExpr*>(bin->l.get());
             auto* sr = dynamic_cast<IdentExpr*>(bin->r.get());
             if (arrIndex(bin->l.get(), x) && sr && inList(sr->name, floats)) {
@@ -2009,6 +2021,14 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
         g.emit(0x02020000);
     }
     g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    if (plan.op == GpuOp::AddLane || plan.op == GpuOp::MulLane) {
+        g.emit(0x20040082, "v_lshrrev_b32 v2, 2, v0");   // byte offset -> lane id
+        g.emit(0x7E040D02, "v_cvt_f32_u32 v2, v2");
+        if (plan.op == GpuOp::AddLane)
+            g.emit(0x02020501, "v_add_f32 v1, v1, v2");
+        else
+            g.emit(0x0A020501, "v_mul_f32 v1, v1, v2");
+    }
     if (plan.op == GpuOp::Popc || plan.op == GpuOp::Clz || plan.op == GpuOp::Ctz) {
         g.emit(0x7E041101, "v_cvt_i32_f32 v2, v1");
         if (plan.op == GpuOp::Popc) {
@@ -2027,6 +2047,7 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
         case GpuOp::Add: g.emit(0x02020501, "v_add_f32 v1, v1, v2"); break;
         case GpuOp::MulScalar: g.emit(0x0A020206, "v_mul_f32 v1, s6, v1"); break;
         case GpuOp::Relu: g.emit(0x16020280, "v_max_f32 v1, 0, v1"); break;
+        case GpuOp::AddLane: case GpuOp::MulLane: break;
         case GpuOp::Popc: case GpuOp::Clz: case GpuOp::Ctz: break;
     }
     g.emit(0xDC708000, "global_store_dword v0, v1, s[4:5]");

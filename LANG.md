@@ -217,6 +217,10 @@ On the CPU lanes run sequentially and `local[T]` is per-invocation scratch,
 so cross-lane reads only see the default value; the GPU backend is where
 lanes really exchange data.
 
+`float($lane)` can also be a term in elementwise kernels
+(`c[i] = a[i] + float($lane)`, `c[i] = a[i] * float($lane)`) - the GPU
+lowering computes the lane id in a register instead of a constant.
+
 Reassignment uses `=`:
 
 ```ijr
