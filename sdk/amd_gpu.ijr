@@ -212,7 +212,7 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     else if kind == "matmul":
         at.x0 = args[0]   ` inner
         at.x1 = args[1]   ` cols
-        at.x2 = args[2]   ` row (re-patched per dispatch)
+        at.x2 = args[2]   ` rows
         shader = Isa_matmul(at)
     else if kind == "sum":
         at.scalar = args[0]   ` element count
@@ -285,15 +285,8 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     int boList = 0
     memcpy(&boList, &bolist, 4)
 
-    ` ---- submit: one dispatch per row for matmul ----
-    int passes = 1
-    if kind == "matmul":
-        passes = args[2]
-    for (int pass = 0; pass < passes; pass++):
-        if kind == "matmul":
-            at.x2 = pass
-            shader = Isa_matmul(at)
-            memcpy(shMap, &shader[0], shader.size() * 4)
+    ` ---- submit: one dispatch for everything (matmul loops rows on the GPU) ----
+    for (int pass = 0; pass < 1; pass++):
         ` ---- submit ----
         drm_amdgpu_cs_chunk_ib ibdata
         memset(&ibdata, 0, sizeof(ibdata))

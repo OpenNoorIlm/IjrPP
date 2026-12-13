@@ -1676,14 +1676,15 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
 }
 
 // ============================================================
-//  Matmul: one dispatch per row of C, one lane per column.
+//  Matmul: one dispatch for the whole matrix, one lane per column.
 //    $kernel func matmul(array[float](a), array[float](b),
 //                        ref array[float](c), int(inner), int(cols),
-//                        int(row), int(i)) -> nothing:
-//        float acc = 0.0
-//        for (int k = 0; k < inner; k++):
-//            acc = acc + a[row * inner + k] * b[k * cols + i]
-//        c[row * cols + i] = acc
+//                        int(rows), int(i)) -> nothing:
+//        for (int r = 0; r < rows; r++):
+//            float acc = 0.0
+//            for (int k = 0; k < inner; k++):
+//                acc = acc + a[r * inner + k] * b[k * cols + i]
+//            c[r * cols + i] = acc
 // ============================================================
 
 struct MatmulPlan {};
@@ -1698,15 +1699,22 @@ bool matchMatmul(FuncDecl& f) {
     }
     if (ar.size() != 3 || in.size() != 4) return false;
     const std::string& A = ar[0], B = ar[1], C = ar[2];
-    const std::string& inner = in[0], cols = in[1], row = in[2], i = in[3];
-    if (f.body.size() != 3) return false;
+    const std::string& inner = in[0], cols = in[1], rows = in[2], i = in[3];
+    if (f.body.size() != 1) return false;
 
-    auto* acc = dynamic_cast<VarDecl*>(f.body[0].get());
+    auto* rf = dynamic_cast<ForStmt*>(f.body[0].get());
+    if (!rf || !rf->init || rf->init->name != "r" || rf->inc_op != IncOp::Inc) return false;
+    if (!rf->init->init || !dynamic_cast<const IntLit*>(rf->init->init.get())) return false;
+    auto* rcond = asBin(rf->cond.get(), BinOp::Lt);
+    if (!rcond || !sameIdent(rcond->l.get(), "r") || !sameIdent(rcond->r.get(), rows)) return false;
+    if (rf->body.size() != 3) return false;
+
+    auto* acc = dynamic_cast<VarDecl*>(rf->body[0].get());
     if (!acc || acc->name != "acc" || !acc->init) return false;
     auto* zero = dynamic_cast<const FloatLit*>(acc->init.get());
     if (!zero || zero->value != 0.0) return false;
 
-    auto* fs = dynamic_cast<ForStmt*>(f.body[1].get());
+    auto* fs = dynamic_cast<ForStmt*>(rf->body[1].get());
     if (!fs || !fs->init || fs->init->name != "k" || fs->inc_op != IncOp::Inc) return false;
     if (!fs->init->init || !dynamic_cast<const IntLit*>(fs->init->init.get())) return false;
     auto* cond = asBin(fs->cond.get(), BinOp::Lt);
@@ -1723,20 +1731,20 @@ bool matchMatmul(FuncDecl& f) {
     auto* ia = asIndex(mul->l.get(), A);
     if (!ia) return false;
     auto* iaIdx = asBin(ia->index.get(), BinOp::Add);
-    if (!iaIdx || !isMulIdents(iaIdx->l.get(), row, inner) || !sameIdent(iaIdx->r.get(), "k")) return false;
+    if (!iaIdx || !isMulIdents(iaIdx->l.get(), "r", inner) || !sameIdent(iaIdx->r.get(), "k")) return false;
     auto* ib = asIndex(mul->r.get(), B);
     if (!ib) return false;
     auto* ibIdx = asBin(ib->index.get(), BinOp::Add);
     if (!ibIdx || !isMulIdents(ibIdx->l.get(), "k", cols) || !sameIdent(ibIdx->r.get(), i)) return false;
 
-    auto* es3 = dynamic_cast<ExprStmt*>(f.body[2].get());
+    auto* es3 = dynamic_cast<ExprStmt*>(rf->body[2].get());
     if (!es3 || !es3->expr) return false;
     auto* as3 = dynamic_cast<AssignExpr*>(es3->expr.get());
     if (!as3 || !sameIdent(as3->value.get(), "acc")) return false;
     auto* ic = asIndex(as3->target.get(), C);
     if (!ic) return false;
     auto* icIdx = asBin(ic->index.get(), BinOp::Add);
-    if (!icIdx || !isMulIdents(icIdx->l.get(), row, cols) || !sameIdent(icIdx->r.get(), i)) return false;
+    if (!icIdx || !isMulIdents(icIdx->l.get(), "r", cols) || !sameIdent(icIdx->r.get(), i)) return false;
     return true;
 }
 
@@ -2028,14 +2036,14 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
 }
 
 void buildMatmul(GpuAsm& g) {
-    // s[0:1]=a, s[2:3]=b, s[4:5]=c, s6=inner, s7=cols, s8=row.
-    // v0 = lane*4, v1 = acc, v2 = k left, v3 = a offset, v4 = b offset,
-    // v5/v6 = loaded values, v7 = cols*4.
+    // s[0:1]=a, s[2:3]=b, s[4:5]=c, s6=inner, s7=cols, s8=rows, s9=row counter.
+    // v0 = lane*4, v1 = acc, v2 = k left, v3 = offset, v4 = b offset,
+    // v5/v6 = loaded values (v5 also stages the row), v7 = cols*4.
     for (int s = 0; s < 9; ++s) {
         static const char* notes[9] = {
             "s_mov_b32 s0, a_lo", "s_mov_b32 s1, a_hi", "s_mov_b32 s2, b_lo",
             "s_mov_b32 s3, b_hi", "s_mov_b32 s4, c_lo", "s_mov_b32 s5, c_hi",
-            "s_mov_b32 s6, inner", "s_mov_b32 s7, cols", "s_mov_b32 s8, row",
+            "s_mov_b32 s6, inner", "s_mov_b32 s7, cols", "s_mov_b32 s8, rows",
         };
         static const char* ops[9] = {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "x0", "x1", "x2"};
         g.emit(0xBE8000FFu | (unsigned(s) << 16), notes[s]);
@@ -2047,16 +2055,18 @@ void buildMatmul(GpuAsm& g) {
     g.emit(0xD28D0000, "v_mbcnt_hi_u32_b32 v0, -1, v0");
     g.emit(0x000200C1);
     g.emit(0x24000082, "v_lshlrev_b32 v0, 2, v0");
-    g.emit(0x7E040206, "v_mov_b32 v2, s6");            // k left = inner
     g.emit(0x7E0E0207, "v_mov_b32 v7, s7");
     g.emit(0x240E0E82, "v_lshlrev_b32 v7, 2, v7");     // cols*4
-    g.emit(0x7E060208, "v_mov_b32 v3, s8");
-    g.emit(0x10060606, "v_mul_u32_u24 v3, s6, v3");     // row*inner
+    g.emit(0xBE890080, "s_mov_b32 s9, 0");             // r = 0
+    g.label("rowloop");
+    g.emit(0x7E020280, "v_mov_b32 v1, 0");             // acc
+    g.emit(0x7E040206, "v_mov_b32 v2, s6");            // k left = inner
+    g.emit(0x7E0A0209, "v_mov_b32 v5, s9");
+    g.emit(0x10060A06, "v_mul_u32_u24 v3, s6, v5");    // r*inner
     g.emit(0x24060682, "v_lshlrev_b32 v3, 2, v3");     // a offset bytes
     g.emit(0x7E080300, "v_mov_b32 v4, v0");            // b offset = lane*4
-    g.emit(0x7E020280, "v_mov_b32 v1, 0");             // acc
     g.emit(0xBF068006, "s_cmp_eq_u32 s6, 0");
-    g.branch(0xBF850000, "s_cbranch_scc1 done", "done");
+    g.branch(0xBF850000, "s_cbranch_scc1 kdone", "kdone");
     g.label("kloop");
     g.emit(0xDC508000, "global_load_dword v5, v3, s[0:1]");
     g.emit(0x05000003);
@@ -2071,14 +2081,17 @@ void buildMatmul(GpuAsm& g) {
     g.emit(0x00010302);
     g.emit(0x7D9A0480, "v_cmp_ne_u32 vcc, 0, v2");
     g.branch(0xBF870000, "s_cbranch_vccnz kloop", "kloop");
-    g.label("done");
-    g.emit(0x7E060208, "v_mov_b32 v3, s8");
-    g.emit(0x10060607, "v_mul_u32_u24 v3, s7, v3");     // row*cols
+    g.label("kdone");
+    g.emit(0x7E0A0209, "v_mov_b32 v5, s9");
+    g.emit(0x10060A07, "v_mul_u32_u24 v3, s7, v5");    // r*cols
     g.emit(0x24060682, "v_lshlrev_b32 v3, 2, v3");
     g.emit(0x68060700, "v_add_u32 v3, v0, v3");
     g.emit(0xDC708000, "global_store_dword v3, v1, s[4:5]");
     g.emit(0x00040103);
     g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0x80098109, "s_add_u32 s9, s9, 1");
+    g.emit(0xBF0A0809, "s_cmp_lt_u32 s9, s8");
+    g.branch(0xBF850000, "s_cbranch_scc1 rowloop", "rowloop");
     g.emit(0xBF810000, "s_endpgm");
     g.resolve();
 }
