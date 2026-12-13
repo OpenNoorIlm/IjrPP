@@ -95,22 +95,30 @@
   },
   "variable": {
     "prefix": "var",
-    "body": ["${1:name} := ${0:value}"],
+    "body": [
+      "${1:name} := ${0:value}"
+    ],
     "description": "Inferred variable"
   },
   "typed variable": {
     "prefix": "vart",
-    "body": ["${1:int} ${2:name} = ${0:value}"],
+    "body": [
+      "${1:int} ${2:name} = ${0:value}"
+    ],
     "description": "Typed variable"
   },
   "import": {
     "prefix": "import",
-    "body": ["import ${1:ijr}::${0:module}"],
+    "body": [
+      "import ${1:ijr}::${0:module}"
+    ],
     "description": "Import a module"
   },
   "include": {
     "prefix": "include",
-    "body": ["include <${0:header}>"],
+    "body": [
+      "include <${0:header}>"
+    ],
     "description": "C/C++ include pass-through"
   },
   "risk try": {
@@ -125,7 +133,9 @@
   },
   "else arm": {
     "prefix": "elsearm",
-    "body": ["${1:expr} else (${0:return -1})"],
+    "body": [
+      "${1:expr} else (${0:return -1})"
+    ],
     "description": "Exception fallback arm"
   },
   "property": {
@@ -138,7 +148,9 @@
   },
   "signal": {
     "prefix": "signal",
-    "body": ["signal ${1:clicked}: ${2:int}"],
+    "body": [
+      "signal ${1:clicked}: ${2:int}"
+    ],
     "description": "Signal field"
   },
   "generic class": {
@@ -183,12 +195,43 @@
   },
   "print": {
     "prefix": "printl",
-    "body": ["printl(${0:value})"],
+    "body": [
+      "printl(${0:value})"
+    ],
     "description": "Print with newline"
   },
   "input": {
     "prefix": "input",
-    "body": ["${1:int} ${2:a} = input_int(\"${3:a = }\")"],
+    "body": [
+      "${1:int} ${2:a} = input_int(\"${3:a = }\")"
+    ],
     "description": "Read input from the user"
+  },
+  "gpu kernel": {
+    "prefix": "kernel",
+    "body": [
+      "\\$kernel func ${1:name}(array[float](${2:a}), ref array[float](${3:c}), int(${4:i})) -> nothing:",
+      "    ${5:c[i] = a[i]}"
+    ],
+    "description": "GPU kernel (ordinary Ijr function on CPU/SIMD)"
+  },
+  "workgroup kernel": {
+    "prefix": "workgroup",
+    "body": [
+      "\\$kernel func ${1:name}(array[float](${2:a}), ref array[float](${3:c}), int(${4:i})) -> nothing:",
+      "    local[float] ${5:tile}",
+      "    ${5:tile}.resize(64)",
+      "    ${5:tile}[\\$lane] = ${2:a}[${4:i}]",
+      "    barrier()",
+      "    ${3:c}[${4:i}] = ${5:tile}[63 - \\$lane]"
+    ],
+    "description": "Workgroup kernel: shared LDS memory, $lane and barrier()"
+  },
+  "function value": {
+    "prefix": "functype",
+    "body": [
+      "func(${1:int}) -> ${2:int} ${3:f} = ${4:|x| x}"
+    ],
+    "description": "A function value with an explicit type"
   }
 }

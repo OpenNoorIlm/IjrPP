@@ -18,3 +18,10 @@
 - Initial release: syntax highlighting, snippets, completion, hover,
   run/check/compile buttons, diagnostics on save and runtime configuration.
 - Supports VS Code and VS Code Insiders.
+
+## 0.7.0
+
+- Grammar for the new language features: `local[T]` types, the `func(...) -> T`
+  function type, and the `exp` / `barrier` builtins.
+- New snippets: GPU `$kernel`, workgroup kernel (`local`, `$lane`, `barrier`),
+  and function values.

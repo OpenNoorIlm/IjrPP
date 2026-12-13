@@ -273,12 +273,12 @@ const KEYWORDS = [
 
 const TYPES = [
     'int', 'float', 'str', 'bool', 'void', 'nothing', 'auto', 'array', 'Dyn',
-    'Any', 'IjrBig', 'SIMD'
+    'Any', 'IjrBig', 'SIMD', 'local'
 ];
 
 const BUILTINS = [
     'print', 'printl', 'input', 'inputl', 'input_int', 'input_float',
-    'str', 'int', 'float', 'bool'
+    'str', 'int', 'float', 'bool', 'exp', 'barrier'
 ];
 
 function snippetItem(label, body, detail) {
