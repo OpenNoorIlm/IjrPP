@@ -3,6 +3,34 @@
 All notable changes to Ijr++ are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.7.0] - 2026-12-13
+
+### Added
+- Function values: `func(int) -> int` is a first-class type (parameters,
+  variables, class fields, generic arguments). Lambdas and named functions
+  can be passed and stored as values.
+- GPU kernel language: `$kernel`, `$lane`, `local[T]` workgroup memory,
+  `barrier()` and the `exp()` builtin. Kernels stay normal functions on the
+  CPU/SIMD/interpreter backends.
+- Hex integer literals (`0xDEAD`).
+- Layout control: `$align(N)` on classes and fields, `$packed` classes and
+  `$bits(N)` bitfields, plus the compile-time queries `sizeof`, `alignof`
+  and `offsetof`.
+- IjrSDK (`sdk/`): the Device/Tensor AI-compute API with cpu, simd, hybrid
+  and gpu backends, memory and cache controls (`sdk/memory.ijr`), and the
+  `ai_1k` demo running in all four modes.
+- AMD GPU backend in Ijr++ over the amdgpu kernel driver (no Vulkan, no
+  ROCm): PM4 submission, GTT/VRAM memory domains, and compiler-lowered
+  kernels (vecadd, copy, relu, scale, reverse, softmax, lane, matmul).
+
+### Changed
+- VS Code extension 0.7.0: grammar, completions and snippets for the new
+  features.
+
+### Fixed
+- Lexer: unknown `$`-words stay `$` + identifier instead of being swallowed
+  by the `$alloc`/`$balloc`/`$move`/`$const` lookahead.
+
 ## [0.6.0] - 2026-12
 
 ### Added
