@@ -328,7 +328,7 @@ void print_usage() {
         "usage: ijr-parse  [--dump-ast|--check|--emit-cpp|--resolve|--internal-error|--external-error] <file.ijr>\n"
         "       ijr-interpreter [--run] <file.ijr> [args...]   run without g++ (fast debugging)\n"
         "       ijr-interpreter --repl                        interactive interpreter\n"
-        "       ijr-compile compile <input.ijr> [--internal-error] [-o out] [-O0..-O3] [--native] [--debug] [--fast] [--no-cache] [--keep-cpp] [-Xcc <g++ flag>] [--link <linker flag>] [--simd-sdk <amd|intel|riscv|arm|none>]\n"
+        "       ijr-compile compile <input.ijr> [--internal-error] [-o out] [-O0..-O3] [--native] [--debug] [--fast] [--no-cache] [--keep-cpp] [-Xcc <g++ flag>] [--link <linker flag>] [--simd-sdk <amd|intel|riscv|arm|none>] [--module-path <dir>]\n"
         "       ijr-compile compile <input.ijr> --qt-project [--inbuilt-qt|--outbuild-qt] [--qt-folder <Qt dir>] [--qt-version 5|6] [--qt-name <name>] [--qt-console] [--qt-qml] [--release|--debug] [-o out]\n"
         "       ijr-compile compile <input.ijr> --cmake [-o dir]   emit a CMake project instead of building\n"
         "       ijr-compile test    <input.ijr> <test.rsijr> [--internal-error] [--external-error]\n"

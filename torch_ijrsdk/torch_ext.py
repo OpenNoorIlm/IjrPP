@@ -57,6 +57,24 @@ class IjrVecadd(torch.autograd.Function):
         return g, g
 
 
+class IjrMul(torch.autograd.Function):
+    """a * b computed by IjrSDK; backward is g*b and g*a through the same op."""
+
+    @staticmethod
+    def forward(ctx, a, b):
+        import torch_ijrsdk as ti
+        ctx.save_for_backward(a, b)
+        return _flat(ti.mul(a.contiguous(), b.contiguous(), a.numel()), a.shape)
+
+    @staticmethod
+    def backward(ctx, g):
+        a, b = ctx.saved_tensors
+        gc = g.contiguous()
+        da = torch.ops.torch_ijrsdk.mul(gc, b)
+        db = torch.ops.torch_ijrsdk.mul(gc, a)
+        return da, db
+
+
 class IjrRelu(torch.autograd.Function):
     """max(x, 0) computed by IjrSDK."""
 
@@ -121,11 +139,13 @@ def register():
     lib.define("vecadd(Tensor a, Tensor b) -> Tensor")
     lib.define("softmax(Tensor a) -> Tensor")
     lib.define("relu(Tensor a) -> Tensor")
+    lib.define("mul(Tensor a, Tensor b) -> Tensor")
     lib.define("scale(Tensor a, float s) -> Tensor")
     lib.impl("matmul", IjrMatmul.apply)
     lib.impl("vecadd", IjrVecadd.apply)
     lib.impl("softmax", IjrSoftmax.apply)
     lib.impl("relu", IjrRelu.apply)
+    lib.impl("mul", IjrMul.apply)
     lib.impl("scale", IjrScale.apply)
     _registered = lib
     return lib

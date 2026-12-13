@@ -1590,7 +1590,7 @@ bool isMulIdents(const Expr* e, const std::string& x, const std::string& y) {
 //  Elementwise kernels: c[i] = f(a[i], b[i], s)
 // ============================================================
 
-enum class GpuOp { Copy, Add, MulScalar, Relu, LaneFloat, AddLane, MulLane, Popc, Clz, Ctz };
+enum class GpuOp { Copy, Add, Mul, MulScalar, Relu, LaneFloat, AddLane, MulLane, Popc, Clz, Ctz };
 
 struct GpuPlan {
     GpuOp op = GpuOp::Copy;
@@ -1650,6 +1650,7 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
             return true;
         }
         if (bin->op == BinOp::Mul) {
+            if (arrIndex(bin->l.get(), x) && arrIndex(bin->r.get(), y)) { plan.op = GpuOp::Mul; plan.usesB = true; return true; }
             if (arrIndex(bin->l.get(), x) && isLaneFloat(bin->r.get())) { plan.op = GpuOp::MulLane; return true; }
             if (isLaneFloat(bin->l.get()) && arrIndex(bin->r.get(), x)) { plan.op = GpuOp::MulLane; return true; }
             auto* sl = dynamic_cast<IdentExpr*>(bin->l.get());
@@ -2064,6 +2065,7 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
     switch (plan.op) {
         case GpuOp::Copy: break;
         case GpuOp::Add: g.emit(0x02020501, "v_add_f32 v1, v1, v2"); break;
+        case GpuOp::Mul: g.emit(0x0A020501, "v_mul_f32 v1, v1, v2"); break;
         case GpuOp::MulScalar: g.emit(0x0A020206, "v_mul_f32 v1, s6, v1"); break;
         case GpuOp::Relu: g.emit(0x16020280, "v_max_f32 v1, 0, v1"); break;
         case GpuOp::AddLane: case GpuOp::MulLane: break;

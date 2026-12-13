@@ -101,6 +101,7 @@ class Device():
     Public func(Tensor, Tensor) -> float gpuDot = null
     Public func(Tensor) -> float gpuSum = null
     Public func(Tensor, Tensor) -> Tensor gpuVecadd = null
+    Public func(Tensor, Tensor) -> Tensor gpuMul = null
     Public func(Tensor) -> Tensor gpuRelu = null
     Public func(Tensor, float) -> Tensor gpuScale = null
 
@@ -175,6 +176,18 @@ class Device():
             CpuVecadd(a, b, c)
         else:
             SimdVecadd(a, b, c)
+
+    ` Elementwise product, routed to the GPU backend when it has one.
+    Public func mul(child: self, Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuMul != null:
+                c.copy_from(self.gpuMul(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, a.get(i) * b.get(i))
 
     Public func scale(child: self, Tensor(a), float(s), ref Tensor(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":

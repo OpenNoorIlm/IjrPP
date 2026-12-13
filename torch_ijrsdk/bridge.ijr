@@ -26,6 +26,7 @@ func BridgeDev() -> Device:
     d.gpuVecadd = GpuVecaddT
     d.gpuRelu = GpuReluT
     d.gpuScale = GpuScaleT
+    d.gpuMul = GpuMulT
     return d
 
 func BridgeIn(float*(p), int(n)) -> Tensor:
@@ -70,6 +71,13 @@ $export func ijrsdk_vecadd(float*(a), float*(b), float*(c), int(n)) -> int:
 $export func ijrsdk_softmax(float*(a), float*(c), int(n)) -> int:
     if n < 0: return 1
     Tensor r = BridgeDev().softmax(BridgeIn(a, n))
+    return BridgeOut(r, c, n)
+
+` c = a * b (elementwise), n elements.
+$export func ijrsdk_mul(float*(a), float*(b), float*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor r
+    BridgeDev().mul(BridgeIn(a, n), BridgeIn(b, n), r)
     return BridgeOut(r, c, n)
 
 ` c = max(a, 0), n elements.

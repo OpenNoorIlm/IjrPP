@@ -57,6 +57,12 @@ def main():
     torch.ops.torch_ijrsdk.scale(u, 3.0).sum().backward()
     if not torch.equal(u.grad, torch.tensor([3.0, 3.0])): return 11
 
+    v = torch.tensor([2.0, -3.0], requires_grad=True)
+    q = torch.tensor([4.0, 5.0], requires_grad=True)
+    if close("mul", torch.ops.torch_ijrsdk.mul(v, q), v * q) != 0: return 14
+    torch.ops.torch_ijrsdk.mul(v, q).sum().backward()
+    if not torch.equal(v.grad, q.detach()) or not torch.equal(q.grad, v.detach()): return 15
+
     # the nn layers on top of the ops
     from torch_ijrsdk import nn
     net = nn.MLP([4, 8, 2])

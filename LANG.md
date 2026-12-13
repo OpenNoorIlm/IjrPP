@@ -605,6 +605,10 @@ using @std                      ` namespace shortcut
 - `ijr::` modules are searched in `stdlib/`, `libs/ijr/`, the source
   directory, and installed packages. A module can live in a subdirectory:
   `import ijr::pkg::util` looks for `pkg/util.ijr`.
+- `--module-path <dir>` adds extra module roots (repeatable): for
+  `import ijr::X` each root tries `<dir>/X` and `<dir>/X/X`. This is how a
+  project in another directory imports a module, e.g.
+  `ijr-compile torch/torch_test.ijr --module-path .`.
 - `cpp::` / `c::` imports become C++ includes.
 - `ext::` is also a root (external includes).
 - `include <header>` / `include "header"` at top level passes the include

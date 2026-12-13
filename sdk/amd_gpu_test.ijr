@@ -25,6 +25,12 @@ func main() -> int:
     ` copy: c[i] = a[i]
     if Check("copy", GpuMap("copy", a, b, noargs, 0), a) != 0: return 3
 
+    ` mul: c[i] = a[i] * b[i]
+    array[float] wantMul
+    for (int i = 0; i < 64; i++):
+        wantMul.push_back(a[i] * b[i])
+    if Check("mul", GpuMap("mul", a, b, noargs, 0), wantMul) != 0: return 18
+
     ` relu: c[i] = max(a[i], 0) - feed it negative values
     array[float] neg
     array[float] wantRelu

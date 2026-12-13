@@ -8,6 +8,9 @@ $kernel func copy(array[float](a), ref array[float](c), int(i)) -> nothing:
 $kernel func scale(array[float](a), float(s), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] * s
 
+$kernel func mul(array[float](a), array[float](b), ref array[float](c), int(i)) -> nothing:
+    c[i] = a[i] * b[i]
+
 $kernel func relu(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] > 0.0 ? a[i] : 0.0
 
@@ -77,6 +80,9 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         vecadd(a, b, c, i)
     if c[0] != 4.0 or c[1] != 6.0: return 1
+    for (int i = 0; i < 2; i++):
+        mul(a, b, c, i)
+    if c[0] != 3.0 or c[1] != 8.0: return 17
     for (int i = 0; i < 2; i++):
         scale(a, 2.0, c, i)
     if c[0] != 2.0 or c[1] != 4.0: return 2
