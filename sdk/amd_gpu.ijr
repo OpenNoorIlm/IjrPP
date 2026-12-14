@@ -152,6 +152,10 @@ func Fail() -> array[float]:
     array[float] none
     return none
 
+` The f64 elementwise kinds: each lane owns one double (two dwords).
+func IsF64Kind(str(kind)) -> bool:
+    return kind == "add64" or kind == "mul64" or kind == "sub64"
+
 ` mtype selects the GPU cache policy of the output mapping (0 = default):
 ` AMDGPU_VM_MTYPE_UC (uncached, safe readback), _CC (cache coherent),
 ` _WC (write combined), _NC (non-coherent), _RW (read-write).
@@ -325,6 +329,7 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     int na = inA.size()
     int cap = 64
     if kind == "sum" or kind == "dot": cap = 1024   ` reductions read the whole buffer serially
+    if IsF64Kind(kind): cap = 128                   ` 64 doubles: two dwords per lane
     if na > cap: na = cap
     if upA < 0 and na > 0: memcpy(GpuState::aMap, &inA[0], na * 4)
     int nb = inB.size()
@@ -391,6 +396,12 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     else if kind == "dot":
         at.scalar = args[0]   ` element count
         shader = Isa_dotk(at)
+    else if kind == "add64":
+        shader = Isa_add64(at)
+    else if kind == "mul64":
+        shader = Isa_mul64(at)
+    else if kind == "sub64":
+        shader = Isa_sub64(at)
     else if kind == "popc":
         shader = Isa_popc(at)
     else if kind == "clz":
@@ -554,15 +565,17 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
         printl("dispatch did not complete")
         return Fail()
     array[float] cvec
-    cvec.resize(64)
+    int nout = 64
+    if IsF64Kind(kind): nout = 128   ` 64 doubles, two dwords each
+    cvec.resize(nout)
     if upC >= 0:
         ` the result already lives in caller memory - read it, no copy back
         if upCPtr == null:
             printl("userptr output has no CPU pointer")
             return Fail()
-        memcpy(&cvec[0], upCPtr, 256)
+        memcpy(&cvec[0], upCPtr, nout * 4)
     else:
-        memcpy(&cvec[0], GpuState::outMap, 256)
+        memcpy(&cvec[0], GpuState::outMap, nout * 4)
     return cvec
 
 ` Zero-copy dispatch: A, B and (optionally) the result C come straight from
@@ -618,6 +631,77 @@ func GpuMapUserptr(str(kind), void*(aPtr), int(aBytes), void*(bPtr), int(bBytes)
         if cb > 0:
             memcpy(cPtr, &c[0], cb)
     return c
+
+` f64 elementwise dispatch: the doubles travel as raw dwords (two per
+` element, one element per lane, 64 lanes). Returns 64 doubles.
+func GpuMap64(str(kind), array[double](inA), array[double](inB)) -> array[double]:
+    array[float] af
+    array[float] bf
+    af.resize(inA.size() * 2)
+    bf.resize(inB.size() * 2)
+    if inA.size() > 0:
+        memcpy(&af[0], &inA[0], inA.size() * 8)
+    if inB.size() > 0:
+        memcpy(&bf[0], &inB[0], inB.size() * 8)
+    array[int] noargs
+    array[float] raw = GpuMap(kind, af, bf, noargs, 0)
+    array[double] res
+    res.resize(64)
+    if raw.size() >= 128:
+        memcpy(&res[0], &raw[0], 512)
+    return res
+
+` Tensor-level f64 entry points: one wave of doubles on the GPU.
+func GpuVecadd64T(Tensor64(a), Tensor64(b)) -> Tensor64:
+    if a.size() != b.size():
+        printl("vecadd64: size mismatch")
+        Tensor64 none
+        return none
+    array[double] av
+    array[double] bv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+        bv.push_back(b.get(i))
+    array[double] c = GpuMap64("add64", av, bv)
+    Tensor64 t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuMul64T(Tensor64(a), Tensor64(b)) -> Tensor64:
+    if a.size() != b.size():
+        printl("mul64: size mismatch")
+        Tensor64 none
+        return none
+    array[double] av
+    array[double] bv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+        bv.push_back(b.get(i))
+    array[double] c = GpuMap64("mul64", av, bv)
+    Tensor64 t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuSub64T(Tensor64(a), Tensor64(b)) -> Tensor64:
+    if a.size() != b.size():
+        printl("sub64: size mismatch")
+        Tensor64 none
+        return none
+    array[double] av
+    array[double] bv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+        bv.push_back(b.get(i))
+    array[double] c = GpuMap64("sub64", av, bv)
+    Tensor64 t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
 
 
 ` Tensor-level softmax on the GPU (every lane reduces serially).

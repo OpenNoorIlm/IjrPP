@@ -109,6 +109,18 @@ $kernel func dotk(array[float](a), array[float](b), ref array[float](c), int(n))
         s = s + a[k] * b[k]
     c[0] = s
 
+` f64 elementwise: a double is two dwords, so each lane loads/stores a pair
+` (global_load/store_dwordx2) and computes with v_add_f64 / v_mul_f64.
+` gfx90c has no v_sub_f64: subtract is v_add_f64 with a negated operand.
+$kernel func add64(array[double](a), array[double](b), ref array[double](c), int(i)) -> nothing:
+    c[i] = a[i] + b[i]
+
+$kernel func mul64(array[double](a), array[double](b), ref array[double](c), int(i)) -> nothing:
+    c[i] = a[i] * b[i]
+
+$kernel func sub64(array[double](a), array[double](b), ref array[double](c), int(i)) -> nothing:
+    c[i] = a[i] - b[i]
+
 ` $lane in arithmetic: the lane id as a float term (i % 64 on the CPU).
 $kernel func addlane(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] + float($lane)
@@ -245,4 +257,17 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         sigmoidk(et, ec, i)
     if ec[0] != 0.5 or ec[1] < 0.731 or ec[1] > 0.732: return 28
+    ` f64 elementwise kernels on the CPU (the GPU test covers the GPU path)
+    array[double] da = [1.5, -2.25]
+    array[double] db = [0.5, 4.0]
+    array[double] dc = [0.0, 0.0]
+    for (int i = 0; i < 2; i++):
+        add64(da, db, dc, i)
+    if dc[0] != 2.0 or dc[1] != 1.75: return 29
+    for (int i = 0; i < 2; i++):
+        mul64(da, db, dc, i)
+    if dc[0] != 0.75 or dc[1] != -9.0: return 30
+    for (int i = 0; i < 2; i++):
+        sub64(da, db, dc, i)
+    if dc[0] != 1.0 or dc[1] != -6.25: return 31
     return 0

@@ -11,6 +11,31 @@ func Check(str(name), array[float](got), array[float](want)) -> int:
             return 1
     return 0
 
+` f64 results: IEEE add/mul, compared with a small relative tolerance.
+func CheckD(str(name), array[double](got), array[double](want)) -> int:
+    if got.size() < want.size():
+        printl(name, ": dispatch failed")
+        return 1
+    for (int i = 0; i < want.size(); i++):
+        double diff = got[i] - want[i]
+        if diff < 0.0: diff = -diff
+        double mag = want[i]
+        if mag < 0.0: mag = -mag
+        if diff > 0.000000001 * (1.0 + mag):
+            printl(name, " mismatch at ", i, ": ", got[i], " != ", want[i])
+            return 1
+    return 0
+
+` The raw dword result of an f64 dispatch, reinterpreted as doubles.
+func CheckRaw64(str(name), array[float](raw), array[double](want)) -> int:
+    if raw.size() < want.size() * 2:
+        printl(name, ": dispatch failed")
+        return 1
+    array[double] got
+    got.resize(want.size())
+    memcpy(&got[0], &raw[0], want.size() * 8)
+    return CheckD(name, got, want)
+
 func main() -> int:
     array[int] noargs
     array[float] a
@@ -328,5 +353,69 @@ func main() -> int:
     munmap(pa, 4096)
     munmap(pb, 4096)
 
-    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic, abs, max, min, tanh, sigmoid, userptr, userptr output)")
+    ` ---- f64 elementwise on the GPU (a double is two dwords per lane) ----
+    array[double] da
+    array[double] db
+    array[double] wantDAdd
+    array[double] wantDMul
+    array[double] wantDSub
+    for (int i = 0; i < 64; i++):
+        double x = double(i) * 0.5 - 3.25
+        double y = double(i % 7) * 1.25 + 0.125
+        da.push_back(x)
+        db.push_back(y)
+        wantDAdd.push_back(x + y)
+        wantDMul.push_back(x * y)
+        wantDSub.push_back(x - y)
+    if CheckD("gpu add64", GpuMap64("add64", da, db), wantDAdd) != 0: return 54
+    if CheckD("gpu mul64", GpuMap64("mul64", da, db), wantDMul) != 0: return 55
+    if CheckD("gpu sub64", GpuMap64("sub64", da, db), wantDSub) != 0: return 56
+
+    ` f64 output straight into caller memory (the userptr write target)
+    void* qa = mmap(null, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    void* qb = mmap(null, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    void* qc = mmap(null, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    if qa == MAP_FAILED or qb == MAP_FAILED or qc == MAP_FAILED: return 57
+    memcpy(qa, &da[0], 512)
+    memcpy(qb, &db[0], 512)
+    array[float] raw64 = GpuMapUserptr("add64", qa, 4096, qb, 4096, noargs, 0, qc, 4096)
+    if CheckRaw64("userptr f64 out", raw64, wantDAdd) != 0: return 58
+    array[double] direct64
+    direct64.resize(64)
+    memcpy(&direct64[0], qc, 512)
+    if CheckD("userptr f64 out direct", direct64, wantDAdd) != 0: return 59
+    munmap(qa, 4096)
+    munmap(qb, 4096)
+    munmap(qc, 4096)
+
+    ` Device64 hooks: the backend's f64 kernels installed on the device
+    Device64 d64 = Device64::gpu()
+    d64.gpuVecadd = GpuVecadd64T
+    d64.gpuMul = GpuMul64T
+    d64.gpuSub = GpuSub64T
+    Tensor64 ta
+    Tensor64 tb
+    ta.resize(4)
+    tb.resize(4)
+    for (int i = 0; i < 4; i++):
+        ta.set(i, 1.5 + double(i))
+        tb.set(i, 2.0 - double(i) * 0.5)
+    Tensor64 tc
+    d64.vecadd(ta, tb, tc)
+    for (int i = 0; i < 4; i++):
+        double diff = tc.get(i) - (ta.get(i) + tb.get(i))
+        if diff < 0.0: diff = -diff
+        if diff > 0.000000001: return 60
+    d64.mul(ta, tb, tc)
+    for (int i = 0; i < 4; i++):
+        double diff = tc.get(i) - ta.get(i) * tb.get(i)
+        if diff < 0.0: diff = -diff
+        if diff > 0.000000001: return 61
+    d64.sub(ta, tb, tc)
+    for (int i = 0; i < 4; i++):
+        double diff = tc.get(i) - (ta.get(i) - tb.get(i))
+        if diff < 0.0: diff = -diff
+        if diff > 0.000000001: return 62
+
+    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic, abs, max, min, tanh, sigmoid, userptr, userptr output, f64)")
     return 0

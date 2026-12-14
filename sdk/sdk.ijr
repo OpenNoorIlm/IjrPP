@@ -617,8 +617,9 @@ func SimdMatmul(Tensor(a), Tensor(b), int(rows), int(inner), int(cols)) -> Tenso
 ` ---------------- double precision (f64) ----------------
 ` Tensor64 is the double-backed sibling of Tensor: the same flat layout and
 ` the same ops, but every value is an IEEE double (array[double]). The f64
-` path is CPU-only - the AMD GPU backend runs the 32-bit float kernels over
-` dword lanes (see sdk/amd_gpu.ijr), so Device64 has no GPU function values.
+` compute path defaults to the pure-Ijr CPU kernels; the AMD GPU backend
+` supplies v_add_f64 / v_mul_f64 kernels for add, mul and sub (see
+` GpuVecadd64T in sdk/amd_gpu.ijr) as function values on Device64.
 
 ` Double-precision e^x: the same range reduction (x = k*ln2 + r) as sdk_exp,
 ` with more Taylor terms so the result is accurate to ~1e-15.
@@ -840,13 +841,25 @@ func Cpu64Softmax(Tensor64(a)) -> Tensor64:
     return c
 
 ` The double-precision device: the same op names as Device, backed by the
-` pure-Ijr f64 CPU kernels. f64 is CPU-only for now (no GPU function values).
+` pure-Ijr f64 CPU kernels. The GPU backend installs f64 function values for
+` the elementwise ops it lowers (add/mul/sub).
 class Device64():
     Private str backend = "cpu"
+    ` GPU implementations are function values installed by the backend
+    ` module (see GpuVecadd64T in sdk/amd_gpu.ijr): the SDK never imports a
+    ` backend, so cpu-only programs stay portable.
+    Public func(Tensor64, Tensor64) -> Tensor64 gpuVecadd = null
+    Public func(Tensor64, Tensor64) -> Tensor64 gpuMul = null
+    Public func(Tensor64, Tensor64) -> Tensor64 gpuSub = null
 
     Public static func cpu() -> Device64:
         Device64 d
         d.backend = "cpu"
+        return d
+
+    Public static func gpu() -> Device64:
+        Device64 d
+        d.backend = "gpu"
         return d
 
     Public static func open() -> Device64:
@@ -864,12 +877,30 @@ class Device64():
     ` ---------------- compute ops ----------------
 
     Public func vecadd(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuVecadd != null:
+                c.copy_from(self.gpuVecadd(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Vecadd(a, b, c)
 
     Public func sub(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuSub != null:
+                c.copy_from(self.gpuSub(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Sub(a, b, c)
 
     Public func mul(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuMul != null:
+                c.copy_from(self.gpuMul(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Mul(a, b, c)
 
     Public func div(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:

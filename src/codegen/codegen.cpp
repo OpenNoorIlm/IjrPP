@@ -1655,6 +1655,11 @@ bool isFloatArray(const TypeNode& t) {
     return t.generics[0]->names.size() == 1 && t.generics[0]->names[0] == "float";
 }
 
+bool isDoubleArray(const TypeNode& t) {
+    if (t.names.empty() || t.names[0] != "array" || t.generics.empty()) return false;
+    return t.generics[0]->names.size() == 1 && t.generics[0]->names[0] == "double";
+}
+
 bool isFloat(const TypeNode& t) {
     return t.names.size() == 1 && t.names[0] == "float";
 }
@@ -1878,6 +1883,49 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
         return true;
     }
     return false;
+}
+
+// ============================================================
+//  f64 elementwise kernels: c[i] = a[i] op b[i] over array[double].
+//  A double is two dwords: the shader shifts the lane offset by 3
+//  (lane*8) and moves the value as a VGPR pair.
+// ============================================================
+
+bool matchKernel64(FuncDecl& f, GpuPlan& plan) {
+    std::vector<std::string> arrays;
+    std::string idx;
+    for (auto& p : f.params) {
+        if (isDoubleArray(p.type)) arrays.push_back(pname(p));
+        else if (isInt(p.type)) idx = pname(p);
+    }
+    if (arrays.size() < 2 || idx.empty() || f.body.size() != 1) return false;
+
+    auto* es = dynamic_cast<ExprStmt*>(f.body[0].get());
+    if (!es || !es->expr) return false;
+    auto* as = dynamic_cast<AssignExpr*>(es->expr.get());
+    if (!as) return false;
+    auto* dst = dynamic_cast<IndexExpr*>(as->target.get());
+    if (!dst || !sameIdent(index_of(dst), idx)) return false;
+    auto* dsrc = dynamic_cast<IdentExpr*>(dst->obj.get());
+    if (!dsrc || !inList(dsrc->name, arrays)) return false;
+
+    auto arrIndex = [&](const Expr* e, std::string& nm) -> bool {
+        auto* ix = dynamic_cast<const IndexExpr*>(e);
+        if (!ix || !sameIdent(index_of(ix), idx)) return false;
+        auto* o = dynamic_cast<const IdentExpr*>(ix->obj.get());
+        if (!o || !inList(o->name, arrays)) return false;
+        nm = o->name;
+        return true;
+    };
+    std::string x, y;
+    auto* bin = dynamic_cast<BinaryExpr*>(as->value.get());
+    if (!bin || !arrIndex(bin->l.get(), x) || !arrIndex(bin->r.get(), y)) return false;
+    if (bin->op == BinOp::Add) plan.op = GpuOp::Add;
+    else if (bin->op == BinOp::Sub) plan.op = GpuOp::Sub;
+    else if (bin->op == BinOp::Mul) plan.op = GpuOp::Mul;
+    else return false;
+    plan.usesB = true;
+    return true;
 }
 
 // ============================================================
@@ -2302,6 +2350,34 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
     g.emit(0xBF810000, "s_endpgm");
 }
 
+// f64 elementwise: one double per lane. The lane offset becomes lane*8 and
+// every value travels as a VGPR pair (global_load/store_dwordx2). The
+// instruction encodings are llvm-mc output for gfx90c; gfx90c has no
+// v_sub_f64, so subtraction is v_add_f64 with a negated source operand.
+void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
+    prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
+    g.emit(0x24000081, "v_lshlrev_b32 v0, 1, v0");             // lane*4 -> lane*8
+    g.emit(0xDC548000, "global_load_dwordx2 v[1:2], v0, s[0:1]");
+    g.emit(0x01000000);
+    g.emit(0xDC548000, "global_load_dwordx2 v[3:4], v0, s[2:3]");
+    g.emit(0x03020000);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    if (plan.op == GpuOp::Add) {
+        g.emit(0xD2800001, "v_add_f64 v[1:2], v[1:2], v[3:4]");
+        g.emit(0x00020701);
+    } else if (plan.op == GpuOp::Mul) {
+        g.emit(0xD2810001, "v_mul_f64 v[1:2], v[1:2], v[3:4]");
+        g.emit(0x00020701);
+    } else if (plan.op == GpuOp::Sub) {
+        g.emit(0xD2800001, "v_add_f64 v[1:2], v[1:2], -v[3:4]");
+        g.emit(0x40020701);
+    }
+    g.emit(0xDC748000, "global_store_dwordx2 v0, v[1:2], s[4:5]");
+    g.emit(0x00040100);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xBF810000, "s_endpgm");
+}
+
 void buildMatmul(GpuAsm& g) {
     // s[0:1]=a, s[2:3]=b, s[4:5]=c, s6=inner, s7=cols, s8=rows, s9=row counter.
     // v0 = lane*4, v1 = acc, v2 = k left, v3 = offset, v4 = b offset,
@@ -2513,6 +2589,9 @@ std::string emit_gpu_kernels(Program& prog) {
         GpuAsm g;
         if (matchKernel(*f, plan)) {
             buildElementwise(g, plan);
+            emitFunc(f->name, g);
+        } else if (matchKernel64(*f, plan)) {
+            buildElementwise64(g, plan);
             emitFunc(f->name, g);
         } else if (matchMatmul(*f)) {
             buildMatmul(g);
