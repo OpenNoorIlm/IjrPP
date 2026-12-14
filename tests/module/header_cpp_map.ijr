@@ -8,4 +8,9 @@ func main() -> int:
     if m.size() != 2: return 1
     if m["a"] + m["b"] != 3: return 2
     if m.count("c") != 0: return 3
+    std::map[int, str] names = std::map[int, str]()
+    names[1] = "one"
+    names[2] = "two"
+    if names[1] != "one": return 4
+    if names.size() != 2: return 5
     return 0

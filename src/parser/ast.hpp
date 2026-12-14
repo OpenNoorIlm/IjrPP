@@ -65,11 +65,15 @@ struct ErrorLit  : Expr { void dump(int d) const override; };   // #error
 struct BinaryExpr : Expr { BinOp op; ExprPtr l, r;  void dump(int d) const override; };
 struct TernaryExpr: Expr { ExprPtr cond, then_e, else_e; void dump(int d) const override; };
 struct UnaryExpr  : Expr { UnOp op; ExprPtr operand; void dump(int d) const override; };
-struct AssignExpr : Expr { ExprPtr target, value;   void dump(int d) const override; };
+// op is empty for `target = value`; for compound assignment it is the
+// operator text: "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=".
+struct AssignExpr : Expr { ExprPtr target, value; std::string op; void dump(int d) const override; };
 
 struct MemberExpr : Expr { ExprPtr obj; std::string member; bool through_pointer = false; void dump(int d) const override; };
 struct DerefExpr  : Expr { ExprPtr operand;         void dump(int d) const override; };  // -> pointee
-struct IndexExpr  : Expr { ExprPtr obj, index;      void dump(int d) const override; };
+// args is one element for ordinary indexing (a[i]); several for explicit
+// template arguments (f[T1, T2] - bound left to right at a call).
+struct IndexExpr  : Expr { ExprPtr obj; std::vector<ExprPtr> args; void dump(int d) const override; };
 struct CallExpr   : Expr { ExprPtr callee; std::vector<ExprPtr> args; std::vector<std::string> kwargs; bool forward = false; void dump(int d) const override; };
 
 struct AllocExpr  : Expr { TypeNode type;           void dump(int d) const override; };

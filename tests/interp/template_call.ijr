@@ -1,0 +1,15 @@
+` interpreter: explicit value-template arguments in a call.
+` Type arguments (Foo[int]) are a compiled-backend feature; the interpreter
+` binds the bracket values to the template parameters by position.
+temp@value[V] func vget() -> int:
+    return V
+
+temp@value[A, B] func vsum2() -> int:
+    return A + B
+
+func main() -> int:
+    if vget[2]() != 2: return 1
+    if vsum2[3, 4]() != 7: return 2
+    if vsum2[10, 1]() != 11: return 3
+    printl("template call ok")
+    return 0

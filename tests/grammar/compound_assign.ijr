@@ -1,0 +1,72 @@
+` compound assignment: += -= *= /= %= &= |= ^= <<= >>=
+` The target is evaluated once (C++ semantics); works on variables, fields,
+` indexes, pointer targets and str (append).
+class P:
+    int x = 0
+
+class Counter:
+    Public static int total = 0
+
+func next(ref int(n)) -> int:
+    int v = n
+    n = n + 1
+    return v
+
+func bump(int*(p)) -> nothing:
+    *p += 10
+
+func main() -> int:
+    int i = 1
+    i += 1
+    if i != 2: return 1
+    i -= 1
+    if i != 1: return 2
+    i *= 6
+    if i != 6: return 3
+    i /= 2
+    if i != 3: return 4
+    i %= 2
+    if i != 1: return 5
+
+    int b = 6
+    b &= 3
+    if b != 2: return 6
+    b |= 8
+    if b != 10: return 7
+    b ^= 3
+    if b != 9: return 8
+    b <<= 2
+    if b != 36: return 9
+    b >>= 1
+    if b != 18: return 10
+
+    P p
+    p.x += 2
+    p.x += 3
+    if p.x != 5: return 11
+
+    array[int] a = [10, 20, 30]
+    int j = 0
+    a[j] += 5
+    if a[0] != 15: return 12
+    j = 1
+    a[next(j)] += 7          ` next(j) runs once: j becomes 2
+    if a[1] != 27: return 13
+    if j != 2: return 14
+
+    int q = 4
+    int* ptr = &q
+    *ptr += 10
+    if q != 14: return 15
+    bump(&q)
+    if q != 24: return 16
+
+    str s = "ab"
+    s += "cd"
+    if s != "abcd": return 17
+
+    Counter::total += 5
+    Counter::total *= 2
+    if Counter::total != 10: return 18
+
+    return 0

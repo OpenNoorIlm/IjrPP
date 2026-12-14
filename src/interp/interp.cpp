@@ -1102,6 +1102,10 @@ struct InterpImpl {
             return mkInt(::syscall((long)a[0], (long)a[1], (long)a[2], (long)a[3], (long)a[4], (long)a[5], (long)a[6]));
         }
         if (auto* x = dynamic_cast<const AssignExpr*>(&e)) {
+            if (!x->op.empty()) {
+                Value rhs = eval(*x->value, env);
+                return compoundAssign(*x->target, x->op, rhs, env);
+            }
             Value v = eval(*x->value, env);
             assign(*x->target, v, env);
             return v;
@@ -1117,7 +1121,20 @@ struct InterpImpl {
         }
         if (auto* x = dynamic_cast<const IndexExpr*>(&e)) {
             Value obj = eval(*x->obj, env);
-            Value idx = eval(*x->index, env);
+            if (obj.k == VK::Func) {
+                // value-generic application f[3] / f[1, 2] -> bind template
+                // params by position (each argument evaluated once)
+                auto fv = std::make_shared<FuncVal>(*obj.fn);
+                if (fv->fn) {
+                    for (auto& arg : x->args) {
+                        size_t pos = fv->targs.size();
+                        if (pos >= fv->fn->template_params.size()) break;
+                        fv->targs[fv->fn->template_params[pos].name] = eval(*arg, env);
+                    }
+                }
+                return mkFunc(fv);
+            }
+            Value idx = x->args.empty() ? mkNull() : eval(*x->args[0], env);
             if (obj.k == VK::Array && obj.arr) {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.arr->size()) fail("array index out of range (" + std::to_string(i) + ")");
@@ -1127,16 +1144,6 @@ struct InterpImpl {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.s.size()) fail("string index out of range");
                 return mkChar((long long)obj.s[(size_t)i]);
-            }
-            if (obj.k == VK::Func) {
-                // value-generic application f[3] -> bind template params by position
-                auto fv = std::make_shared<FuncVal>(*obj.fn);
-                if (fv->fn) {
-                    size_t pos = fv->targs.size();
-                    if (pos < fv->fn->template_params.size())
-                        fv->targs[fv->fn->template_params[pos].name] = idx;
-                }
-                return mkFunc(fv);
             }
             fail("cannot index this value");
         }
@@ -1193,7 +1200,13 @@ struct InterpImpl {
         }
         Value l = eval(*b.l, env);
         Value r = eval(*b.r, env);
-        switch (b.op) {
+        return applyBinary(b.op, l, r);
+    }
+
+    // The arithmetic itself, shared by binary expressions and compound
+    // assignment (x += e computes x + e with the same rules).
+    Value applyBinary(BinOp op, const Value& l, const Value& r) {
+        switch (op) {
             case BinOp::Add:
                 if (l.k == VK::Str || r.k == VK::Str) return mkStr(toStr(l) + toStr(r));
                 if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) + asFloat(r));
@@ -1293,7 +1306,7 @@ struct InterpImpl {
         }
         if (auto* ix = dynamic_cast<const IndexExpr*>(&target)) {
             Value obj = eval(*ix->obj, env);
-            Value idx = eval(*ix->index, env);
+            Value idx = ix->args.empty() ? mkNull() : eval(*ix->args[0], env);
             if (obj.k == VK::Array && obj.arr) {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
@@ -1316,6 +1329,99 @@ struct InterpImpl {
             return;
         }
         fail("unsupported assignment target");
+    }
+
+    // x op= e: like assign(), but the target's subexpressions (a and i in
+    // a[i] op= e) are evaluated exactly once, as in C++.
+    Value compoundAssign(const Expr& target, const std::string& op, Value rhs, std::shared_ptr<Env> env) {
+        BinOp bop = compoundOp(op);
+        if (auto* id = dynamic_cast<const IdentExpr*>(&target)) {
+            Cell c = env->find(id->name);
+            if (!c) {
+                // static field: Type::name
+                size_t p = id->name.find("::");
+                if (p != std::string::npos) {
+                    auto ci = classes.find(id->name.substr(0, p));
+                    std::string member = id->name.substr(p + 2);
+                    if (ci != classes.end())
+                        for (auto& f : ci->second->fields)
+                            if (f->name == member && f->is_static) {
+                                auto it = staticFields.find(id->name);
+                                if (it == staticFields.end())
+                                    it = staticFields.emplace(id->name, f->init ? eval(*f->init, globals)
+                                                                                : defaultForType(f->type)).first;
+                                Value nv = applyBinary(bop, it->second, rhs);
+                                it->second = cloneValue(nv);
+                                return nv;
+                            }
+                }
+                fail("undefined name '" + id->name + "' in compound assignment");
+            }
+            Value nv = applyBinary(bop, *c, rhs);
+            *c = cloneValue(nv);
+            return nv;
+        }
+        if (auto* m = dynamic_cast<const MemberExpr*>(&target)) {
+            Value obj = eval(*m->obj, env);          // once
+            if (obj.k == VK::Object && obj.obj) {
+                if (findProp(obj.obj->cls, m->member)) {
+                    Value cur = nativeMember(obj, m->member, {}, false);
+                    Value nv = applyBinary(bop, cur, rhs);
+                    nativeMember(obj, m->member, {nv}, true);
+                    return nv;
+                }
+                Cell c = obj.obj->field(m->member);
+                Value nv = applyBinary(bop, *c, rhs);
+                *c = fieldIsPointer(*obj.obj, m->member) ? nv : cloneValue(nv);
+                return nv;
+            }
+            fail("cannot assign member on this value");
+        }
+        if (auto* ix = dynamic_cast<const IndexExpr*>(&target)) {
+            if (ix->args.size() != 1) fail("template arguments cannot be assigned");
+            Value obj = eval(*ix->obj, env);         // once
+            Value idx = eval(*ix->args[0], env);     // once
+            if (obj.k == VK::Array && obj.arr) {
+                long long i = asInt(idx);
+                if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
+                Value nv = applyBinary(bop, (*obj.arr)[(size_t)i], rhs);
+                (*obj.arr)[(size_t)i] = cloneValue(nv);
+                return nv;
+            }
+            if (obj.k == VK::Str) {
+                long long i = asInt(idx);
+                if (i < 0 || (size_t)i >= obj.s.size()) fail("string assignment out of range");
+                Value nv = applyBinary(bop, mkChar((long long)obj.s[(size_t)i]), rhs);
+                obj.s[(size_t)i] = (char)asInt(nv);
+                assign(*ix->obj, obj, env);   // str is a value type - write it back
+                return nv;
+            }
+            fail("cannot index-assign this value");
+        }
+        if (auto* d = dynamic_cast<const DerefExpr*>(&target)) {
+            Value pv = eval(*d->operand, env);       // once
+            if (pv.k == VK::Ref && pv.ref) {
+                Value nv = applyBinary(bop, *pv.ref, rhs);
+                *pv.ref = cloneValue(nv);
+                return nv;
+            }
+            fail("cannot compound-assign through this dereference");
+        }
+        fail("unsupported compound assignment target");
+    }
+
+    BinOp compoundOp(const std::string& op) {
+        if (op == "+=") return BinOp::Add;
+        if (op == "-=") return BinOp::Sub;
+        if (op == "*=") return BinOp::Mul;
+        if (op == "/=") return BinOp::Div;
+        if (op == "%=") return BinOp::Mod;
+        if (op == "&=") return BinOp::BitAnd;
+        if (op == "|=") return BinOp::BitOr;
+        if (op == "^=") return BinOp::BitXor;
+        if (op == "<<=") return BinOp::Shl;
+        if (op == ">>=") return BinOp::Shr;
+        fail("unknown compound assignment operator " + op);
     }
 
     Value evalCall(const CallExpr& c, std::shared_ptr<Env> env) {

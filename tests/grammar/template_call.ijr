@@ -1,0 +1,35 @@
+` explicit template arguments in a call: f[T1, T2](args)
+` One argument was always allowed; the list is now general and works for
+` namespaced C++ templates too: std::map[int, str]().
+import cpp::map
+
+temp@type[T, U] class Pair(int(a), int(b)):
+    Public func sum(child: self) -> int:
+        return self.a + self.b
+
+temp@value[V, W] func addvals() -> int:
+    return V + W
+
+temp@value[V] func oneval() -> int:
+    return V
+
+func main() -> int:
+    std::map[int, str] m = std::map[int, str]()
+    m[1] = "one"
+    m[2] = "two"
+    if m[1] != "one": return 1
+    if m.size() != 2: return 2
+
+    Pair[int, str] p = Pair[int, str]()
+    p.a = 3
+    p.b = 4
+    if p.sum() != 7: return 3
+
+    if addvals[5, 6]() != 11: return 4
+    if oneval[2]() != 2: return 5      ` one value argument still works
+
+    array[int] xs = [1, 2]
+    std::map[array[int], str] am = std::map[array[int], str]()
+    am[xs] = "xs"
+    if am[xs] != "xs": return 6       ` array[T] as a template argument
+    return 0

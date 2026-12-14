@@ -96,7 +96,37 @@ std::string CodeGen::template_str(const std::vector<TemplateParam>& tps) {
     return s + ">";
 }
 
-// The main entry: emit the whole program.
+// One explicit template argument: a type name in Ijr spelling (str, array[T],
+// Foo[int]) becomes the C++ type it maps to, a value (3, true) stays a value.
+std::string CodeGen::template_arg_str(const Expr& e) {
+    if (auto* id = dynamic_cast<const IdentExpr*>(&e)) {
+        const std::string& n = id->name;
+        if (n == "str") return "std::string";
+        if (n == "nothing") return "void";
+        if (n == "Dyn") return "ijr::Dyn";
+        if (n == "Any") return "ijr::Any";
+        if (n == "IjrBig") return "ijr::IjrBig";
+        return n;
+    }
+    if (auto* ix = dynamic_cast<const IndexExpr*>(&e)) {
+        if (auto* id = dynamic_cast<const IdentExpr*>(ix->obj.get())) {
+            if (id->name == "array" || id->name == "local") {
+                std::string elem = ix->args.empty() ? "int" : template_arg_str(*ix->args[0]);
+                return "std::vector<" + elem + ">";
+            }
+            std::string s = id->name + "<";
+            for (size_t i = 0; i < ix->args.size(); ++i) {
+                if (i) s += ", ";
+                s += template_arg_str(*ix->args[i]);
+            }
+            return s + ">";
+        }
+    }
+    if (auto* il = dynamic_cast<const IntLit*>(&e)) return std::to_string(il->value);
+    if (auto* bl = dynamic_cast<const BoolLit*>(&e)) return bl->value ? "true" : "false";
+    return expr_str(const_cast<Expr&>(e), false);
+}
+
 std::string CodeGen::emit(Program& prog) {
     prog_ = &prog;
     out.str("");
@@ -984,15 +1014,27 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     if (auto* t = dynamic_cast<TernaryExpr*>(&e))
         return "(" + expr_str(*t->cond, false) + " ? " + expr_str(*t->then_e, false) + " : " + expr_str(*t->else_e, false) + ")";
     if (auto* a = dynamic_cast<AssignExpr*>(&e))
-        return "(" + expr_str(*a->target, false) + " = " + expr_str(*a->value, false) + ")";
+        return "(" + expr_str(*a->target, false) + " " +
+               (a->op.empty() ? std::string("=") : a->op) + " " +
+               expr_str(*a->value, false) + ")";
     if (auto* m = dynamic_cast<MemberExpr*>(&e)) {
         std::string obj = expr_str(*m->obj, false);
         if (m->through_pointer) return obj + "->" + m->member;
         return obj + "." + m->member;
     }
     if (auto* d = dynamic_cast<DerefExpr*>(&e)) return "*(" + expr_str(*d->operand, false) + ")";
-    if (auto* ix = dynamic_cast<IndexExpr*>(&e))
-        return expr_str(*ix->obj, false) + "[" + expr_str(*ix->index, false) + "]";
+    if (auto* ix = dynamic_cast<IndexExpr*>(&e)) {
+        // Ordinary indexing a[i]; several args are explicit template
+        // arguments (only meaningful in a call - see the CallExpr case).
+        if (ix->args.size() == 1)
+            return expr_str(*ix->obj, false) + "[" + expr_str(*ix->args[0], false) + "]";
+        std::string s = expr_str(*ix->obj, false) + "<";
+        for (size_t i = 0; i < ix->args.size(); ++i) {
+            if (i) s += ", ";
+            s += template_arg_str(*ix->args[i]);
+        }
+        return s + ">";
+    }
     if (auto* c = dynamic_cast<CallExpr*>(&e)) {
         // x.bits()  ->  ijr::bits(x)
         if (auto* m = dynamic_cast<MemberExpr*>(c->callee.get()))
@@ -1015,13 +1057,25 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
                 return "ijr::" + fn + "(" + arg + ")";
             }
         }
-        // Template function with explicit args: f[int](x) -> f<int>(x).
-        // Also for namespaced C++ names: std::make_unique[int](x).
+        // Template call with explicit args: f[int](x) -> f<int>(x),
+        // std::map[int, str]() -> std::map<int, std::string>(),
+        // vget[2]() -> vget<2>() (value generics).
         if (auto* ix = dynamic_cast<IndexExpr*>(c->callee.get()))
-            if (auto* id = dynamic_cast<IdentExpr*>(ix->obj.get()))
-                if (template_funcs_.count(id->name) ||
-                    id->name.find("::") != std::string::npos)
-                    return id->name + "<" + expr_str(*ix->index, false) + ">(" + exprs_csv(c->args) + ")";
+            if (auto* id = dynamic_cast<IdentExpr*>(ix->obj.get())) {
+                bool template_class = false;
+                if (prog_)
+                    for (auto& cl : prog_->classes)
+                        if (cl->name == id->name && !cl->template_params.empty()) { template_class = true; break; }
+                if (template_funcs_.count(id->name) || template_class ||
+                    id->name.find("::") != std::string::npos || ix->args.size() > 1) {
+                    std::string targs;
+                    for (size_t i = 0; i < ix->args.size(); ++i) {
+                        if (i) targs += ", ";
+                        targs += template_arg_str(*ix->args[i]);
+                    }
+                    return id->name + "<" + targs + ">(" + exprs_csv(c->args) + ")";
+                }
+            }
         std::string callee = expr_str(*c->callee, false);
         // Variadic call: pack the tail args into a std::vector<T>.
         std::string cname;
@@ -1630,6 +1684,11 @@ const IndexExpr* asIndex(const Expr* e, const std::string& arr) {
     return (o && o->name == arr) ? ix : nullptr;
 }
 
+// The first bracket argument of an index/template expression (a[i] -> i).
+const Expr* index_of(const IndexExpr* ix) {
+    return (ix && !ix->args.empty()) ? ix->args[0].get() : nullptr;
+}
+
 // x * y  (both plain identifiers)
 bool isMulIdents(const Expr* e, const std::string& x, const std::string& y) {
     auto* b = asBin(e, BinOp::Mul);
@@ -1663,13 +1722,13 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
     auto* as = dynamic_cast<AssignExpr*>(es->expr.get());
     if (!as) return false;
     auto* dst = dynamic_cast<IndexExpr*>(as->target.get());
-    if (!dst || !sameIdent(dst->index.get(), idx)) return false;
+    if (!dst || !sameIdent(index_of(dst), idx)) return false;
     auto* dsrc = dynamic_cast<IdentExpr*>(dst->obj.get());
     if (!dsrc || !inList(dsrc->name, arrays)) return false;
 
     auto arrIndex = [&](const Expr* e, std::string& nm) -> bool {
         auto* ix = dynamic_cast<const IndexExpr*>(e);
-        if (!ix || !sameIdent(ix->index.get(), idx)) return false;
+        if (!ix || !sameIdent(index_of(ix), idx)) return false;
         auto* o = dynamic_cast<const IdentExpr*>(ix->obj.get());
         if (!o || !inList(o->name, arrays)) return false;
         nm = o->name;
@@ -1876,11 +1935,11 @@ bool matchMatmul(FuncDecl& f) {
     if (!mul) return false;
     auto* ia = asIndex(mul->l.get(), A);
     if (!ia) return false;
-    auto* iaIdx = asBin(ia->index.get(), BinOp::Add);
+    auto* iaIdx = asBin(index_of(ia), BinOp::Add);
     if (!iaIdx || !isMulIdents(iaIdx->l.get(), "r", inner) || !sameIdent(iaIdx->r.get(), "k")) return false;
     auto* ib = asIndex(mul->r.get(), B);
     if (!ib) return false;
-    auto* ibIdx = asBin(ib->index.get(), BinOp::Add);
+    auto* ibIdx = asBin(index_of(ib), BinOp::Add);
     if (!ibIdx || !isMulIdents(ibIdx->l.get(), "k", cols) || !sameIdent(ibIdx->r.get(), i)) return false;
 
     auto* es3 = dynamic_cast<ExprStmt*>(rf->body[2].get());
@@ -1889,7 +1948,7 @@ bool matchMatmul(FuncDecl& f) {
     if (!as3 || !sameIdent(as3->value.get(), "acc")) return false;
     auto* ic = asIndex(as3->target.get(), C);
     if (!ic) return false;
-    auto* icIdx = asBin(ic->index.get(), BinOp::Add);
+    auto* icIdx = asBin(index_of(ic), BinOp::Add);
     if (!icIdx || !isMulIdents(icIdx->l.get(), "r", cols) || !sameIdent(icIdx->r.get(), i)) return false;
     return true;
 }
@@ -1934,11 +1993,11 @@ bool matchWorkgroup(FuncDecl& f, WgPlan& plan) {
     if (!as2) return false;
     auto* t2 = dynamic_cast<IndexExpr*>(as2->target.get());
     if (!t2 || !sameIdent(t2->obj.get(), T)) return false;
-    auto* m2 = asBin(t2->index.get(), BinOp::Mod);
+    auto* m2 = asBin(index_of(t2), BinOp::Mod);
     if (!m2 || !sameIdent(m2->l.get(), I)) return false;
     auto* n2 = dynamic_cast<IntLit*>(m2->r.get());
     if (!n2 || n2->value != 64) return false;
-    if (!asIndex(as2->value.get(), A) || !sameIdent(asIndex(as2->value.get(), A)->index.get(), I)) return false;
+    if (!asIndex(as2->value.get(), A) || !sameIdent(index_of(asIndex(as2->value.get(), A)), I)) return false;
 
     // barrier()
     auto* es3 = dynamic_cast<ExprStmt*>(f.body[3].get());
@@ -1950,10 +2009,10 @@ bool matchWorkgroup(FuncDecl& f, WgPlan& plan) {
     auto* as4 = es4 ? dynamic_cast<AssignExpr*>(es4->expr.get()) : nullptr;
     if (!as4) return false;
     auto* t4 = asIndex(as4->target.get(), C);
-    if (!t4 || !sameIdent(t4->index.get(), I)) return false;
+    if (!t4 || !sameIdent(index_of(t4), I)) return false;
     auto* v4 = asIndex(as4->value.get(), T);
     if (!v4) return false;
-    auto* s4 = asBin(v4->index.get(), BinOp::Sub);
+    auto* s4 = asBin(index_of(v4), BinOp::Sub);
     if (!s4) return false;
     auto* k4 = dynamic_cast<IntLit*>(s4->l.get());
     if (!k4 || k4->value != plan.tileDwords - 1) return false;
@@ -2017,7 +2076,7 @@ bool matchSoftmax(FuncDecl& f, SoftmaxPlan&) {
     auto* as2 = es2 ? dynamic_cast<AssignExpr*>(es2->expr.get()) : nullptr;
     if (!as2) return false;
     auto* dst = asIndex(as2->target.get(), ar[1]);
-    if (!dst || !sameIdent(dst->index.get(), I)) return false;
+    if (!dst || !sameIdent(index_of(dst), I)) return false;
     auto* div = asBin(as2->value.get(), BinOp::Div);
     return div && isExpOf(div->l.get(), A) && sameIdent(div->r.get(), "s");
 }
@@ -2072,10 +2131,10 @@ bool matchReduce(FuncDecl& f, ReducePlan& plan) {
         if (!mul) return false;
         auto* ia2 = asIndex(mul->l.get(), A);
         auto* ib2 = asIndex(mul->r.get(), ar[1]);
-        if (!ia2 || !ib2 || !sameIdent(ia2->index.get(), "k") || !sameIdent(ib2->index.get(), "k")) return false;
+        if (!ia2 || !ib2 || !sameIdent(index_of(ia2), "k") || !sameIdent(index_of(ib2), "k")) return false;
     } else {
         auto* ia = asIndex(add->r.get(), A);
-        if (!ia || !sameIdent(ia->index.get(), "k")) return false;
+        if (!ia || !sameIdent(index_of(ia), "k")) return false;
     }
 
     auto* es2 = dynamic_cast<ExprStmt*>(f.body[2].get());
@@ -2083,7 +2142,7 @@ bool matchReduce(FuncDecl& f, ReducePlan& plan) {
     if (!as2) return false;
     auto* dst = asIndex(as2->target.get(), C);
     if (!dst) return false;
-    auto* zero = dynamic_cast<const IntLit*>(dst->index.get());
+    auto* zero = dynamic_cast<const IntLit*>(index_of(dst));
     return zero && zero->value == 0 && sameIdent(as2->value.get(), "s");
 }
 

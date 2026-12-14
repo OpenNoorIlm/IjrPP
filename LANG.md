@@ -223,23 +223,34 @@ lanes really exchange data.
 (`c[i] = a[i] + float($lane)`, `c[i] = a[i] * float($lane)`) - the GPU
 lowering computes the lane id in a register instead of a constant.
 
-Reassignment uses `=`:
+Reassignment uses `=`; `+= -= *= /= %= &= |= ^= <<= >>=` update in place:
 
 ```ijr
 func main() -> int:
     int n = 10
     n = n + 5
-    n = n * 2
-    n = n - 1
-    printl(n)          ` 29
+    n += 5               ` same as n = n + 5
+    n *= 2
+    n -= 1
+    str s = "a"
+    s += "bc"            ` str appends
+    int flags = 1
+    flags <<= 3          ` 8
+    flags |= 1           ` 9
+    printl(n, " ", s, " ", flags)
     return 0
 ```
+
+The target is evaluated once, exactly like C++ compound assignment:
+`a[next()] += 3` calls `next()` one time. It works on variables, fields,
+indexes and pointer targets (`*p += 1`).
 
 ---
 
 ## 6. Operators
 
 - Arithmetic: `+ - * / // %`
+- Compound assignment: `+= -= *= /= %= &= |= ^= <<= >>=`
 - Bitwise: `& | ^ ~ << >>` (on integers; `&` is also address-of in prefix position)
 - Comparison: `== != < > <= >=`
 - Logic: `and or not`
@@ -642,10 +653,10 @@ using @std                      ` namespace shortcut: using namespace std;
 - A header whose symbols live in a separate library needs the linker flag:
   `ijr-compile prog.ijr --link -lz` for `<zlib.h>`, `--link -lpthread` for
   threads, and so on. `-Xcc <flag>` passes a compiler flag through.
-- A namespaced C++ template call takes one explicit type argument in
-  brackets: `std::make_unique[int](7)` becomes `std::make_unique<int>(7)`.
-  Multi-argument forms (`f[A, B](x)`) do not parse yet - name the type
-  first instead: `std::unique_ptr[int] p` then `p.reset(new int(7))`.
+- Template calls take explicit arguments in brackets, one or more:
+  `std::make_unique[int](7)` becomes `std::make_unique<int>(7)` and
+  `std::map[int, str]()` becomes `std::map<int, std::string>()`. The same
+  syntax passes value generics: `triple[3]()` for `temp@int[N] func triple()`.
 
 ---
 ## 15. SIMD
@@ -1035,6 +1046,12 @@ func main() -> int:
     printl(b.get(), " ", triple[3]())
     return 0
 ```
+
+Explicit template arguments also work at a call, for both type and value
+parameters, with as many arguments as the template takes:
+`f[T1, T2](args)` becomes `f<T1, T2>(args)`. This is how multi-argument C++
+templates are used too: `std::map[int, str]()` becomes
+`std::map<int, std::string>()` (`tests/grammar/template_call.ijr`).
 
 Constraints on a generic parameter: `where T: Base` after the return type.
 `T` must be `Base` or inherit from it; for a primitive constraint

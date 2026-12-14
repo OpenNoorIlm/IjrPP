@@ -50,6 +50,7 @@ private:
 
     std::string type_to_str(const TypeNode& t);
     std::string template_str(const std::vector<TemplateParam>& tps);
+    std::string template_arg_str(const Expr& e);
     std::string expr_str(Expr& e, bool as_stmt_position);
     std::string stmts_str(std::vector<StmtPtr>& stmts);
     std::string exprs_csv(std::vector<ExprPtr>& args);

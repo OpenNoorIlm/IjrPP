@@ -1109,6 +1109,29 @@ ExprPtr Parser::parse_assign() {
     return left;
 }
 
+// x op= e - the target is kept whole in the AST so codegen can emit a C++
+// compound assignment and the interpreter can evaluate it exactly once.
+ExprPtr Parser::parse_compound(ExprPtr left) {
+    auto a = std::make_unique<AssignExpr>();
+    a->target = std::move(left);
+    switch (advance().kind) {
+        case TokenKind::PLUS:   a->op = "+=";  break;
+        case TokenKind::MINUS:  a->op = "-=";  break;
+        case TokenKind::STAR:   a->op = "*=";  break;
+        case TokenKind::SLASH:  a->op = "/=";  break;
+        case TokenKind::PERCENT: a->op = "%="; break;
+        case TokenKind::AMP:    a->op = "&=";  break;
+        case TokenKind::PIPE:   a->op = "|=";  break;
+        case TokenKind::CARET:  a->op = "^=";  break;
+        case TokenKind::SHL:    a->op = "<<="; break;
+        case TokenKind::SHR:    a->op = ">>="; break;
+        default: throw std::runtime_error("bad compound assignment at line " + std::to_string(peek().line));
+    }
+    expect(TokenKind::EQ, "=");
+    a->value = parse_assign();
+    return a;
+}
+
 ExprPtr Parser::parse_ternary() {
     auto cond = parse_or();
     if (match(TokenKind::QUESTION)) {
@@ -1147,7 +1170,9 @@ ExprPtr Parser::parse_and() {
 
 ExprPtr Parser::parse_bitor() {
     auto e = parse_bitxor();
-    while (match(TokenKind::PIPE)) {
+    while (true) {
+        if (check(TokenKind::PIPE) && check(TokenKind::EQ, 1)) return parse_compound(std::move(e));
+        if (!match(TokenKind::PIPE)) break;
         auto b = std::make_unique<BinaryExpr>();
         b->op = BinOp::BitOr; b->l = std::move(e); b->r = parse_bitxor(); e = std::move(b);
     }
@@ -1156,7 +1181,9 @@ ExprPtr Parser::parse_bitor() {
 
 ExprPtr Parser::parse_bitxor() {
     auto e = parse_bitand();
-    while (match(TokenKind::CARET)) {
+    while (true) {
+        if (check(TokenKind::CARET) && check(TokenKind::EQ, 1)) return parse_compound(std::move(e));
+        if (!match(TokenKind::CARET)) break;
         auto b = std::make_unique<BinaryExpr>();
         b->op = BinOp::BitXor; b->l = std::move(e); b->r = parse_bitand(); e = std::move(b);
     }
@@ -1165,7 +1192,9 @@ ExprPtr Parser::parse_bitxor() {
 
 ExprPtr Parser::parse_bitand() {
     auto e = parse_equality();
-    while (match(TokenKind::AMP)) {
+    while (true) {
+        if (check(TokenKind::AMP) && check(TokenKind::EQ, 1)) return parse_compound(std::move(e));
+        if (!match(TokenKind::AMP)) break;
         auto b = std::make_unique<BinaryExpr>();
         b->op = BinOp::BitAnd; b->l = std::move(e); b->r = parse_equality(); e = std::move(b);
     }
@@ -1204,6 +1233,8 @@ ExprPtr Parser::parse_relational() {
 ExprPtr Parser::parse_shift() {
     auto e = parse_additive();
     while (true) {
+        if ((check(TokenKind::SHL) || check(TokenKind::SHR)) && check(TokenKind::EQ, 1))
+            return parse_compound(std::move(e));
         BinOp op;
         if (match(TokenKind::SHL)) op = BinOp::Shl;
         else if (match(TokenKind::SHR)) op = BinOp::Shr;
@@ -1217,6 +1248,8 @@ ExprPtr Parser::parse_shift() {
 ExprPtr Parser::parse_additive() {
     auto e = parse_multiplicative();
     while (true) {
+        if ((check(TokenKind::PLUS) || check(TokenKind::MINUS)) && check(TokenKind::EQ, 1))
+            return parse_compound(std::move(e));
         BinOp op;
         if (match(TokenKind::PLUS)) op = BinOp::Add;
         else if (match(TokenKind::MINUS)) op = BinOp::Sub;
@@ -1230,6 +1263,9 @@ ExprPtr Parser::parse_additive() {
 ExprPtr Parser::parse_multiplicative() {
     auto e = parse_unary();
     while (true) {
+        if ((check(TokenKind::STAR) || check(TokenKind::SLASH) || check(TokenKind::PERCENT)) &&
+            check(TokenKind::EQ, 1))
+            return parse_compound(std::move(e));
         BinOp op;
         if (match(TokenKind::STAR)) op = BinOp::Mul;
         else if (match(TokenKind::SLASH)) op = BinOp::Div;
@@ -1295,7 +1331,9 @@ ExprPtr Parser::parse_postfix() {
         } else if (match(TokenKind::LBRACKET)) {
             auto ix = std::make_unique<IndexExpr>();
             ix->obj = std::move(e);
-            ix->index = parse_expr();
+            // One expr is ordinary indexing; a comma list is the explicit
+            // template-argument form: f[T1, T2](...) / std::map[int, str]().
+            do { ix->args.push_back(parse_expr()); } while (match(TokenKind::COMMA));
             expect(TokenKind::RBRACKET, "]");
             e = std::move(ix);
         } else break;
@@ -1432,6 +1470,13 @@ ExprPtr Parser::parse_primary() {
         // Scoped names in expressions: QObject::connect, std::filesystem::exists
         while (match(TokenKind::COLON_COLON))
             e->name += "::" + expect_ident("scope member").text;
+        return e;
+    }
+    // `array` in an expression is only the template-argument spelling
+    // array[T] (the type name); postfix parsing turns it into array[T].
+    if (check(TokenKind::ARRAY_KW)) {
+        auto e = std::make_unique<IdentExpr>();
+        e->name = advance().text;
         return e;
     }
     if (match(TokenKind::LPAREN)) {

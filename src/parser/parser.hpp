@@ -69,6 +69,7 @@ private:
     Ijr::ExprPtr parse_expr();       // full precedence, incl. `else` fallback
     void parse_bit_suffix(Ijr::VarDecl& v); // b'N / b'IDK after an initializer
     Ijr::ExprPtr parse_assign();
+    Ijr::ExprPtr parse_compound(Ijr::ExprPtr left);  // x op= e when the next tokens are op =
     Ijr::ExprPtr parse_ternary();
     Ijr::ExprPtr parse_or();
     Ijr::ExprPtr parse_and();

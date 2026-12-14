@@ -262,7 +262,8 @@ void SemanticChecker::check_expr(Expr& e) {
         return;
     }
     if (auto* ix = dynamic_cast<IndexExpr*>(&e)) {
-        check_expr(*ix->obj); check_expr(*ix->index);
+        check_expr(*ix->obj);
+        for (auto& a : ix->args) if (a) check_expr(*a);
         return;
     }
     if (auto* c = dynamic_cast<CallExpr*>(&e)) {

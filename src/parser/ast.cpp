@@ -56,7 +56,7 @@ void UnaryExpr::dump(int d) const {
     indent(d); std::cout << ")\n";
 }
 void AssignExpr::dump(int d) const {
-    indent(d); std::cout << "(assign =\n";
+    indent(d); std::cout << "(assign " << (op.empty() ? "=" : op) << "\n";
     if (target) target->dump(d + 1);
     if (value) value->dump(d + 1);
     indent(d); std::cout << ")\n";
@@ -74,7 +74,7 @@ void DerefExpr::dump(int d) const {
 void IndexExpr::dump(int d) const {
     indent(d); std::cout << "(index\n";
     if (obj) obj->dump(d + 1);
-    if (index) index->dump(d + 1);
+    for (auto& a : args) if (a) a->dump(d + 1);
     indent(d); std::cout << ")\n";
 }
 void CallExpr::dump(int d) const {
