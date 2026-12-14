@@ -23,15 +23,22 @@
 
 #include <torch/extension.h>
 
+#include <ATen/Dispatch.h>
 #include <ATen/EmptyTensor.h>
+#include <ATen/core/Generator.h>
+#include <ATen/core/GeneratorForPrivateuseone.h>
 #include <ATen/detail/PrivateUse1HooksInterface.h>
 #include <c10/core/Allocator.h>
+#include <c10/core/GeneratorImpl.h>
 #include <c10/core/Stream.h>
 #include <c10/core/TensorOptions.h>
 #include <c10/core/impl/DeviceGuardImplInterface.h>
 
 #include <cstdlib>
 #include <cstring>
+#include <random>
+#include <sstream>
+#include <string>
 
 namespace torch_ijrsdk {
 
@@ -77,6 +84,127 @@ class IjrAllocator final : public c10::Allocator {
 
 IjrAllocator g_allocator;
 
+// --------------------------------------------------------------- generator
+
+at::Generator make_generator(c10::DeviceIndex device_index);
+
+// A device generator: the RNG state lives on the device side (here a
+// std::mt19937_64 in this extension), so torch.rand/randn on ijrsdk consume
+// device state and torch.ijrsdk.get_rng_state()/set_rng_state() round-trip it,
+// independently of the CPU generator.
+class IjrGeneratorImpl final : public c10::GeneratorImpl { public:
+  explicit IjrGeneratorImpl(c10::DeviceIndex device_index = 0)
+      : c10::GeneratorImpl(
+            c10::Device(c10::DeviceType::PrivateUse1, device_index),
+            c10::DispatchKeySet(c10::DispatchKey::PrivateUse1)),
+        engine_(c10::default_rng_seed_val) {}
+
+  uint64_t seed() override {
+    uint64_t s = c10::detail::getNonDeterministicRandom();
+    engine_.seed(s);
+    current_seed_ = s;
+    offset_ = 0;
+    return s;
+  }
+
+  uint64_t current_seed() const override {
+    return current_seed_;
+  }
+
+  void set_current_seed(uint64_t seed) override {
+    engine_.seed(seed);
+    current_seed_ = seed;
+    offset_ = 0;
+  }
+
+  void set_offset(uint64_t offset) override {
+    offset_ = offset;
+  }
+
+  uint64_t get_offset() const override {
+    return offset_;
+  }
+
+  void set_state(const c10::TensorImpl& new_state) override {
+    TORCH_CHECK(new_state.dtype().toScalarType() == at::kByte,
+                "ijrsdk rng state must be a uint8 tensor");
+    std::string text(static_cast<const char*>(new_state.data()),
+                     new_state.numel());
+    std::istringstream iss(text);
+    iss >> engine_;
+    TORCH_CHECK(!iss.fail(), "invalid ijrsdk rng state");
+  }
+
+  c10::intrusive_ptr<c10::TensorImpl> get_state() const override {
+    std::ostringstream oss;
+    {
+      oss << engine_;
+    }
+    const std::string text = oss.str();
+    auto t = at::empty({static_cast<int64_t>(text.size())},
+                       at::TensorOptions().dtype(at::kByte));
+    std::memcpy(t.data_ptr(), text.data(), text.size());
+    return t.getIntrusivePtr();
+  }
+
+  // Fill a contiguous tensor with the device generator's state.
+  void uniform(at::Tensor& t, double from, double to) {
+    TORCH_CHECK(t.is_contiguous(), "ijrsdk random kernels need contiguous tensors");
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::uniform_real_distribution<double> dist(from, to);
+    AT_DISPATCH_FLOATING_TYPES_AND2(
+        at::kHalf, at::kBFloat16, t.scalar_type(), "ijr_uniform", [&] {
+          auto* data = t.data_ptr<scalar_t>();
+          for (int64_t i = 0; i < t.numel(); ++i) {
+            data[i] = static_cast<scalar_t>(dist(engine_));
+          }
+        });
+    offset_ += t.numel();
+  }
+
+  void normal(at::Tensor& t, double mean, double stddev) {
+    TORCH_CHECK(t.is_contiguous(), "ijrsdk random kernels need contiguous tensors");
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::normal_distribution<double> dist(mean, stddev);
+    AT_DISPATCH_FLOATING_TYPES_AND2(
+        at::kHalf, at::kBFloat16, t.scalar_type(), "ijr_normal", [&] {
+          auto* data = t.data_ptr<scalar_t>();
+          for (int64_t i = 0; i < t.numel(); ++i) {
+            data[i] = static_cast<scalar_t>(dist(engine_));
+          }
+        });
+    offset_ += t.numel();
+  }
+
+ protected:
+  IjrGeneratorImpl* clone_impl() const override {
+    auto* copy = new IjrGeneratorImpl(device_.index());
+    std::lock_guard<std::mutex> lock(const_cast<std::mutex&>(mutex_));
+    copy->engine_ = engine_;
+    copy->current_seed_ = current_seed_;
+    copy->offset_ = offset_;
+    return copy;
+  }
+
+ private:
+  std::mt19937_64 engine_;
+  uint64_t current_seed_ = c10::default_rng_seed_val;
+  uint64_t offset_ = 0;
+};
+
+// One generator per device; the interface hands out references that must
+// outlive every use (leaked on purpose - a static destructor could run after
+// libtorch's own statics at shutdown).
+at::Generator& default_generator(c10::DeviceIndex /*device_index*/ = 0) {
+  static at::Generator* gen =
+      new at::Generator(at::make_generator<IjrGeneratorImpl>(0));
+  return *gen;
+}
+
+at::Generator make_generator(c10::DeviceIndex device_index) {
+  return at::make_generator<IjrGeneratorImpl>(device_index);
+}
+
 // ------------------------------------------------------------------- hooks
 
 // The interface PyTorch consults for generic accelerator questions (autograd
@@ -94,6 +222,16 @@ class IjrHooks final : public at::PrivateUse1HooksInterface {
 
   bool hasPrimaryContext(c10::DeviceIndex /*device_index*/) const override {
     return true;
+  }
+
+  const at::Generator& getDefaultGenerator(
+      c10::DeviceIndex device_index) const override {
+    return default_generator(device_index);
+  }
+
+  at::Generator getNewGenerator(
+      c10::DeviceIndex device_index = -1) const override {
+    return make_generator(device_index < 0 ? 0 : device_index);
   }
 
   at::Device getDeviceFromPtr(void* /*data*/) const override {
@@ -241,6 +379,10 @@ const at::Tensor& resize_(
               "ijrsdk resize_ only supports contiguous memory format");
   auto* impl = self.unsafeGetTensorImpl();
   auto int_size = C10_AS_INTARRAYREF_SLOW(size);
+  // like ATen: resizing to the same shape is a no-op and keeps strides
+  if (impl->sizes() == int_size) {
+    return self;
+  }
   size_t nbytes = at::detail::computeStorageNbytesContiguous(
       int_size, impl->itemsize(), impl->storage_offset());
   if (static_cast<size_t>(impl->storage().nbytes()) < nbytes) {
@@ -279,5 +421,29 @@ TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-  m.doc() = "the ijrsdk device layer (allocator, device guard, empty kernels)";
+  m.doc() = "the ijrsdk device layer (allocator, device guard, generator, kernels)";
+
+  // device RNG, used by real_device.py's torch.ijrsdk module
+  m.def("manual_seed_all", [](uint64_t seed) {
+    torch_ijrsdk::default_generator().set_current_seed(seed);
+  });
+  m.def("initial_seed", []() {
+    return torch_ijrsdk::default_generator().current_seed();
+  });
+  m.def("get_rng_state", []() {
+    return torch_ijrsdk::default_generator().get_state();
+  });
+  m.def("set_rng_state", [](const at::Tensor& state) {
+    torch_ijrsdk::default_generator().set_state(state);
+  });
+  m.def("uniform_", [](at::Tensor& t, double from, double to) {
+    torch_ijrsdk::default_generator()
+        .get<torch_ijrsdk::IjrGeneratorImpl>()
+        ->uniform(t, from, to);
+  });
+  m.def("normal_", [](at::Tensor& t, double mean, double stddev) {
+    torch_ijrsdk::default_generator()
+        .get<torch_ijrsdk::IjrGeneratorImpl>()
+        ->normal(t, mean, stddev);
+  });
 }

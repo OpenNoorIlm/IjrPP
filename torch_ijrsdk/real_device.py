@@ -12,14 +12,18 @@ Tensor wrapper subclass, it registers an actual backend for
     ``torch.empty(2, 3, device="ijrsdk")`` produces a real tensor with a real
     (non-zero) data pointer;
   * ``aten::as_strided`` and ``aten::_copy_from``, the generic glue every
-    backend needs for views and for moving data between cpu and the device.
+    backend needs for views and for moving data between cpu and the device;
+  * a device ``GeneratorImpl`` (``IjrGeneratorImpl``) so ``torch.rand`` /
+    ``torch.randn`` consume device RNG state that ``torch.ijrsdk`` can seed and
+    save/restore, independently of the CPU generator.
 
 On the Python side it renames PrivateUse1 to ``ijrsdk``, registers the
 ``torch.ijrsdk`` device module, routes the IjrSDK-backed aten ops
 (``mm``, ``add``, ``mul``, ...) to the kernels in ``libijrsdk.so`` (the same
-ones ``torch_ijrsdk.torch_ext`` wraps), and installs a fallback that runs any
-other aten op through a CPU alias of the device memory while the device has no
-native kernels of its own.
+ones ``torch_ijrsdk.torch_ext`` wraps) - float32 and, where the bridge exports
+them (ABI 2), float64 - and installs a fallback that runs any other aten op
+through a CPU alias of the device memory while the device has no native
+kernels of its own.
 
 Requires ``libijrsdk.so`` next to this package (``make torchsdk-bridge``).
 
@@ -43,6 +47,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _CSRC = os.path.join(_HERE, "csrc", "ijr_device.cpp")
 
 _setup_done = False
+_ext = None
 _lib = None
 _fallback_lib = None
 _ijr_mod = None
@@ -54,22 +59,28 @@ def _load_extension():
     """Build (if needed) and load the C++ device layer."""
     from torch.utils.cpp_extension import load
 
+    global _ext
     kwargs = {}
     build_dir = os.environ.get("IJRSDK_TORCH_BUILD_DIR")
     if build_dir:
         kwargs["build_directory"] = build_dir
-    return load(
+    _ext = load(
         name="ijr_torch_device",
         sources=[_CSRC],
         extra_cflags=["-O2"],
         **kwargs,
     )
+    return _ext
 
 
 # ------------------------------------------------------------- device module
 
 class _IjrSdkModule:
-    """The minimal ``torch.ijrsdk`` backend module."""
+    """The minimal ``torch.ijrsdk`` backend module.
+
+    The RNG state lives in the C++ device generator (``_ext``), so seeding and
+    state round-trips are independent of the CPU generator.
+    """
 
     def is_available(self):
         return True
@@ -87,13 +98,16 @@ class _IjrSdkModule:
         return False
 
     def manual_seed_all(self, seed):
-        pass
+        _ext.manual_seed_all(int(seed))
+
+    def initial_seed(self):
+        return _ext.initial_seed()
 
     def get_rng_state(self, device=None):
-        return torch.empty(0, dtype=torch.uint8)
+        return _ext.get_rng_state()
 
     def set_rng_state(self, state, device=None):
-        pass
+        _ext.set_rng_state(state)
 
 
 def _setup_device_name():
@@ -132,7 +146,9 @@ def _status(status, name):
 
 
 def _ptr(t):
-    return ctypes.cast(t.data_ptr(), _ijr().PF)
+    """A typed pointer for the bridge: float* for f32, double* for f64."""
+    ti = _ijr()
+    return ctypes.cast(t.data_ptr(), ti.PD if t.dtype == torch.float64 else ti.PF)
 
 
 def _cpu_alias(t):
@@ -163,6 +179,14 @@ def _move_to_device(y):
     if isinstance(y, (tuple, list)):
         return type(y)(_move_to_device(i) for i in y)
     return y
+
+
+def _shares_storage(y, alias):
+    """Does the CPU tensor ``y`` view the same memory as ``alias``?"""
+    try:
+        return y.untyped_storage().data_ptr() == alias.untyped_storage().data_ptr()
+    except (RuntimeError, AttributeError):
+        return False
 
 
 def _generic(op, args, kwargs):
@@ -211,6 +235,14 @@ def _generic(op, args, kwargs):
             if id(y) in back:          # in-place / out= result
                 return back[id(y)]
             if y.device.type == "cpu":
+                # a view of an input alias becomes a view of the original
+                # device tensor, so writes through it reach the same memory
+                for alias, original in pairs:
+                    if y.dtype == original.dtype and _shares_storage(y, alias):
+                        offset = (y.storage_offset() - alias.storage_offset()
+                                  + original.storage_offset())
+                        return original.as_strided(
+                            y.size(), y.stride(), offset)
                 return _move_to_device(y)
             return y
         if isinstance(y, (tuple, list)):
@@ -230,17 +262,38 @@ def _fallback(op, *args, **kwargs):
 
 # ------------------------------------------------------- IjrSDK-backed ops
 
+# The bridge exports f64 entry points for these ops (ABI 2); the rest are
+# float32 only and fall back to the generic path for double tensors.
+_F64_BINARY = {"ijrsdk_vecadd", "ijrsdk_mul", "ijrsdk_sub", "ijrsdk_div"}
+_F64_UNARY = {"ijrsdk_sqrt", "ijrsdk_exp"}
+
+
 def _float32(*ts):
     return all(t.dtype == torch.float32 for t in ts)
 
 
+def _same_float_dtype(*ts):
+    dtypes = {t.dtype for t in ts}
+    return len(dtypes) == 1 and dtypes.pop() in (torch.float32, torch.float64)
+
+
+def _bridge(func, dtype):
+    """The bridge entry point for ``func`` at ``dtype``, or None."""
+    if dtype == torch.float64:
+        return func + "_f64" if func in _F64_BINARY | _F64_UNARY else None
+    return func
+
+
 def _mm_impl(aten_op, a, b):
-    if _float32(a, b) and a.dim() == 2 and b.dim() == 2 and a.shape[1] == b.shape[0]:
+    if _same_float_dtype(a, b) and a.dim() == 2 and b.dim() == 2 \
+            and a.shape[1] == b.shape[0]:
         a, b = a.contiguous(), b.contiguous()
         out = torch.empty((a.shape[0], b.shape[1]), dtype=a.dtype,
                           device=a.device)
-        _status(_ijr().lib.ijrsdk_matmul(_ptr(a), _ptr(b), _ptr(out),
-                                        a.shape[0], a.shape[1], b.shape[1]),
+        func = "ijrsdk_matmul_f64" if a.dtype == torch.float64 \
+            else "ijrsdk_matmul"
+        _status(getattr(_ijr().lib, func)(_ptr(a), _ptr(b), _ptr(out),
+                                         a.shape[0], a.shape[1], b.shape[1]),
                 "matmul")
         _log("matmul")
         return out
@@ -252,12 +305,15 @@ def _mm(a, b):
 
 
 def _mv(a, b):
-    if _float32(a, b) and a.dim() == 2 and b.dim() == 1 and a.shape[1] == b.shape[0]:
+    if _same_float_dtype(a, b) and a.dim() == 2 and b.dim() == 1 \
+            and a.shape[1] == b.shape[0]:
         a, b = a.contiguous(), b.contiguous()
         out = torch.empty(a.shape[0], dtype=a.dtype, device=a.device)
+        func = "ijrsdk_matmul_f64" if a.dtype == torch.float64 \
+            else "ijrsdk_matmul"
         # a (N, M) @ b (M,) is the N x 1 matmul, whose output is contiguous
-        _status(_ijr().lib.ijrsdk_matmul(_ptr(a), _ptr(b), _ptr(out),
-                                        a.shape[0], a.shape[1], 1), "matmul")
+        _status(getattr(_ijr().lib, func)(_ptr(a), _ptr(b), _ptr(out),
+                                         a.shape[0], a.shape[1], 1), "matmul")
         _log("matmul")
         return out
     return _generic(torch.ops.aten.mv.default, (a, b), {})
@@ -266,27 +322,31 @@ def _mv(a, b):
 def _binary(name, func, aten):
     def impl(a, b, *args, **kwargs):
         if (isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor)
-                and _float32(a, b)):
-            a2, b2 = torch.broadcast_tensors(a, b)
-            a2, b2 = a2.contiguous(), b2.contiguous()
-            out = torch.empty_like(a2)
-            _status(getattr(_ijr().lib, func)(_ptr(a2), _ptr(b2), _ptr(out),
-                                             a2.numel()), name)
-            _log(name)
-            return out
+                and _same_float_dtype(a, b)):
+            bridge = _bridge(func, a.dtype)
+            if bridge is not None:
+                a2, b2 = torch.broadcast_tensors(a, b)
+                a2, b2 = a2.contiguous(), b2.contiguous()
+                out = torch.empty_like(a2)
+                _status(getattr(_ijr().lib, bridge)(
+                    _ptr(a2), _ptr(b2), _ptr(out), a2.numel()), name)
+                _log(name)
+                return out
         return _generic(aten, (a, b) + args, dict(kwargs))
     return impl
 
 
 def _unary(name, func, aten):
     def impl(a):
-        if _float32(a):
-            a = a.contiguous()
-            out = torch.empty_like(a)
-            _status(getattr(_ijr().lib, func)(_ptr(a), _ptr(out), a.numel()),
-                    name)
-            _log(name)
-            return out
+        if isinstance(a, torch.Tensor) and _same_float_dtype(a):
+            bridge = _bridge(func, a.dtype)
+            if bridge is not None:
+                a = a.contiguous()
+                out = torch.empty_like(a)
+                _status(getattr(_ijr().lib, bridge)(
+                    _ptr(a), _ptr(out), a.numel()), name)
+                _log(name)
+                return out
         return _generic(aten, (a,), {})
     return impl
 
@@ -352,6 +412,60 @@ def _relu(a):
     return _unary("relu", "ijrsdk_relu", torch.ops.aten.relu.default)(a)
 
 
+_RANDOM_DTYPES = (torch.float32, torch.float64, torch.float16, torch.bfloat16)
+
+
+def _with_generator(generator, kernel, a, *args):
+    """Run a device RNG kernel with an explicit ijrsdk generator.
+
+    The C++ generator behind the kernel is the device default, so the
+    explicit generator's state is swapped in for the call and the advanced
+    state is swapped back out afterwards.
+    """
+    default_state = _ext.get_rng_state()
+    _ext.set_rng_state(generator.get_state())
+    try:
+        kernel(a, *args)
+    finally:
+        generator.set_state(_ext.get_rng_state())
+        _ext.set_rng_state(default_state)
+
+
+def _uniform_(a, from_=0.0, to=1.0, generator=None):
+    """Device RNG for torch.rand: the state lives in the C++ generator."""
+    eligible = a.dtype in _RANDOM_DTYPES and a.is_contiguous()
+    if eligible and generator is None:
+        _ext.uniform_(a, float(from_), float(to))
+        return a
+    if (eligible and generator is not None
+            and generator.device.type == DEVICE_NAME):
+        _with_generator(generator, _ext.uniform_, a, float(from_), float(to))
+        return a
+    return _generic(torch.ops.aten.uniform_.default, (a, from_, to),
+                    {"generator": generator})
+
+
+def _normal_(a, mean=0.0, std=1.0, generator=None):
+    """Device RNG for torch.randn: the state lives in the C++ generator."""
+    eligible = a.dtype in _RANDOM_DTYPES and a.is_contiguous()
+    if eligible and generator is None:
+        _ext.normal_(a, float(mean), float(std))
+        return a
+    if (eligible and generator is not None
+            and generator.device.type == DEVICE_NAME):
+        _with_generator(generator, _ext.normal_, a, float(mean), float(std))
+        return a
+    return _generic(torch.ops.aten.normal_.default, (a, mean, std),
+                    {"generator": generator})
+
+
+def _copy_from_and_resize(self, dst):
+    """Resize ``dst`` to ``self`` and copy into it (any device combination)."""
+    dst.resize_(self.size())
+    _cpu_alias(dst).copy_(_cpu_alias(self))
+    return dst
+
+
 # ---------------------------------------------------------------- register
 
 _KERNELS = {
@@ -369,6 +483,9 @@ _KERNELS = {
     "sum": _sum,
     "_softmax": _softmax,
     "dot": _dot,
+    "_copy_from_and_resize": _copy_from_and_resize,
+    "uniform_": _uniform_,
+    "normal_": _normal_,
 }
 
 
@@ -387,8 +504,8 @@ def setup():
     global _setup_done
     if _setup_done:
         return
-    _setup_device_name()
     _load_extension()
+    _setup_device_name()
     _register_kernels()
     _setup_done = True
 

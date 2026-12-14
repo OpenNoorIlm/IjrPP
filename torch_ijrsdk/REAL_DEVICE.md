@@ -10,49 +10,63 @@ that layer, plus a Python module that wires it up.
 
 | file | what it is |
 | --- | --- |
-| `csrc/ijr_device.cpp` | C++17/C++20 PyTorch extension: `c10::Allocator`, `DeviceGuardImplInterface`, `PrivateUse1HooksInterface`, `empty.memory_format`, `empty_strided`, `as_strided`, `_copy_from` |
+| `csrc/ijr_device.cpp` | PyTorch C++ extension: `c10::Allocator`, `DeviceGuardImplInterface`, `PrivateUse1HooksInterface`, `GeneratorImpl`, `empty.memory_format`, `empty_strided`, `as_strided`, `_copy_from`, `resize_` |
 | `real_device.py` | loads the extension (`torch.utils.cpp_extension.load`), renames PrivateUse1 to `ijrsdk`, registers `torch.ijrsdk`, registers the IjrSDK-backed aten kernels and a generic fallback |
 | `test_real_device.py` | the test (`make torch-real-device-test`) |
 
 ## What the C++ layer registers
 
 * **Allocator** (`IjrAllocator`): registered with `c10::SetAllocator(
-  DeviceType::PrivateUse1, ...)`.  It hands out host memory (`malloc`), because
-  IjrSDK's GPU path is driver-level and does not expose device memory to the
-  host yet.  `torch.empty(2, 3, device="ijrsdk")` therefore gets a real,
+  DeviceType::PrivateUse1, ...)`.  It hands out 64-byte aligned host memory,
+  because IjrSDK's GPU path is driver-level and does not expose device memory
+  to the host yet.  `torch.empty(2, 3, device="ijrsdk")` therefore gets a real,
   non-zero `data_ptr()`.
 * **Device guard** (`IjrDeviceGuardImpl`): `C10_REGISTER_GUARD_IMPL(PrivateUse1,
   ...)`; one device (index 0), one default stream.
 * **Hooks** (`IjrHooks`): `at::RegisterPrivateUse1HooksInterface` - the
-  autograd engine refuses to run without it.
+  autograd engine and `torch.Generator` consult it; it supplies the default
+  and new device generators.
+* **Generator** (`IjrGeneratorImpl`): a `c10::GeneratorImpl` over
+  `std::mt19937_64`.  The RNG state belongs to the device backend (it is *not*
+  the CPU generator): it is seeded through `torch.ijrsdk.manual_seed_all`,
+  saved/restored through `torch.ijrsdk.get_rng_state`/`set_rng_state`, and
+  consumed by `aten::uniform_`/`aten::normal_` kernels.  The engine runs on the
+  host for now - IjrSDK has no device-side RNG to call - but the state is
+  per-device and independent of the CPU one.
 * **Kernels**: `empty.memory_format` and `empty_strided` (via
-  `at::detail::empty_generic_symint` / `empty_strided_symint_generic`), plus
-  `as_strided` (views share storage) and `_copy_from` (cpu <-> device copies,
-  which is what `clone`, `copy_`, `.to()` and `.cpu()` funnel into).
+  `at::detail::empty_generic_symint` / `empty_strided_symint_generic`),
+  `as_strided` (views share storage), `_copy_from` (cpu <-> device copies,
+  which `clone`, `copy_`, `.to()` and `.cpu()` funnel into) and `resize_`
+  (reallocates through the device allocator; same-shape calls keep strides
+  like ATen).
 
 ## What the Python layer registers
 
 `torch.utils.rename_privateuse1_backend("ijrsdk")`, a `torch.ijrsdk` device
-module (`is_available`, `device_count`, `current_device`, ...), and
-`aten` kernels for the ops of `torch_ext.py`:
+module (`is_available`, `device_count`, `current_device`,
+`manual_seed_all`, `get_rng_state`, `set_rng_state`, ...), and `aten` kernels
+for the ops of `torch_ext.py`:
 
-| torch_ext op | aten kernel | IjrSDK entry point |
+| torch_ext op | aten kernel | IjrSDK entry point (f32 / f64) |
 | --- | --- | --- |
-| `matmul` | `mm`, `matmul` | `ijrsdk_matmul` |
-| `vecadd` | `add.Tensor` | `ijrsdk_vecadd` |
-| `mul` | `mul.Tensor` | `ijrsdk_mul` |
-| `sub` | `sub.Tensor` | `ijrsdk_sub` |
-| `div` | `div.Tensor` | `ijrsdk_div` |
-| `neg` | `neg` | `ijrsdk_neg` |
-| `exp` | `exp` | `ijrsdk_exp` |
-| `sqrt` | `sqrt` | `ijrsdk_sqrt` |
-| `log` | `log` | `ijrsdk_log` |
-| `relu` | `relu` | `ijrsdk_relu` |
-| `sum` | `sum` | `ijrsdk_sum` |
-| `softmax` | `softmax.int` | `ijrsdk_softmax` |
-| `dot` | `dot` | `ijrsdk_dot` |
+| `matmul` | `mm`, `mv` | `ijrsdk_matmul` / `ijrsdk_matmul_f64` |
+| `vecadd` | `add.Tensor` | `ijrsdk_vecadd` / `ijrsdk_vecadd_f64` |
+| `mul` | `mul.Tensor` | `ijrsdk_mul` / `ijrsdk_mul_f64` |
+| `sub` | `sub.Tensor` | `ijrsdk_sub` / `ijrsdk_sub_f64` |
+| `div` | `div.Tensor` | `ijrsdk_div` / `ijrsdk_div_f64` |
+| `sqrt` | `sqrt` | `ijrsdk_sqrt` / `ijrsdk_sqrt_f64` |
+| `exp` | `exp` | `ijrsdk_exp` / `ijrsdk_exp_f64` |
+| `neg` | `neg` | `ijrsdk_neg` (f32 only) |
+| `relu` | `relu` | `ijrsdk_relu` (f32 only) |
+| `log` | `log` | `ijrsdk_log` (f32 only) |
+| `sum` | `sum` | `ijrsdk_sum` (f32 only) |
+| `softmax` | `_softmax` | `ijrsdk_softmax` (f32 only) |
+| `dot` | `dot` | `ijrsdk_dot` (f32 only) |
 
 `scale` has no aten equivalent and stays a `torch.ops.torch_ijrsdk` op.
+`matmul` and `softmax.int` are CompositeImplicitAutograd and are deliberately
+not overridden: their decomposition *is* their autograd formula, so the
+IjrSDK routing lives on their primitives (`mm`, `mv`, `_softmax`).
 
 The kernels write straight into the device tensor's memory (the pointers go to
 `libijrsdk.so`), and autograd is the normal PyTorch autograd above them - the
@@ -60,8 +74,10 @@ backward graph redispatches into the same kernels.
 
 Every other aten op falls through to a fallback that runs the CPU kernel on a
 zero-copy CPU alias of the device memory (the memory is host memory today) and
-copies the result back to the device.  This keeps the device usable while it
-has no native kernel set - it is a stopgap, not a backend.
+gives the result its device identity back.  For a view output the fallback
+returns a view of the original device tensor instead of a copy, so aliasing is
+preserved (see below).  This keeps the device usable while it has no native
+kernel set - it is a stopgap, not a backend.
 
 ## What works
 
@@ -77,32 +93,59 @@ ok  test_ijrsdk_add      # add routed to ijrsdk_vecadd, broadcasting
 ok  test_autograd        # matmul/elementwise grads match CPU autograd, .grad on device
 ok  test_cpu_roundtrip   # .cpu() / .to() both ways, grad through the cpu copy
 ok  test_views           # t() shares storage, contiguous() of a view
+ok  test_fallback_views  # view() through the fallback aliases the base tensor
+ok  test_copy_from_and_resize  # device tensor resized and filled from cpu, and back
+ok  test_resize          # same-shape resize_ keeps strides, new shape is contiguous
+ok  test_device_rng      # device generator: seed, state round-trip, independence
+                         #   from CPU RNG, explicit torch.Generator(device="ijrsdk")
+ok  test_float64         # f64 mm/add routed to *_f64, other ops fall back,
+                         #   always correct values, f64 autograd
 ```
 
-Beyond the test: `nn.Linear` forward/backward, SGD and Adam updates match the CPU
-bit for bit (same seed), `max`/`min`/`sort`, `cat`, `view`/`reshape`/slicing,
-`torch.arange`, `.to(dtype)`, and `torch.tensor(..., device="ijrsdk")` all work.
+Beyond the test: `nn.Linear` forward/backward, SGD and Adam updates match the
+CPU bit for bit (same seed), `max`/`min`/`sort`, `cat`, `view`/`reshape`/
+slicing, `torch.arange`, `.to(dtype)`, and `torch.tensor(..., device="ijrsdk")`
+all work.
+
+## Fallback view aliasing - exact behaviour
+
+The fallback maps each device argument to a CPU alias of the same memory and
+runs the CPU kernel.  When converting results back:
+
+* **preserved**: in-place and `out=` results (the alias is mapped back to the
+  original tensor object), results that are exactly an input, and view
+  results that share storage with an input alias (returned as
+  `original.as_strided(...)`, so the base and the view stay one memory region -
+  `t.view(6).fill_(9)` changes `t`, and the version counter is shared through
+  the autograd view wrapper).
+* **not preserved**: a view whose dtype differs from the base (e.g.
+  `t.view(torch.int32)`) is copied - values are correct but writes no longer
+  reach the base; this is a deliberate guard because the device view would
+  otherwise reinterpret the element layout incorrectly.
+* **not preserved**: aliasing between two *outputs* that does not go through
+  an input (only possible for ops that return several views of a fresh
+  temporary) - each output is converted independently.
+* **edge case**: if a CPU kernel *resizes* an input alias, the fallback
+  resizes the original tensor and copies the data back, but views of the
+  original created before that call keep pointing at the old storage.
 
 ## What is still missing
 
 * **GPU memory.**  The allocator is host-backed.  When IjrSDK exposes
-  amdgpu device memory (allocation + host<->device copy), `IjrAllocator` is the
-  only piece that changes: allocate device memory, and the `_copy_from`
-  kernel / fallback CPU alias become real transfers.  Everything else
-  (dispatch, autograd, kernels) already treats the tensor as an `ijrsdk`
-  tensor.
+  amdgpu device memory (allocation + host<->device copy), `IjrAllocator` and
+  the copy path are the pieces that change; dispatch, autograd and kernels
+  already treat the tensor as an `ijrsdk` tensor.  The CPU-alias fallback and
+  the host-side RNG engine also stop being possible then.
 * **A native kernel set.**  Unregistered aten ops go through the CPU-alias
-  fallback (correct values, but it copies and cannot preserve view aliasing
-  between fallback outputs and their inputs).  Registering more kernels - in
-  C++ or by extending the `_KERNELS` table - removes ops from that path.
-* **Composite-implicit ops** (`matmul`, `softmax.int`, ...) are deliberately
-  not overridden: their decomposition is their autograd formula.  Their
-  primitives (`mm`, `mv`, `_softmax`, ...) are the IjrSDK-backed kernels.
-* **Device generators.**  `torch.randn(..., device="ijrsdk")` happens to work
-  through the fallback today, but a proper `GeneratorImpl` for PrivateUse1 is
-  not registered, so RNG state is really CPU state.
-* **`_copy_from_and_resize` / non-contiguous `resize_`** on device tensors are
-  not implemented (`resize_` handles contiguous output tensors only).
+  fallback (correct values, but it copies).
+* **f64 acceleration.**  The bridge's `*_f64` entry points run on the CPU
+  `Device64` kernels (IjrSDK's AMD backend is 32-bit float only), so double
+  tensors are correct but not GPU-accelerated.  Only 7 ops have f64 exports;
+  the others use the generic fallback.
+* **`torch.manual_seed` does not seed the device** (use
+  `torch.ijrsdk.manual_seed_all`); the device RNG engine is host-side.
+* **Non-contiguous random fills** (`uniform_`/`normal_` on a non-contiguous
+  tensor) go through the CPU fallback with a CPU generator.
 
 ## Build notes
 

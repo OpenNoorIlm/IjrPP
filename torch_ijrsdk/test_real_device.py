@@ -153,9 +153,136 @@ def test_views():
     close("contiguous of view", v.contiguous().cpu(), src.t().contiguous())
 
 
+def test_fallback_views():
+    # aten::view is a backend op: it has no composite kernel, so it goes
+    # through the fallback.  The fallback must hand back a view of the base,
+    # not an independent copy.
+    t = torch.arange(6, dtype=torch.float32).reshape(2, 3).to("ijrsdk")
+    v = t.view(6)
+    check("view is a device tensor", v.device.type == "ijrsdk")
+    check("fallback view shares storage", v.data_ptr() == t.data_ptr())
+    with torch.no_grad():
+        v.fill_(9.0)
+    close("write through a fallback view reaches the base", t.cpu(),
+          torch.full((2, 3), 9.0))
+
+
+def test_copy_from_and_resize():
+    src = torch.arange(6, dtype=torch.float32).reshape(2, 3)
+
+    dst = torch.empty(0, device="ijrsdk")
+    torch.ops.aten._copy_from_and_resize(src, dst)
+    check("resized the device tensor", dst.shape == (2, 3))
+    close("cpu -> device copy", dst.cpu(), src)
+
+    dst_cpu = torch.empty(0)
+    torch.ops.aten._copy_from_and_resize(dst, dst_cpu)
+    check("resized the cpu tensor", dst_cpu.shape == (2, 3))
+    close("device -> cpu copy", dst_cpu, src)
+
+
+def test_resize():
+    t = torch.arange(6, dtype=torch.float32).reshape(2, 3).to("ijrsdk").t()
+    before = t.stride()
+    t.resize_(t.size())
+    check("resize_ to the same size keeps strides", t.stride() == before)
+
+    t.resize_((5, 2))
+    check("resize_ to a new size is contiguous",
+          t.shape == (5, 2) and t.stride() == (2, 1))
+    t.fill_(1.0)
+    close("resized tensor is usable", t.cpu(), torch.ones(5, 2))
+
+
+def test_device_rng():
+    torch.ijrsdk.manual_seed_all(7)
+    a = torch.randn(5, device="ijrsdk")
+    torch.ijrsdk.manual_seed_all(7)
+    b = torch.randn(5, device="ijrsdk")
+    check("same device seed, same values", torch.equal(a, b))
+    check("values on device", a.device.type == "ijrsdk")
+
+    state = torch.ijrsdk.get_rng_state()
+    check("rng state is a byte tensor",
+          state.dtype == torch.uint8 and state.numel() > 0)
+    c = torch.randn(3, device="ijrsdk")
+    torch.ijrsdk.set_rng_state(state)
+    d = torch.randn(3, device="ijrsdk")
+    check("rng state round trip", torch.equal(c, d))
+
+    # the device generator is independent of the cpu generator
+    torch.manual_seed(1234)
+    cpu_state = torch.get_rng_state()
+    torch.ijrsdk.manual_seed_all(99)
+    x1 = torch.randn(4, device="ijrsdk")
+    check("device rng does not consume cpu rng",
+          torch.equal(torch.get_rng_state(), cpu_state))
+    torch.ijrsdk.manual_seed_all(99)
+    x2 = torch.randn(4, device="ijrsdk")
+    check("device rng is deterministic", torch.equal(x1, x2))
+
+    # an explicit device generator
+    g = torch.Generator(device="ijrsdk")
+    g.manual_seed(5)
+    r1 = torch.randn(4, device="ijrsdk", generator=g)
+    g.manual_seed(5)
+    r2 = torch.randn(4, device="ijrsdk", generator=g)
+    check("explicit device generator is deterministic", torch.equal(r1, r2))
+
+    r = torch.rand(64, device="ijrsdk")
+    check("rand in [0, 1)", bool((r >= 0).all() and (r < 1).all()))
+
+
+def test_float64():
+    a = torch.randn(3, 4, dtype=torch.float64)
+    b = torch.randn(4, 2, dtype=torch.float64)
+    ad, bd = a.to("ijrsdk"), b.to("ijrsdk")
+    check("float64 on device",
+          ad.device.type == "ijrsdk" and ad.dtype == torch.float64)
+
+    rd.ROUTE_LOG = []
+    c = ad @ bd
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 matmul routed through IjrSDK, got %r" % (routes,),
+          "matmul" in routes)
+    close("f64 matmul", c.cpu(), a @ b, tol=1e-12)
+
+    rd.ROUTE_LOG = []
+    s = ad + ad
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 add routed through IjrSDK, got %r" % (routes,),
+          "vecadd" in routes)
+    close("f64 add", s.cpu(), a + a, tol=1e-12)
+
+    for name, got, want in [
+        ("mul", ad * ad, a * a),
+        ("sub", ad - ad, a - a),
+        ("div", ad / (ad + 1), a / (a + 1)),
+        ("sqrt", ad.abs().sqrt(), a.abs().sqrt()),
+        ("exp", ad.exp(), a.exp()),
+    ]:
+        check("%s stays float64" % name, got.dtype == torch.float64)
+        close("f64 %s" % name, got.cpu(), want, tol=1e-12)
+
+    # ops without an f64 bridge export still work (generic fallback)
+    close("f64 log", ad.abs().log().cpu(), a.abs().log(), tol=1e-12)
+    close("f64 neg", (-ad).cpu(), -a, tol=1e-12)
+
+    # autograd in double precision
+    xd = a.detach().clone().to("ijrsdk").requires_grad_(True)
+    (xd @ xd.t()).sum().backward()
+    xc = a.detach().clone().requires_grad_(True)
+    (xc @ xc.t()).sum().backward()
+    close("f64 autograd", xd.grad.cpu(), xc.grad, tol=1e-10)
+
+
 def main():
     tests = [test_creation, test_fill, test_ijrsdk_matmul, test_ijrsdk_add,
-             test_autograd, test_cpu_roundtrip, test_views]
+             test_autograd, test_cpu_roundtrip, test_views,
+             test_fallback_views, test_copy_from_and_resize, test_resize,
+             test_device_rng, test_float64]
     for test in tests:
         test()
         print("ok  %s" % test.__name__)
