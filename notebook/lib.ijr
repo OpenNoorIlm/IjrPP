@@ -6,6 +6,7 @@
 ` It can also be used from the command line (see notebook_test.ijr).
 
 import ijr::kernel
+import ijr::ipynb
 
 include <cstdio>
 include <cstdlib>
@@ -152,3 +153,20 @@ $QML func LoadNotebook(str(path)) -> str:
     if not Exists(path):
         return ""
     return ReadAll(path)
+
+` Open either our plain format or a Jupyter .ipynb (converted).
+$QML func OpenNotebook(str(path)) -> str:
+    if not Exists(path):
+        return ""
+    str text = ReadAll(path)
+    if IsIpynbText(text):
+        return IpynbToNotebook(text)
+    return text
+
+` Save as .ipynb when the path asks for it, else in our plain format.
+$QML func SaveNotebookAs(str(path), str(text)) -> str:
+    if path.size() >= 6 and path.substr(path.size() - 6, 6) == ".ipynb":
+        WriteAll(path, NotebookToIpynb(text))
+        return "saved " + path + " (Jupyter nbformat 4)"
+    WriteAll(path, text)
+    return "saved " + path

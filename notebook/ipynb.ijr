@@ -1,0 +1,185 @@
+` ipynb.ijr - Jupyter notebook (.ipynb, nbformat 4) import/export.
+`
+` Mapping between our cell kinds and Jupyter cells:
+`   main      <-> code cell,    metadata {"ijr_kind": "main"}
+`   normal    <-> code cell,    metadata {"ijr_kind": "normal"}
+`                             (a code cell without the tag imports as normal)
+`   markdown  <-> markdown cell
+`
+` The cell source and kind round-trip. Code outputs and execution counts are
+` not part of our notebook model, so they are dropped on import and written
+` empty on export. `source` is accepted as a string or as Jupyter's array of
+` lines, and written as an array of lines.
+`
+` Markdown cells are plain text here: the UI shows them as a label, it does
+` not render markdown (no headings, links, emphasis...).
+
+import ijr::json
+import ijr::kernel
+
+` One cell of our own notebook format (---cell--- <kind> blocks).
+class NbCell():
+    Public str kind = "normal"
+    Public str code = ""
+
+func TrimSpace(str(s)) -> str:
+    int b = 0
+    int e = s.size()
+    while b < e and (s.substr(b, 1) == " " or s.substr(b, 1) == "\t"):
+        b = b + 1
+    while e > b and (s.substr(e - 1, 1) == " " or s.substr(e - 1, 1) == "\t"):
+        e = e - 1
+    return s.substr(b, e - b)
+
+` Jupyter's `source`: a plain string or an array of line strings.
+func IpynbSourceText(JsonValue(src)) -> str:
+    if src.kind == 4:
+        return src.text
+    str r = ""
+    if src.kind == 5:
+        for item in src.items:
+            if item.kind == 4:
+                r = r + item.text
+    return r
+
+` The inverse: source as an array of lines ("\n" kept at the end of each).
+func IpynbSourceLines(str(code)) -> JsonValue:
+    array[JsonValue] parts
+    int start = 0
+    for (int i = 0; i < code.size(); i++):
+        if code.substr(i, 1) == "\n":
+            parts.push_back(json_string(code.substr(start, i - start + 1)))
+            start = i + 1
+    if start < code.size():
+        parts.push_back(json_string(code.substr(start, code.size() - start)))
+    return json_array(parts)
+
+` Parse our notebook text into cells (same format as main.qml).
+func ParseNotebookCells(str(text)) -> array[NbCell]:
+    array[NbCell] cells
+    NbCell cur
+    bool started = false
+    bool any = false
+    int at = 0
+    while at <= text.size():
+        int nl = text.find("\n", at)
+        int end = text.size()
+        if nl != std::string::npos:
+            end = nl
+        str line = text.substr(at, end - at)
+        if line.find("---cell---") == 0:
+            if started:
+                cells.push_back(cur)
+            NbCell c
+            str rest = TrimSpace(line.substr(10, line.size() - 10))
+            if rest == "main" or rest == "markdown":
+                c.kind = rest
+            cur = c
+            started = true
+            any = false
+        else:
+            if not started:
+                started = true     ` legacy file: first cell has no marker
+            if any:
+                cur.code = cur.code + "\n"
+            cur.code = cur.code + line
+            any = true
+        if nl == std::string::npos:
+            break
+        at = nl + 1
+    if started:
+        cells.push_back(cur)
+    return cells
+
+func CellsToNotebook(array[NbCell](cells)) -> str:
+    str r = ""
+    for (int i = 0; i < cells.size(); i++):
+        if i > 0:
+            r = r + "\n"
+        r = r + "---cell--- " + cells[i].kind + "\n" + cells[i].code
+    return r
+
+` Does this text look like JSON (i.e. possibly a .ipynb)?
+$QML func IsIpynbText(str(text)) -> bool:
+    int i = 0
+    while i < text.size():
+        str c = text.substr(i, 1)
+        if c != " " and c != "\t" and c != "\n" and c != "\r":
+            return c == "{"
+        i = i + 1
+    return false
+
+` Jupyter notebook JSON -> our notebook text ("" when it is not an ipynb).
+$QML func IpynbToNotebook(str(jtext)) -> str:
+    JsonResult r = json_loads(jtext)
+    if not r.ok:
+        return ""
+    JsonValue root = r.value
+    if root.kind != 6:
+        return ""
+    JsonValue cellsJson = json_get(root, "cells")
+    if cellsJson.kind != 5:
+        return ""
+    array[NbCell] cells
+    for cell in cellsJson.items:
+        if cell.kind != 6:
+            continue
+        JsonValue ctype = json_get(cell, "cell_type")
+        str ct = ctype.kind == 4 ? ctype.text : ""
+        NbCell c
+        if ct == "markdown":
+            c.kind = "markdown"
+        else if ct == "code" or ct == "raw":
+            c.kind = "normal"
+            JsonValue meta = json_get(cell, "metadata")
+            if meta.kind == 6:
+                JsonValue k = json_get(meta, "ijr_kind")
+                if k.kind == 4 and (k.text == "main" or k.text == "normal"):
+                    c.kind = k.text
+        else:
+            continue
+        c.code = IpynbSourceText(json_get(cell, "source"))
+        cells.push_back(c)
+    return CellsToNotebook(cells)
+
+` Our notebook text -> Jupyter notebook JSON (nbformat 4).
+$QML func NotebookToIpynb(str(text)) -> str:
+    array[NbCell] cells = ParseNotebookCells(text)
+    array[JsonValue] jcells
+    array[JsonValue] noOutputs
+    for (int ci = 0; ci < cells.size(); ci++):
+        NbCell c = cells[ci]
+        JsonValue cell = json_object()
+        json_put(cell, "id", json_string("ijr-cell-" + std::to_string(ci)))
+        if c.kind == "markdown":
+            json_put(cell, "cell_type", json_string("markdown"))
+            json_put(cell, "metadata", json_object())
+        else:
+            json_put(cell, "cell_type", json_string("code"))
+            json_put(cell, "execution_count", json_null())
+            JsonValue meta = json_object()
+            json_put(meta, "ijr_kind", json_string(c.kind))
+            json_put(cell, "metadata", meta)
+            json_put(cell, "outputs", json_array(noOutputs))
+        json_put(cell, "source", IpynbSourceLines(c.code))
+        jcells.push_back(cell)
+
+    JsonValue root = json_object()
+    json_put(root, "cells", json_array(jcells))
+
+    JsonValue ks = json_object()
+    json_put(ks, "display_name", json_string(Kernel::DisplayName()))
+    json_put(ks, "language", json_string("ijr"))
+    json_put(ks, "name", json_string("ijr"))
+    JsonValue li = json_object()
+    json_put(li, "name", json_string("ijr"))
+    json_put(li, "file_extension", json_string(".ijr"))
+    json_put(li, "mimetype", json_string("text/x-ijr"))
+    JsonValue meta = json_object()
+    json_put(meta, "kernelspec", ks)
+    json_put(meta, "language_info", li)
+    json_put(root, "metadata", meta)
+
+    json_put(root, "nbformat", json_int(4))
+    json_put(root, "nbformat_minor", json_int(5))
+    return json_dumps(root)

@@ -10,6 +10,28 @@ func Fail(int(code), str(what), str(got)) -> int:
     Kernel::Stop()
     return code
 
+` What an .ipynb holds, independent of formatting: cell type, our kind and
+` the joined source of every cell.
+func IpynbFingerprint(str(jtext)) -> str:
+    JsonResult r = json_loads(jtext)
+    if not r.ok:
+        return "invalid"
+    str fp = ""
+    JsonValue cells = json_get(r.value, "cells")
+    for cell in cells.items:
+        JsonValue ctype = json_get(cell, "cell_type")
+        str ct = ctype.kind == 4 ? ctype.text : "?"
+        str kind = "normal"
+        JsonValue meta = json_get(cell, "metadata")
+        if meta.kind == 6:
+            JsonValue k = json_get(meta, "ijr_kind")
+            if k.kind == 4:
+                kind = k.text
+        if ct == "markdown":
+            kind = "markdown"
+        fp = fp + ct + ":" + kind + ":" + IpynbSourceText(json_get(cell, "source")) + "\n----\n"
+    return fp
+
 func main() -> int:
     ` --- test setup: an importable module and a short cell deadline ---
     str moddir = TempDir() + "/modules"
@@ -129,6 +151,43 @@ func main() -> int:
     str modern = LegacyNote("class A():\n    int x = 1\n")
     if modern != "":
         return Fail(26, "modern cell has no legacy note", modern)
+
+    ` --- .ipynb import/export (nbformat 4) ---
+    str nb = "{\"cells\": ["
+    nb = nb + "{\"cell_type\": \"markdown\", \"metadata\": {}, \"source\": [\"# Demo\\n\", \"Some *text*\"]}, "
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 3, \"metadata\": {\"ijr_kind\": \"main\"}, \"outputs\": [{\"output_type\": \"stream\", \"text\": \"9\\n\"}], \"source\": \"x : int = 9\\nprintl(x)\"}, "
+    nb = nb + "{\"cell_type\": \"code\", \"metadata\": {}, \"outputs\": [], \"source\": \"class A():\\n    int v = 1\"}"
+    nb = nb + "], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}"
+    if not IsIpynbText(nb):
+        return Fail(30, "ipynb text is detected", nb)
+    if IsIpynbText("---cell--- main\nprintl(1)\n"):
+        return Fail(31, "our format is not ipynb", nb)
+    str ours = IpynbToNotebook(nb)
+    if not Has(ours, "---cell--- markdown") or not Has(ours, "---cell--- main") or not Has(ours, "---cell--- normal"):
+        return Fail(32, "ipynb cell kinds", ours)
+    if not Has(ours, "class A():") or not Has(ours, "# Demo"):
+        return Fail(33, "ipynb cell source", ours)
+    str ipynbBack = NotebookToIpynb(ours)
+    if IpynbFingerprint(nb) != IpynbFingerprint(ipynbBack):
+        return Fail(34, "ipynb roundtrip", ipynbBack)
+    if IpynbToNotebook("not json") != "":
+        return Fail(35, "invalid ipynb is rejected", IpynbToNotebook("not json"))
+    ` file path: save as .ipynb, open it again
+    str ipath = TempDir() + "/test.ipynb"
+    str saved = SaveNotebookAs(ipath, ours)
+    if not Has(saved, "nbformat 4"):
+        return Fail(36, "SaveNotebookAs writes ipynb", saved)
+    str reopened = OpenNotebook(ipath)
+    if reopened != ours:
+        return Fail(37, "ipynb file roundtrip", reopened)
+
+    ` --- markdown cells are shown, not executed ---
+    str md = RunCellAs("# not code\n", "markdown")
+    if not Has(md, "not executed"):
+        return Fail(38, "markdown is not executed", md)
+    str aftermd = RunCellAs("printl(\"after markdown\")\n", "main")
+    if not Has(aftermd, "after markdown"):
+        return Fail(39, "session works after markdown", aftermd)
 
     ` --- kernelspec: language + display name ---
     str info = KernelInfo()

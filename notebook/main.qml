@@ -31,12 +31,14 @@ Window {
     function runCell(i) {
         if (i < 0 || i >= cells.count) return
         var cell = cells.get(i)
+        if (cell.kind === "markdown") return
         cells.setProperty(i, "output", ijr.RunCellAs(cell.code, cell.kind))
     }
 
     function checkCell(i) {
         if (i < 0 || i >= cells.count) return
         var cell = cells.get(i)
+        if (cell.kind === "markdown") return
         cells.setProperty(i, "output", ijr.CheckCellAs(cell.code, cell.kind))
     }
 
@@ -67,7 +69,7 @@ Window {
                 if (started) addLegacyCell(code.join("\n"), kind, legacy)
                 var k = ln.substring(10).trim()
                 legacy = (k === "")        // old separator: no cell kind at all
-                kind = (k === "main") ? "main" : "normal"
+                kind = (k === "main" || k === "markdown") ? k : "normal"
                 code = []
                 started = true
             } else {
@@ -119,11 +121,11 @@ Window {
     Shortcut { sequence: "Ctrl+S"; onActivated: saveNote() }
 
     function saveNote() {
-        status.text = ijr.SaveNotebook(notebookPath.text, serialize())
+        status.text = ijr.SaveNotebookAs(notebookPath.text, serialize())
     }
 
     function openNote() {
-        var text = ijr.LoadNotebook(notebookPath.text)
+        var text = ijr.OpenNotebook(notebookPath.text)
         if (text.length === 0) {
             status.text = "cannot read " + notebookPath.text
             return
@@ -216,7 +218,8 @@ Window {
                 radius: 10
                 color: root.panel2
                 border.width: 1
-                border.color: model.kind === "main" ? root.accent : root.accent2
+                border.color: model.kind === "main" ? root.accent
+                            : (model.kind === "markdown" ? root.amber : root.accent2)
 
                 ColumnLayout {
                     id: cellColumn
@@ -226,7 +229,11 @@ Window {
 
                     RowLayout {
                         spacing: 8
-                        Rectangle { width: 8; height: 8; radius: 4; color: model.kind === "main" ? root.accent : root.accent2 }
+                        Rectangle {
+                            width: 8; height: 8; radius: 4
+                            color: model.kind === "main" ? root.accent
+                                 : (model.kind === "markdown" ? root.amber : root.accent2)
+                        }
                         Text { text: "Cell " + (index + 1); color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold }
                         ActionButton {
                             text: "Main"
@@ -238,9 +245,14 @@ Window {
                             primary: model.kind === "normal"
                             onClicked: cells.setProperty(index, "kind", "normal")
                         }
+                        ActionButton {
+                            text: "Markdown"
+                            primary: model.kind === "markdown"
+                            onClicked: cells.setProperty(index, "kind", "markdown")
+                        }
                         Item { Layout.fillWidth: true }
-                        ActionButton { text: "Check"; onClicked: root.checkCell(index) }
-                        ActionButton { text: "▶ Run"; primary: true; onClicked: root.runCell(index) }
+                        ActionButton { text: "Check"; visible: model.kind !== "markdown"; onClicked: root.checkCell(index) }
+                        ActionButton { text: "▶ Run"; primary: true; visible: model.kind !== "markdown"; onClicked: root.runCell(index) }
                         ActionButton {
                             text: "✕"
                             onClicked: {
@@ -269,12 +281,38 @@ Window {
                         wrapMode: TextEdit.NoWrap
                         selectByMouse: true
                         selectionColor: root.accent
-                        background: Rectangle { radius: 6; color: "#0a0d13"; border.width: 1; border.color: "#1c2230" }
+                        background: Rectangle {
+                            radius: 6
+                            color: "#0a0d13"
+                            border.width: 1
+                            border.color: model.kind === "markdown" ? root.amber : "#1c2230"
+                        }
                         onTextChanged: if (model.code !== text) { model.code = text; cells.setProperty(index, "note", "") }
                     }
 
+                    // Simple markdown preview: the raw text in a label, no
+                    // headings/links/emphasis rendering.
                     Rectangle {
-                        visible: model.output.length > 0
+                        visible: model.kind === "markdown"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: preview.implicitHeight + 16
+                        radius: 6
+                        color: "#12100a"
+                        border.width: 1
+                        border.color: "#3a3220"
+                        Text {
+                            id: preview
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            text: model.code
+                            color: "#f0e6c8"
+                            font.pixelSize: 14
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    Rectangle {
+                        visible: model.kind !== "markdown" && model.output.length > 0
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.max(28, Math.min(240, outText.contentHeight + 16))
                         radius: 6
@@ -303,7 +341,7 @@ Window {
             Layout.fillWidth: true
             color: root.muted
             font.pixelSize: 11
-            text: "Main = body of main() - Normal = top-level declarations - Ctrl+Enter runs all - Ctrl+N adds a cell - Ctrl+S saves"
+            text: "Main = body of main() - Normal = top-level - Markdown = shown, not run - Ctrl+Enter runs all - Ctrl+N adds a cell - Ctrl+S saves"
             elide: Text.ElideRight
         }
     }

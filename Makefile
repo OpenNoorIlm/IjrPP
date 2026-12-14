@@ -329,7 +329,7 @@ embed-test: $(EMBED_SRC) src/embed/ijr_embed_test.cpp src/embed/ijr_embed.h
 # Ijr-Notebook: Qt Quick notebook that runs cells with ijr-interpreter.
 notebook: ijr-compile
 	@set -e; rm -rf /tmp/ijr_notebook_proj; \
-	./ijr-compile notebook/app.ijr --outbuild-qt --qt-qml --qt-version 5 --qt-name IjrNotebook -o /tmp/ijr_notebook_proj >/dev/null; \
+	./ijr-compile notebook/app.ijr --outbuild-qt --qt-qml --qt-version 5 --qt-name IjrNotebook --module-path $(CURDIR)/libraries -o /tmp/ijr_notebook_proj >/dev/null; \
 	cp notebook/main.qml /tmp/ijr_notebook_proj/qml/main.qml; \
 	cmake -S /tmp/ijr_notebook_proj -B /tmp/ijr_notebook_proj/build >/dev/null; \
 	cmake --build /tmp/ijr_notebook_proj/build -j; \
@@ -337,7 +337,7 @@ notebook: ijr-compile
 	echo "NOTEBOOK OK (./ijr-notebook)"
 
 notebook-test: ijr-compile
-	@set -e; ./ijr-compile notebook/notebook_test.ijr -o /tmp/ijr_notebook_test >/dev/null; \
+	@set -e; ./ijr-compile notebook/notebook_test.ijr --module-path $(CURDIR)/libraries -o /tmp/ijr_notebook_test >/dev/null; \
 	IJR_INTERPRETER="$(CURDIR)/ijr-interpreter" IJR_COMPILER="$(CURDIR)/ijr-compile" /tmp/ijr_notebook_test; \
 	echo "NOTEBOOK TEST OK"
 

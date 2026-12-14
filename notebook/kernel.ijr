@@ -246,6 +246,8 @@ class Kernel():
 
     ` Run one cell. kind is "main" (body of main) or "normal" (top level).
     Public static func Exec(str(code), str(kind)) -> str:
+        if kind == "markdown":
+            return "(markdown cell - not executed)"
         str err = Kernel::Ensure()
         if err != "":
             return err
