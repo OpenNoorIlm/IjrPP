@@ -111,8 +111,16 @@ Keywords are reserved, including `from`, `to` is not, `new`, `in` is not,
 | `IjrBig` | arbitrary-width integer | `ijr::IjrBig` |
 | `SIMD::T` | SIMD lane vector | `ijr::SIMD<T>` |
 | `func(int) -> int` | function value | `std::function<int(int)>` |
+| `const T`, `unsigned int`, `long long`, `char**` | C-style type words | the same C++ type |
 
 Literals: `42`, `3.14`, `"text"`, `f"text {expr}"`, `true`, `false`, `null`.
+
+C type words work anywhere a type does, in any C order, with multiple
+pointer levels: `const unsigned char*`, `unsigned long long`, `signed short`,
+`char**`. The leading words are qualifiers and the last word is the base
+type. This lets an Ijr function name an exact C parameter type (no cast):
+`func len(const char*(s)) -> int: return int(strlen(s))`
+(`tests/grammar/c_types.ijr`).
 
 Fixed-width numbers use the `$b'` sigil after a value:
 

@@ -15,7 +15,9 @@ namespace Ijr {
 struct TypeNode {
     std::vector<std::string> names;                 // Chunk | ijr :: Math
     std::vector<std::unique_ptr<TypeNode>> generics; // Foo[int, str]
-    bool pointer = false;                           // trailing *
+    bool pointer = false;                           // trailing * (any level)
+    int ptr_depth = 0;                             // number of trailing * (char** = 2)
+    std::vector<std::string> quals;                 // C qualifiers: const, unsigned, long, ...
     bool is_volatile = false;                       // $volatile T (MMIO, driver state)
     bool type_union = false;                        // int|str|bool (array[...])
     std::string to_str() const;

@@ -66,7 +66,19 @@ std::string CodeGen::type_to_str(const TypeNode& t) {
         std::string elem = t.generics.empty() ? "float" : type_to_str(*t.generics[0]);
         return "std::vector<" + elem + ">" + (t.pointer ? "*" : "");
     }
+    static const std::set<std::string> c_prim = {"char", "short", "long", "unsigned",
+                                                 "signed", "double", "int"};
     std::string base = t.names[0];
+    if (!t.quals.empty() || c_prim.count(t.names[0])) {
+        // A C primitive type spelled in words: const unsigned char, long long...
+        for (auto& q : t.quals) base = (base.empty() ? q : base + " ");
+        base = "";
+        for (auto& q : t.quals) base += q + " ";
+        base += t.names[0];
+        for (size_t i = 1; i < t.names.size(); ++i) base += "::" + t.names[i];
+        for (int i = 0; i < (t.ptr_depth ? t.ptr_depth : (t.pointer ? 1 : 0)); ++i) base += "*";
+        return base;
+    }
     if (base == "int") base = "int";
     else if (base == "float") base = "float";
     else if (base == "str") base = "std::string";

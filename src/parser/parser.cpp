@@ -68,6 +68,22 @@ TypeNode Parser::parse_type_ref(bool allow_union) {
         return t;
     }
     TypeNode t;
+    // C-style words before the base type, in any order: const unsigned
+    // char*, long long, signed short. Only the leading words are qualifiers -
+    // the LAST word of the run stays as the base type (so `long long x`
+    // keeps one `long` as the base, not both).
+    {
+        auto isCWord = [&](int ahead) {
+            if (!check(TokenKind::IDENT, ahead)) return false;
+            const std::string& w = peek(ahead).text;
+            return w == "const" || w == "unsigned" || w == "signed" ||
+                   w == "short" || w == "long" || w == "char" || w == "int" ||
+                   w == "float" || w == "double" || w == "void" || w == "bool";
+        };
+        int run = 0;
+        while (isCWord(run)) run++;
+        for (int k = 1; k < run; ++k) t.quals.push_back(advance().text);
+    }
     // Compile-time value argument in a generic list: Fixed[3], Flag[true].
     if (check(TokenKind::INT_LIT) || check(TokenKind::TRUE_KW) || check(TokenKind::FALSE_KW)) {
         t.names.push_back(advance().text);
@@ -89,7 +105,10 @@ TypeNode Parser::parse_type_ref(bool allow_union) {
                     prog->uses_dyn = true;
             }
         }
-        if (match(TokenKind::STAR)) t.pointer = true;
+        while (match(TokenKind::STAR) || check(TokenKind::POW_STAR)) {
+            if (check(TokenKind::POW_STAR)) { advance(); t.ptr_depth += 2; } else t.ptr_depth++;
+        }
+        t.pointer = t.ptr_depth > 0;
         return t;
     }
     if (match(TokenKind::ARRAY_KW)) {
@@ -100,7 +119,10 @@ TypeNode Parser::parse_type_ref(bool allow_union) {
             while (match(TokenKind::COMMA));
             expect(TokenKind::RBRACKET, "]");
         }
-        if (match(TokenKind::STAR)) t.pointer = true;
+        while (match(TokenKind::STAR) || check(TokenKind::POW_STAR)) {
+            if (check(TokenKind::POW_STAR)) { advance(); t.ptr_depth += 2; } else t.ptr_depth++;
+        }
+        t.pointer = t.ptr_depth > 0;
         return t;
     }
     if (check(TokenKind::IDENT)) {
@@ -120,7 +142,10 @@ TypeNode Parser::parse_type_ref(bool allow_union) {
             while (check(TokenKind::IDENT)) { parse_type_ref(allow_union); if (!match(TokenKind::PIPE)) break; }
         }
     }
-    if (match(TokenKind::STAR)) t.pointer = true;
+    while (match(TokenKind::STAR) || check(TokenKind::POW_STAR)) {
+        if (check(TokenKind::POW_STAR)) { advance(); t.ptr_depth += 2; } else t.ptr_depth++;
+    }
+    t.pointer = t.ptr_depth > 0;
     return t;
 }
 

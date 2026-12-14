@@ -1,0 +1,28 @@
+` c_types.ijr - C-style type words: qualifiers, char and multi-level pointers.
+import c::string <h>
+
+` const unsigned char* - exactly the C parameter type (no cast needed).
+func byte_at(const unsigned char*(p), int(i)) -> int:
+    return int(p[i])
+
+func first_len(const char*(s)) -> int:
+    return int(strlen(s))
+
+func main() -> int:
+    array[unsigned char] buf
+    buf.push_back(65)
+    buf.push_back(66)
+    buf.push_back(0)
+    buf.push_back(68)
+    if byte_at(&buf[0], 1) != 66: return 1
+    if first_len("hello") != 5: return 2
+    unsigned int big = 4000000000
+    if big < 0: return 3            ` unsigned int wraps past INT_MAX
+    long long wide = 123456789
+    if wide != 123456789: return 4
+    char** argv_like = null
+    if argv_like != null: return 5
+    const unsigned char* q = &buf[0]
+    if byte_at(q, 3) != 68: return 6
+    printl("c types ok")
+    return 0
