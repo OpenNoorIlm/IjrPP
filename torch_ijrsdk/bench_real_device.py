@@ -80,6 +80,20 @@ def main():
         run("add f32 %d" % n, (x[:n], y[:n]), torch.add, iters=200)
         run("relu f32 %d" % n, (x[:n],), torch.relu, iters=200)
 
+    # the other bridge ops, small enough that the dispatch cost is visible
+    t, u = x[:256], y[:256]
+    pos = (x[:256].abs() + 0.5)
+    run("tanh f32 256", (t,), torch.tanh, iters=200)
+    run("sigmoid f32 256", (t,), torch.sigmoid, iters=200)
+    run("log f32 256", (pos,), torch.log, iters=200)
+    run("abs f32 256", (t,), torch.abs, iters=200)
+    run("maximum f32 256", (t, u), torch.maximum, iters=200)
+    run("minimum f32 256", (t, u), torch.minimum, iters=200)
+    run("sum f32 256", (t,), torch.sum, iters=200)
+    run("softmax f32 256", (t,), lambda v: torch.softmax(v, 0), iters=200)
+    run("dot f32 256", (t, u), torch.dot, iters=200)
+    run("scale f32 256", (t,), lambda v: v * 2.5, iters=200)
+
     x64, y64 = x[:65536].double(), y[:65536].double()
     run("add f64 64k", (x64, y64), torch.add)
     return 0

@@ -28,16 +28,11 @@ def check(name, cond):
 def routing(fn):
     """Run fn and return (result, names of the ops routed to IjrSDK).
 
-    The Python kernels append to ROUTE_LOG; the C++ kernels (add, mul, ...,
-    matmul) only bump counters in the extension, so both are collected.
+    The compute kernels are C++ and bump counters in the extension.
     """
     rd.reset_routes()
-    rd.ROUTE_LOG = []
     result = fn()
-    names = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
-    names += [name for name, n in rd.route_counts().items() if n]
-    return result, names
+    return result, [name for name, n in rd.route_counts().items() if n]
 
 
 def test_creation():

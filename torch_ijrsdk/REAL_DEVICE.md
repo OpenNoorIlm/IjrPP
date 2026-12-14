@@ -43,25 +43,26 @@ that layer, plus a Python module that wires it up.
   into) and `resize_`
   (reallocates through the device allocator; same-shape calls keep strides
   like ATen).
-* **Compute kernels**: `add.Tensor`, `sub.Tensor`, `mul.Tensor`, `div.Tensor`,
-  `relu`, `sqrt`, `exp`, `neg`, `mm` and `mv` are C++ functions that call the
-  `ijrsdk_*` C ABI directly (the extension links `libijrsdk.so`).  The call is
-  dispatcher -> C++ -> IjrSDK, with no Python hop.  They cover f32/f64, the
-  half dtypes (computed in f32), broadcasting, and the same cpu-alias
-  stopgap for anything the C ABI cannot express (another dtype, a mixed
-  device, `alpha != 1`).  Because they have no Python left to append to
-  `ROUTE_LOG`, the extension keeps per-op counters (`route_counts()` /
-  `reset_routes()` in `real_device.py`) for the tests.
+* **Compute kernels**: `add.Tensor`, `sub.Tensor`, `mul.Tensor`,
+  `div.Tensor`, `mul.Scalar`, `relu`, `sqrt`, `exp`, `neg`, `log`, `abs`,
+  `tanh`, `sigmoid`, `maximum`, `minimum`, `sum`, `_softmax`, `dot`, `mm` and
+  `mv` are C++ functions that call the `ijrsdk_*` C ABI directly (the
+  extension links `libijrsdk.so`).  The call is dispatcher -> C++ -> IjrSDK,
+  with no Python hop.  They cover f32/f64, the half dtypes (computed in f32),
+  broadcasting, and the same cpu-alias stopgap for anything the C ABI cannot
+  express (another dtype, a mixed device, `alpha != 1`, a reduction dtype).
+  The extension keeps per-op counters (`route_counts()` / `reset_routes()` in
+  `real_device.py`) for the tests.
 
 ## What the Python layer registers
 
 `torch.utils.rename_privateuse1_backend("ijrsdk")`, a `torch.ijrsdk` device
 module (`is_available`, `device_count`, `current_device`,
 `manual_seed_all`, `get_rng_state`, `set_rng_state`, `set_backend`,
-`backend`, `backend_name`, ...), and `aten` kernels for the ops of
-`torch_ext.py` that the C++ layer does not already provide: `mul.Scalar`
-(scale), `log`, `abs`, `tanh`, `sigmoid`, `maximum`, `minimum`, `sum`,
-`_softmax`, `dot`, `_copy_from_and_resize`, `uniform_` and `normal_`.
+`backend`, `backend_name`, ...), and the two `aten` kernels that are not
+compute: `_copy_from_and_resize` (the out=/resize glue) and `uniform_` /
+`normal_` (the device RNG, whose state lives in the C++ generator).  Every
+compute op of `torch_ext.py` is a C++ kernel now.
 
 `torch.ijrsdk.set_backend("gpu")` (or `"cpu"`) selects IjrSDK's compute
 backend: it only changes the kernels `libijrsdk.so` runs internally (the
@@ -136,7 +137,7 @@ Verified by `make torch-real-device-test` (torch 2.15.0+cpu, Python 3.14):
 ok  test_creation        # torch.empty(2, 3, device="ijrsdk"): ijrsdk:0, data_ptr != 0,
                          #   empty_strided, dtype, distinct allocations
 ok  test_fill            # fill_, zero_, torch.ones
-ok  test_ijrsdk_matmul    # mm routed to ijrsdk_matmul (ROUTE_LOG), correct values,
+ok  test_ijrsdk_matmul    # mm routed to ijrsdk_matmul (route counters), correct values,
                          #   non-contiguous operands materialized first
 ok  test_ijrsdk_add      # add routed to ijrsdk_vecadd, broadcasting
 ok  test_autograd        # matmul/elementwise grads match CPU autograd, .grad on device
@@ -148,7 +149,7 @@ ok  test_resize          # same-shape resize_ keeps strides, new shape is contig
 ok  test_device_rng      # device generator: seed, state round-trip, independence
                          #   from CPU RNG, explicit torch.Generator(device="ijrsdk")
 ok  test_float64         # every bridge op with an f64 export routed to *_f64
-                         #   (ROUTE_LOG), correct values, f64 autograd
+                         #   (route counters), correct values, f64 autograd
 ok  test_half_dtypes     # float16/bfloat16: routed through the f32 kernels,
                          #   dtype kept for values, sums and autograd grads
 ok  test_aten_coverage   # every op the extension exports is mapped to an aten
@@ -214,6 +215,29 @@ within 3% on the same buffers), which is why the large rows above are
 unchanged.  What is left is the dispatcher -> C++ entry (~2-5 us) and then
 IjrSDK.
 
+The rest of the Python kernels (`log`, `abs`, `tanh`, `sigmoid`, `maximum`,
+`minimum`, `sum`, `_softmax`, `dot`, `scale`) moved the same way afterwards.
+256 elements, same script before/after:
+
+| op | Python kernel | C++ kernel |
+| --- | --- | --- |
+| log | 36 us | 18 us |
+| abs | 26 us | 9 us |
+| tanh | 41 us | 31 us |
+| sigmoid | 41 us | 30 us |
+| maximum | 29 us | 10 us |
+| minimum | 29 us | 10 us |
+| sum | 45 us | 6 us |
+| softmax | 60 us | 49 us |
+| dot | 49 us | 9 us |
+| scale | 16 us | 15 us |
+
+The cheap kernels gain the most (abs/max/min/sum/dot 3-5x).  `tanh`,
+`sigmoid` and `softmax` move least because their IjrSDK kernels dominate:
+a direct C ABI call on the same 256 elements already costs 28.6, 28.0 and
+32.7 us - the Python hop was a small part there.  `scale` was already cheap
+(5.1 us in the C ABI) and hardly changes.
+
 ### What the GPU backend can actually compute
 
 The AMD GPU path is a wave-based prototype, not a general compute backend:
@@ -239,16 +263,23 @@ loop in matmul, larger session buffers - not a torch-layer change.
 
 ### What was optimized
 
-**The compute kernels (this round).**  `add`, `sub`, `mul`, `div`, `relu`,
+**The remaining kernels (this round).**  `log`, `abs`, `tanh`, `sigmoid`,
+`maximum`, `minimum`, `sum`, `_softmax`, `dot` and `mul.Scalar` are C++
+kernels too now (numbers above), so `real_device.py` keeps only the
+`_copy_from_and_resize` glue and the device RNG.  `ROUTE_LOG` went away with
+the last Python compute kernel; the extension's `route_counts()` is the only
+routing hook now.
+
+**The first compute kernels (previous round).**  `add`, `sub`, `mul`, `div`, `relu`,
 `sqrt`, `exp`, `neg`, `mm` and `mv` moved from Python kernels to C++ ones that
 call the `ijrsdk_*` C ABI directly, which removes the Python-kernel dispatch
 and the ctypes round trip: 2-3x on small tensors (the table is in "The
 torch-layer dispatch cost" above), unchanged on large ones because they are
 SDK-bound.  The move also needed the extension to link `libijrsdk.so`
 (`extra_ldflags` with an rpath), and a C++ route counter
-(`route_counts`/`reset_routes`) to replace what `ROUTE_LOG` did for the
-Python kernels in the tests.  What remains per small op: the dispatcher and
-the C++ entry (~2-5 us), then the SDK kernel.
+(`route_counts`/`reset_routes`) so the tests can still see which op routed.
+What remains per small op: the dispatcher and the C++ entry (~2-5 us), then
+the SDK kernel.
 
 **The torch layer (previous round).**  Profiling the routed path first: a direct
 bridge call and the full aten op were timed on the same buffers, and for the
@@ -329,11 +360,22 @@ runs the CPU kernel.  When converting results back:
   CPU-alias fallback and the host-side RNG engine also stop being possible
   then.
 * **A native kernel set.**  Unregistered aten ops go through the CPU-alias
-  fallback (correct values, but it copies).  The hot ops (add, sub, mul, div,
-  relu, sqrt, exp, neg, matmul) are C++ kernels now; the rest (`log`, `abs`,
-  `tanh`, `sigmoid`, `maximum`, `minimum`, `sum`, `_softmax`, `dot`, `scale`,
-  the RNG) are still Python functions and pay the Python-kernel dispatch.
-  Moving them too is the next step.
+  fallback (correct values, but it copies).  Every compute op the bridge
+  exports is a C++ kernel now; what remains is that fallback, plus the SDK
+  kernels themselves.
+* **A bulk-copy C ABI.**  Every bridge entry point copies its operands into
+  owned `Tensor` values and copies the result back (`BridgeIn`/`BridgeOut` in
+  `bridge.ijr`), one element at a time.  At 256k a binary op is four element
+  passes (two in, kernel, one out): measured sum (in + kernel) 1.0 ms, relu
+  (in + kernel + out) 4.8 ms, add (two in + kernel + out) 8.8 ms.  A raw-buffer
+  entry point (`ijrsdk_vecadd_raw(float* a, float* b, float* c, int n)`, ...)
+  would leave one pass instead of four.  This cannot be done in the bridge
+  alone: `Tensor` owns its `array[float]` and provides no view over foreign
+  memory, and the `Device` kernels take `Tensor`.  It needs SDK-side work -
+  either a `Tensor` view constructor over an external pointer, or raw-pointer
+  kernel overloads (the GPU path already dispatches from raw buffers through
+  `GpuMapUserptr`).  The C ABI function would then be a one-line `$export` in
+  `bridge.ijr`.
 * **Native half kernels.**  float16/bfloat16 run as convert-to-f32, kernel,
   convert-back.  Values are at least as accurate as ATen's half kernels (the
   accumulation is f32) but not bit-identical, and the two casts per op cost

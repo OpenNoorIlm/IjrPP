@@ -431,6 +431,24 @@ int ijrsdk_neg(float*, float*, int);
 int ijrsdk_neg_f64(double*, double*, int);
 int ijrsdk_matmul(float*, float*, float*, int, int, int);
 int ijrsdk_matmul_f64(double*, double*, double*, int, int, int);
+int ijrsdk_log(float*, float*, int);
+int ijrsdk_log_f64(double*, double*, int);
+int ijrsdk_abs(float*, float*, int);
+int ijrsdk_abs_f64(double*, double*, int);
+int ijrsdk_tanh(float*, float*, int);
+int ijrsdk_sigmoid(float*, float*, int);
+int ijrsdk_max(float*, float*, float*, int);
+int ijrsdk_max_f64(double*, double*, double*, int);
+int ijrsdk_min(float*, float*, float*, int);
+int ijrsdk_min_f64(double*, double*, double*, int);
+int ijrsdk_scale(float*, float*, int, float);
+int ijrsdk_scale_f64(double*, double*, int, double);
+int ijrsdk_softmax(float*, float*, int);
+int ijrsdk_softmax_f64(double*, double*, int);
+float ijrsdk_sum(float*, int);
+double ijrsdk_sum_f64(double*, int);
+float ijrsdk_dot(float*, float*, int);
+double ijrsdk_dot_f64(double*, double*, int);
 }
 
 namespace {
@@ -438,11 +456,15 @@ namespace {
 // Per-op counters of the C ABI calls actually made, for the tests (the
 // Python kernels have ROUTE_LOG; these have no Python left to append to it).
 enum Route {
-  kAdd, kMul, kSub, kDiv, kRelu, kSqrt, kExp, kNeg, kMatmul, kRouteCount
+  kAdd, kMul, kSub, kDiv, kRelu, kSqrt, kExp, kNeg, kMatmul,
+  kLog, kAbs, kTanh, kSigmoid, kMax, kMin, kSum, kSoftmax, kDot, kScale,
+  kRouteCount
 };
 
 const char* const kRouteNames[kRouteCount] = {
-    "vecadd", "mul", "sub", "div", "relu", "sqrt", "exp", "neg", "matmul"};
+    "vecadd", "mul", "sub", "div", "relu", "sqrt", "exp", "neg", "matmul",
+    "log", "abs", "tanh", "sigmoid", "max", "min", "sum", "softmax", "dot",
+    "scale"};
 
 std::atomic<uint64_t> g_routes[kRouteCount];
 
@@ -541,6 +563,18 @@ at::Tensor sdk_unary(const at::Tensor& a, UnaryF32 f32, UnaryF64 f64,
   const int rc = (w == at::kDouble)
       ? f64(in.data_ptr<double>(), o.buffer.data_ptr<double>(), n)
       : f32(in.data_ptr<float>(), o.buffer.data_ptr<float>(), n);
+  TORCH_CHECK(rc == 0, "ijrsdk kernel failed: ", rc);
+  count(route);
+  return o.finish();
+}
+
+// For the ops that only have an f32 SDK kernel (tanh, sigmoid): f32 stays
+// f32, half is computed in f32; f64 is handled by the caller's cpu path.
+at::Tensor sdk_unary_f32(const at::Tensor& a, UnaryF32 f32, Route route) {
+  at::Tensor in = sdk_input(a, at::kFloat);
+  SdkOut o = sdk_out(in.sizes(), a.options(), at::kFloat);
+  const int n = static_cast<int>(in.numel());
+  const int rc = f32(in.data_ptr<float>(), o.buffer.data_ptr<float>(), n);
   TORCH_CHECK(rc == 0, "ijrsdk kernel failed: ", rc);
   count(route);
   return o.finish();
@@ -700,6 +734,124 @@ at::Tensor mv(const at::Tensor& self, const at::Tensor& vec) {
                    device_operand(self, vec));
 }
 
+at::Tensor log(const at::Tensor& self) {
+  return unary_op(self, [](const at::Tensor& a) { return at::log(a); },
+                  ijrsdk_log, ijrsdk_log_f64, kLog);
+}
+
+at::Tensor abs(const at::Tensor& self) {
+  return unary_op(self, [](const at::Tensor& a) { return at::abs(a); },
+                  ijrsdk_abs, ijrsdk_abs_f64, kAbs);
+}
+
+at::Tensor tanh(const at::Tensor& self) {
+  if (sdk_ok(self) && self.scalar_type() != at::kDouble) {
+    return sdk_unary_f32(self, ijrsdk_tanh, kTanh);
+  }
+  return to_device(at::tanh(cpu_alias(self)), self);
+}
+
+at::Tensor sigmoid(const at::Tensor& self) {
+  if (sdk_ok(self) && self.scalar_type() != at::kDouble) {
+    return sdk_unary_f32(self, ijrsdk_sigmoid, kSigmoid);
+  }
+  return to_device(at::sigmoid(cpu_alias(self)), self);
+}
+
+at::Tensor maximum(const at::Tensor& self, const at::Tensor& other) {
+  return binary_op(self, other,
+                   [](const at::Tensor& a, const at::Tensor& b) {
+                     return at::maximum(a, b);
+                   },
+                   ijrsdk_max, ijrsdk_max_f64, kMax);
+}
+
+at::Tensor minimum(const at::Tensor& self, const at::Tensor& other) {
+  return binary_op(self, other,
+                   [](const at::Tensor& a, const at::Tensor& b) {
+                     return at::minimum(a, b);
+                   },
+                   ijrsdk_min, ijrsdk_min_f64, kMin);
+}
+
+at::Tensor sum(const at::Tensor& self, std::optional<at::ScalarType> dtype) {
+  if (sdk_ok(self) && (!dtype.has_value() || *dtype == self.scalar_type()) &&
+      self.numel() > 0) {
+    const at::ScalarType w = work_type(self.scalar_type());
+    at::Tensor in = sdk_input(self, w);
+    at::Tensor out = at::empty({}, self.options());
+    at::Tensor oc = cpu_alias(out);
+    if (w == at::kDouble) {
+      oc.fill_(ijrsdk_sum_f64(in.data_ptr<double>(),
+                              static_cast<int>(in.numel())));
+    } else {
+      oc.fill_(ijrsdk_sum(in.data_ptr<float>(),
+                          static_cast<int>(in.numel())));
+    }
+    count(kSum);
+    return out;
+  }
+  return to_device(at::sum(cpu_alias(self), dtype), self);
+}
+
+at::Tensor _softmax(const at::Tensor& self, int64_t dim, bool half_to_float) {
+  if (!half_to_float && sdk_ok(self) && self.dim() == 1 &&
+      (dim == 0 || dim == -1) && self.numel() > 0) {
+    const at::ScalarType w = work_type(self.scalar_type());
+    at::Tensor in = sdk_input(self, w);
+    SdkOut o = sdk_out(in.sizes(), self.options(), w);
+    const int n = static_cast<int>(in.numel());
+    const int rc = (w == at::kDouble)
+        ? ijrsdk_softmax_f64(in.data_ptr<double>(),
+                             o.buffer.data_ptr<double>(), n)
+        : ijrsdk_softmax(in.data_ptr<float>(), o.buffer.data_ptr<float>(), n);
+    TORCH_CHECK(rc == 0, "ijrsdk softmax failed: ", rc);
+    count(kSoftmax);
+    return o.finish();
+  }
+  return to_device(at::_softmax(cpu_alias(self), dim, half_to_float), self);
+}
+
+at::Tensor dot(const at::Tensor& self, const at::Tensor& other) {
+  if (sdk_ok(self, other) && self.dim() == 1 && other.dim() == 1 &&
+      self.numel() == other.numel() && self.numel() > 0) {
+    const at::ScalarType w = work_type(self.scalar_type());
+    at::Tensor a = sdk_input(self, w);
+    at::Tensor b = sdk_input(other, w);
+    at::Tensor out = at::empty({}, self.options());
+    at::Tensor oc = cpu_alias(out);
+    if (w == at::kDouble) {
+      oc.fill_(ijrsdk_dot_f64(a.data_ptr<double>(), b.data_ptr<double>(),
+                              static_cast<int>(a.numel())));
+    } else {
+      oc.fill_(ijrsdk_dot(a.data_ptr<float>(), b.data_ptr<float>(),
+                          static_cast<int>(a.numel())));
+    }
+    count(kDot);
+    return out;
+  }
+  return to_device(at::dot(cpu_alias(self), cpu_alias(other)), self);
+}
+
+at::Tensor mul_scalar(const at::Tensor& self, const at::Scalar& other) {
+  if (sdk_ok(self) && !other.isComplex() && !other.isBoolean()) {
+    const at::ScalarType w = work_type(self.scalar_type());
+    at::Tensor in = sdk_input(self, w);
+    SdkOut o = sdk_out(in.sizes(), self.options(), w);
+    const int n = static_cast<int>(in.numel());
+    const double s = other.toDouble();
+    const int rc = (w == at::kDouble)
+        ? ijrsdk_scale_f64(in.data_ptr<double>(),
+                           o.buffer.data_ptr<double>(), n, s)
+        : ijrsdk_scale(in.data_ptr<float>(), o.buffer.data_ptr<float>(), n,
+                       static_cast<float>(s));
+    TORCH_CHECK(rc == 0, "ijrsdk scale failed: ", rc);
+    count(kScale);
+    return o.finish();
+  }
+  return to_device(at::mul(cpu_alias(self), other), self);
+}
+
 // Registration runs when the extension shared object is loaded.  The
 // allocator registry and the guard registry live inside libtorch, so this is
 // safe regardless of static-init order between this .so and libtorch.
@@ -734,6 +886,16 @@ TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {
   m.impl("neg", TORCH_FN(torch_ijrsdk::neg));
   m.impl("mm", TORCH_FN(torch_ijrsdk::mm));
   m.impl("mv", TORCH_FN(torch_ijrsdk::mv));
+  m.impl("log", TORCH_FN(torch_ijrsdk::log));
+  m.impl("abs", TORCH_FN(torch_ijrsdk::abs));
+  m.impl("tanh", TORCH_FN(torch_ijrsdk::tanh));
+  m.impl("sigmoid", TORCH_FN(torch_ijrsdk::sigmoid));
+  m.impl("maximum", TORCH_FN(torch_ijrsdk::maximum));
+  m.impl("minimum", TORCH_FN(torch_ijrsdk::minimum));
+  m.impl("sum", TORCH_FN(torch_ijrsdk::sum));
+  m.impl("_softmax", TORCH_FN(torch_ijrsdk::_softmax));
+  m.impl("dot", TORCH_FN(torch_ijrsdk::dot));
+  m.impl("mul.Scalar", TORCH_FN(torch_ijrsdk::mul_scalar));
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
