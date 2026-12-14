@@ -71,6 +71,8 @@ loss.backward()
 ```
 python -m torch_ijrsdk.train_demo          # XOR MLP, CPU
 python -m torch_ijrsdk.train_demo --gpu    # the same compute on the AMD GPU
+python -m torch_ijrsdk.adam_demo           # Adam written with the ops
+python -m torch_ijrsdk.adam_demo --gpu     # the optimizer on the AMD GPU
 ```
 
 The SDK kernels behind the ops are pure Ijr++ (`sdk/`), lowered to GCN ISA
