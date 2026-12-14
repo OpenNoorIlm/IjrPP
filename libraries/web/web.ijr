@@ -155,7 +155,7 @@ class AlpnSlot():
 
 ` Scratch state for the ALPN callback (the protocol name it hands back).
 class AlpnState():
-    Public static char* buf = null
+    Public static unsigned char* buf = null
 
 ` A listening HTTP server. Pass `Server*` to the web_* server functions.
 class Server():
@@ -2042,15 +2042,17 @@ func web_tls_ctx(str(cert_path), str(key_path)) -> SSL_CTX*:
     return ctx
 
 ` ALPN select callback (OpenSSL C ABI, reached through a cast to
-` SSL_CTX_alpn_select_cb_func): arg is the server's AlpnSlot*. Prefers h2
+` callback signature exactly): arg is the server's AlpnSlot*. Prefers h2
 ` when the server can serve it, else http/1.1. Ijr cannot name the exact C
 ` parameter types (const unsigned char**/unsigned int), hence the cast and
 ` the memcpy write-back of the selected pointer.
-func AlpnSelect(ssl: SSL*, outp: char*, outlen: char*, inp: char*, inlen: int, arg: void*) -> int:
+` The exact OpenSSL callback signature - const unsigned char** and all.
+func AlpnSelect(ssl: SSL*, outp: const unsigned char**, outlen: unsigned char*, inp: const unsigned char*, inlen: unsigned int, arg: void*) -> int:
     AlpnSlot* slot = arg
     if slot == null: return 2
     str offered = ""
-    offered.append(inp, inlen)
+    for (unsigned int i = 0; i < inlen; i++):
+        offered.push_back(inp[i])
     str best = ""
     if slot->h2 and web_find(offered, web_byte_str(2) + "h2") >= 0:
         best = "h2"
@@ -2059,11 +2061,10 @@ func AlpnSelect(ssl: SSL*, outp: char*, outlen: char*, inp: char*, inlen: int, a
     if best.size() == 0: return 2
     slot->selected = best
     if AlpnState::buf == null:
-        char* tmp = malloc(64)
+        unsigned char* tmp = malloc(64)
         AlpnState::buf = tmp
     memcpy(AlpnState::buf, best.c_str(), best.size())
-    char* sel = AlpnState::buf
-    memcpy(outp, &sel, sizeof(long))
+    *outp = AlpnState::buf
     outlen[0] = best.size()
     return 0
 
@@ -2113,7 +2114,7 @@ func web_bind(Server*(s)) -> int:
             s->listen_fd = -1
             return -4
         s->alpn.h2 = s->h2
-        SSL_CTX_set_alpn_select_cb(s->tls_ctx, SSL_CTX_alpn_select_cb_func(AlpnSelect), &s->alpn)
+        SSL_CTX_set_alpn_select_cb(s->tls_ctx, AlpnSelect, &s->alpn)
         if s->verify_client:
             if s->ca.size() > 0 and SSL_CTX_load_verify_locations(s->tls_ctx, s->ca.c_str(), null) <= 0:
                 SSL_CTX_free(s->tls_ctx)

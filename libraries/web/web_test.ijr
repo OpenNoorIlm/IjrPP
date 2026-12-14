@@ -844,27 +844,28 @@ func main() -> int:
     ` ---- ALPN select callback ----
     AlpnSlot aslot
     aslot.h2 = true
-    char* outbuf = malloc(16)
-    char* outlen = malloc(4)
+    unsigned char* outmem = malloc(16)
+    const unsigned char* outbuf = outmem
+    unsigned char* outlen = malloc(4)
     str offered = web_byte_str(2) + "h2" + web_byte_str(8) + "http/1.1"
-    char* obuf = malloc(64)
+    unsigned char* obuf = malloc(64)
     memcpy(obuf, offered.c_str(), offered.size())
-    int rc = AlpnSelect(null, outbuf, outlen, obuf, offered.size(), &aslot)
+    int rc = AlpnSelect(null, &outbuf, outlen, obuf, offered.size(), &aslot)
     if rc != 0 or aslot.selected != "h2": return 213
     if outlen[0] != 2: return 214
     AlpnSlot h1slot
     h1slot.h2 = false
-    rc = AlpnSelect(null, outbuf, outlen, obuf, offered.size(), &h1slot)
+    rc = AlpnSelect(null, &outbuf, outlen, obuf, offered.size(), &h1slot)
     if rc != 0 or h1slot.selected != "http/1.1": return 215
     str only_h1 = web_byte_str(8) + "http/1.1"
     memcpy(obuf, only_h1.c_str(), only_h1.size())
-    rc = AlpnSelect(null, outbuf, outlen, obuf, only_h1.size(), &aslot)
+    rc = AlpnSelect(null, &outbuf, outlen, obuf, only_h1.size(), &aslot)
     if rc != 0 or aslot.selected != "http/1.1": return 216
     str unknown = web_byte_str(5) + "spdy/"
     memcpy(obuf, unknown.c_str(), unknown.size())
-    if AlpnSelect(null, outbuf, outlen, obuf, unknown.size(), &aslot) != 2: return 217
+    if AlpnSelect(null, &outbuf, outlen, obuf, unknown.size(), &aslot) != 2: return 217
     free(obuf)
-    free(outbuf)
+    free(outmem)
     free(outlen)
     str fr = web_h2_frame(1, 5, 3, "xyz")
     Http2Frame pf2 = web_h2_parse(fr)
