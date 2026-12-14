@@ -27,6 +27,10 @@ lib.ijrsdk_vecadd.argtypes = [PF, PF, PF, ctypes.c_int]
 lib.ijrsdk_vecadd.restype = ctypes.c_int
 lib.ijrsdk_softmax.argtypes = [PF, PF, ctypes.c_int]
 lib.ijrsdk_softmax.restype = ctypes.c_int
+lib.ijrsdk_sub.argtypes = [PF, PF, PF, ctypes.c_int]
+lib.ijrsdk_sub.restype = ctypes.c_int
+lib.ijrsdk_sqrt.argtypes = [PF, PF, ctypes.c_int]
+lib.ijrsdk_sqrt.restype = ctypes.c_int
 lib.ijrsdk_div.argtypes = [PF, PF, PF, ctypes.c_int]
 lib.ijrsdk_div.restype = ctypes.c_int
 lib.ijrsdk_neg.argtypes = [PF, PF, ctypes.c_int]
@@ -89,6 +93,22 @@ def set_backend(which):
 
 def backend():
     return lib.ijrsdk_backend()
+
+
+def sub(a, b, n):
+    c = (F * n)()
+    st = lib.ijrsdk_sub(_fptr(a), _fptr(b), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_sub failed: %d" % st)
+    return c
+
+
+def sqrt(a, n):
+    c = (F * n)()
+    st = lib.ijrsdk_sqrt(_fptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_sqrt failed: %d" % st)
+    return c
 
 
 def div(a, b, n):

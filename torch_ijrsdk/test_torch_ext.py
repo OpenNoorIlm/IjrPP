@@ -80,6 +80,17 @@ def main():
     torch.ops.torch_ijrsdk.neg(ng).sum().backward()
     if not torch.equal(ng.grad, torch.full_like(ng, -1.0)): return 22
 
+    s1 = torch.tensor([2.0, -3.0], requires_grad=True)
+    s2 = torch.tensor([4.0, 5.0], requires_grad=True)
+    if close("sub", torch.ops.torch_ijrsdk.sub(s1, s2), s1 - s2) != 0: return 23
+    torch.ops.torch_ijrsdk.sub(s1, s2).sum().backward()
+    if not torch.equal(s1.grad, torch.ones_like(s1)) or not torch.equal(s2.grad, -torch.ones_like(s2)): return 24
+
+    sq = torch.tensor([4.0, 9.0, 2.0], requires_grad=True)
+    if close("sqrt", torch.ops.torch_ijrsdk.sqrt(sq), torch.sqrt(sq)) != 0: return 25
+    torch.ops.torch_ijrsdk.sqrt(sq).sum().backward()
+    if close("sqrt grad", sq.grad, 0.5 / torch.sqrt(sq.detach())) != 0: return 26
+
     # the nn layers on top of the ops
     from torch_ijrsdk import nn
     net = nn.MLP([4, 8, 2])

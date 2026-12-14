@@ -40,6 +40,13 @@ func main() -> int:
     d.neg(a, ng)
     if not near(ng.get(1), -2.0, 0.0001): return 23
 
+    Tensor sb = d.tensor(0)
+    d.sub(b, a, sb)             ` b - a = -1 0 1 2
+    if not near(sb.get(2), 1.0, 0.0001): return 24
+    Tensor rt = d.tensor(0)
+    d.sqrt(a, rt)               ` sqrt(1 2 3 4)
+    if not near(rt.get(3), 2.0, 0.0001): return 25
+
     ` 2x3 * 3x2 = 2x2
     Tensor m1 = d.tensor(6)        ` [[1,2,3],[4,5,6]]
     Tensor m2 = d.tensor(6)        ` [[7,8],[9,10],[11,12]]

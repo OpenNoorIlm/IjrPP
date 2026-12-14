@@ -1590,7 +1590,7 @@ bool isMulIdents(const Expr* e, const std::string& x, const std::string& y) {
 //  Elementwise kernels: c[i] = f(a[i], b[i], s)
 // ============================================================
 
-enum class GpuOp { Copy, Add, Mul, Div, MulScalar, Relu, Exp, Neg, LaneFloat, AddLane, MulLane, Popc, Clz, Ctz };
+enum class GpuOp { Copy, Add, Sub, Mul, Div, MulScalar, Relu, Exp, Sqrt, Neg, LaneFloat, AddLane, MulLane, Popc, Clz, Ctz };
 
 struct GpuPlan {
     GpuOp op = GpuOp::Copy;
@@ -1667,6 +1667,12 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
             }
             return false;
         }
+        if (bin->op == BinOp::Sub) {
+            if (!arrIndex(bin->l.get(), x) || !arrIndex(bin->r.get(), y)) return false;
+            plan.op = GpuOp::Sub;
+            plan.usesB = true;
+            return true;
+        }
         if (bin->op == BinOp::Div) {
             if (!arrIndex(bin->l.get(), x) || !arrIndex(bin->r.get(), y)) return false;
             plan.op = GpuOp::Div;
@@ -1693,6 +1699,12 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
         if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "exp")) {
             if (!arrIndex(cl->args[0].get(), x)) return false;
             plan.op = GpuOp::Exp;
+            return true;
+        }
+        // sqrt(a[i]) - the square root of each element
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "sqrt")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Sqrt;
             return true;
         }
         // float($lane) - the lane id as a float
@@ -2081,12 +2093,14 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
     switch (plan.op) {
         case GpuOp::Copy: break;
         case GpuOp::Add: g.emit(0x02020501, "v_add_f32 v1, v1, v2"); break;
+        case GpuOp::Sub: g.emit(0x04020501, "v_sub_f32 v1, v1, v2"); break;
         case GpuOp::Mul: g.emit(0x0A020501, "v_mul_f32 v1, v1, v2"); break;
         case GpuOp::Div:
             g.emit(0x7E044502, "v_rcp_f32 v2, v2");
             g.emit(0x0A020501, "v_mul_f32 v1, v1, v2");
             break;
         case GpuOp::Neg: g.emit(0x04020280, "v_sub_f32 v1, 0, v1"); break;
+        case GpuOp::Sqrt: g.emit(0x7E024F01, "v_sqrt_f32 v1, v1"); break;
         case GpuOp::Exp:
             g.emit(0x7E0402FF, "v_mov_b32 v2, log2(e)");
             g.emit(0x3FB8AA3B);

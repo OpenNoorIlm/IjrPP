@@ -62,6 +62,23 @@ func main() -> int:
         wantNeg.push_back(-a[i])
     if Check("neg", GpuMap("neg", a, a, noargs, 0), wantNeg) != 0: return 21
 
+    ` sub: c[i] = a[i] - b[i]
+    array[float] wantSub
+    for (int i = 0; i < 64; i++):
+        wantSub.push_back(a[i] - b[i])
+    if Check("sub", GpuMap("sub", a, b, noargs, 0), wantSub) != 0: return 22
+
+    ` sqrt: c[i] = sqrt(a[i]) (compare with a tolerance)
+    array[float] gotSq = GpuMap("sqrt", a, a, noargs, 0)
+    if gotSq.size() < 64: return 23
+    for (int i = 0; i < 64; i++):
+        float wantS = sqrt(a[i])
+        float diffS = gotSq[i] - wantS
+        if diffS < 0.0: diffS = -diffS
+        if diffS > 0.0001 * (1.0 + wantS):
+            printl("sqrt mismatch at ", i, ": ", gotSq[i], " != ", wantS)
+            return 23
+
     ` relu: c[i] = max(a[i], 0) - feed it negative values
     array[float] neg
     array[float] wantRelu

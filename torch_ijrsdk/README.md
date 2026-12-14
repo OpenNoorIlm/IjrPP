@@ -61,6 +61,8 @@ loss.backward()
 | `relu(a)` | IjrSDK | mask |
 | `div(a, b)` | IjrSDK | in Torch |
 | `neg(a)` | IjrSDK | `-g` |
+| `sub(a, b)` | IjrSDK | trivial |
+| `sqrt(a)` | IjrSDK | `g / (2 * out)` |
 | `scale(a, s)` | IjrSDK | `s * g` |
 | `softmax(a)` | IjrSDK | in Torch |
 
