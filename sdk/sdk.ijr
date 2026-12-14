@@ -149,6 +149,16 @@ class Tensor():
             return
         self.values[i] = v
 
+    ` A borrowed tensor over foreign memory: no copy, the caller keeps
+    ` ownership and the buffer must outlive the result. This is what a
+    ` runtime's C ABI uses to run the SDK kernels straight on its buffers.
+    Public static func borrow(float*(p), int(n)) -> Tensor:
+        Tensor v
+        if n > 0:
+            v.view = p
+        v.count = n
+        return v
+
     ` A borrowed window over [offset, offset+n) - no copy. Works on a view
     ` too (the window composes). The source must outlive the result.
     Public func slice(child: self, int(offset), int(n)) -> Tensor:

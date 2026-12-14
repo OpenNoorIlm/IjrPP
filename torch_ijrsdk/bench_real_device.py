@@ -94,6 +94,10 @@ def main():
     run("dot f32 256", (t, u), torch.dot, iters=200)
     run("scale f32 256", (t,), lambda v: v * 2.5, iters=200)
 
+    # the reductions and the 256k rows the bulk path targets
+    run("dot f32 256k", (x, y), torch.dot)
+    run("sum f32 256k", (x,), torch.sum)
+
     x64, y64 = x[:65536].double(), y[:65536].double()
     run("add f64 64k", (x64, y64), torch.add)
     return 0

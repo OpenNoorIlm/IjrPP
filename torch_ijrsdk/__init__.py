@@ -98,6 +98,8 @@ lib.ijrsdk_max_f64.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
 lib.ijrsdk_max_f64.restype = ctypes.c_int
 lib.ijrsdk_min_f64.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
 lib.ijrsdk_min_f64.restype = ctypes.c_int
+lib.ijrsdk_bulk.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+lib.ijrsdk_bulk.restype = ctypes.c_int
 lib.ijrsdk_set_backend.argtypes = [ctypes.c_int]
 lib.ijrsdk_set_backend.restype = ctypes.c_int
 lib.ijrsdk_backend.restype = ctypes.c_int
@@ -141,6 +143,23 @@ def softmax(a, n):
     st = lib.ijrsdk_softmax(_fptr(a), c, n)
     if st != 0:
         raise RuntimeError("ijrsdk_softmax failed: %d" % st)
+    return c
+
+
+def bulk(kind, a, b, c, n):
+    """Run one SDK op from raw buffers, without the Tensor copies.
+
+    kind: 0 add, 1 mul, 2 sub, 3 div, 4 max, 5 min, 6 relu, 7 exp, 8 neg,
+    9 sqrt, 10 log, 11 abs, 12 tanh, 13 sigmoid, 14 dot, 15 sum (see
+    bridge.ijr).  ``a``/``b``/``c`` are ctypes arrays or tensors and ``c``
+    receives the result (a reduction writes ``c[0]``).  Returns ``c``.
+    """
+    st = lib.ijrsdk_bulk(kind,
+                         _fptr(a) if a is not None else None,
+                         _fptr(b) if b is not None else None,
+                         _fptr(c), n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_bulk failed: %d" % st)
     return c
 
 

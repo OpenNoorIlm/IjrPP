@@ -307,6 +307,90 @@ $export func ijrsdk_dot(float*(a), float*(b), int(n)) -> float:
 $export func ijrsdk_sum(float*(a), int(n)) -> float:
     return BridgeDevReduce(n).sum(BridgeIn(a, n))
 
+` ---------------- bulk dispatch from raw buffers ----------------
+` The regular entry points copy the caller's buffer into an owned Tensor and
+` the result back out (BridgeIn/BridgeOut).  This one runs the kernel on
+` borrowed views of the caller's memory instead (Tensor::borrow), so an
+` elementwise op is one pass, not four.  The GPU path of the regular entries
+` already dispatches from raw buffers (GpuMapUserptr), so it is reused here.
+`
+` kind: 0 add, 1 mul, 2 sub, 3 div, 4 max, 5 min      (binary: a, b -> c)
+`       6 relu, 7 exp, 8 neg, 9 sqrt, 10 log, 11 abs,
+`       12 tanh, 13 sigmoid                          (unary: a -> c)
+`       14 dot, 15 sum                              (reduction: c[0])
+` Returns 0 on success, 1 for a bad buffer, 2 for an unknown kind.
+$export func ijrsdk_bulk(int(kind), float*(a), float*(b), float*(c), int(n)) -> int:
+    if n < 0 or c == null: return 1
+    bool binary = kind >= 0 and kind <= 5
+    bool unary = kind >= 6 and kind <= 13
+    bool reduce = kind == 14 or kind == 15
+    if binary == false and unary == false and reduce == false: return 2
+    if n > 0 and a == null: return 1
+    if binary and b == null: return 1
+    if kind == 14 and b == null: return 1
+
+    ` the GPU dispatches from the caller's buffers when the op fits its wave
+    if Bridge::backend == 1:
+        if reduce:
+            if BridgeGpuReduce(n):
+                array[int] rargs = [n]
+                if kind == 14:
+                    if BridgeGpuMap("dot", a, n * 4, b, n * 4, rargs, c, 4):
+                        return 0
+                else:
+                    if BridgeGpuMap("sum", a, n * 4, null, 0, rargs, c, 4):
+                        return 0
+        else:
+            if BridgeGpuElt(n):
+                array[int] noargs
+                bool ok = false
+                if kind == 0: ok = BridgeGpuMap("vecadd", a, n * 4, b, n * 4, noargs, c, n * 4)
+                if kind == 1: ok = BridgeGpuMap("mul", a, n * 4, b, n * 4, noargs, c, n * 4)
+                if kind == 2: ok = BridgeGpuMap("sub", a, n * 4, b, n * 4, noargs, c, n * 4)
+                if kind == 3: ok = BridgeGpuMap("div", a, n * 4, b, n * 4, noargs, c, n * 4)
+                if kind == 4: ok = BridgeGpuMap("max", a, n * 4, b, n * 4, noargs, c, n * 4)
+                if kind == 5: ok = BridgeGpuMap("min", a, n * 4, b, n * 4, noargs, c, n * 4)
+                if kind == 6: ok = BridgeGpuMap("relu", a, n * 4, null, 0, noargs, c, n * 4)
+                if kind == 7: ok = BridgeGpuMap("exp", a, n * 4, null, 0, noargs, c, n * 4)
+                if kind == 8: ok = BridgeGpuMap("neg", a, n * 4, null, 0, noargs, c, n * 4)
+                if kind == 9: ok = BridgeGpuMap("sqrt", a, n * 4, null, 0, noargs, c, n * 4)
+                if kind == 10: ok = BridgeGpuMap("log", a, n * 4, null, 0, noargs, c, n * 4)
+                if kind == 11: ok = BridgeGpuMap("abs", a, n * 4, null, 0, noargs, c, n * 4)
+                if kind == 12: ok = BridgeGpuMap("tanh", a, n * 4, null, 0, noargs, c, n * 4)
+                if kind == 13: ok = BridgeGpuMap("sigmoid", a, n * 4, null, 0, noargs, c, n * 4)
+                if ok:
+                    return 0
+
+    ` CPU: the kernels run on borrowed views of the caller's memory
+    Tensor ta = Tensor::borrow(a, n)
+    if reduce:
+        Tensor tc = Tensor::borrow(c, 1)
+        if kind == 14:
+            Tensor tb = Tensor::borrow(b, n)
+            tc.set(0, Device::cpu().dot(ta, tb))
+        else:
+            tc.set(0, Device::cpu().sum(ta))
+        return 0
+    Tensor tc = Tensor::borrow(c, n)
+    if unary:
+        if kind == 6: Device::cpu().relu(ta, tc)
+        if kind == 7: Device::cpu().exp(ta, tc)
+        if kind == 8: Device::cpu().neg(ta, tc)
+        if kind == 9: Device::cpu().sqrt(ta, tc)
+        if kind == 10: Device::cpu().log(ta, tc)
+        if kind == 11: Device::cpu().abs(ta, tc)
+        if kind == 12: Device::cpu().tanh(ta, tc)
+        if kind == 13: Device::cpu().sigmoid(ta, tc)
+        return 0
+    Tensor tb = Tensor::borrow(b, n)
+    if kind == 0: Device::cpu().vecadd(ta, tb, tc)
+    if kind == 1: Device::cpu().mul(ta, tb, tc)
+    if kind == 2: Device::cpu().sub(ta, tb, tc)
+    if kind == 3: Device::cpu().div(ta, tb, tc)
+    if kind == 4: Device::cpu().max(ta, tb, tc)
+    if kind == 5: Device::cpu().min(ta, tb, tc)
+    return 0
+
 ` ---------------- double precision (f64) ----------------
 ` The f64 entry points mirror the f32 ones: double buffers, same status
 ` codes. They run on the CPU f64 kernels (Device64); the AMD GPU backend

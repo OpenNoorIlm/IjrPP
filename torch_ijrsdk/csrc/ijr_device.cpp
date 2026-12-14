@@ -449,6 +449,8 @@ float ijrsdk_sum(float*, int);
 double ijrsdk_sum_f64(double*, int);
 float ijrsdk_dot(float*, float*, int);
 double ijrsdk_dot_f64(double*, double*, int);
+// one entry point for every f32 op, dispatching from the caller's buffers
+int ijrsdk_bulk(int, float*, float*, float*, int);
 }
 
 namespace {
@@ -465,6 +467,15 @@ const char* const kRouteNames[kRouteCount] = {
     "vecadd", "mul", "sub", "div", "relu", "sqrt", "exp", "neg", "matmul",
     "log", "abs", "tanh", "sigmoid", "max", "min", "sum", "softmax", "dot",
     "scale"};
+
+// The kinds of ijrsdk_bulk (torch_ijrsdk/bridge.ijr): the same op set, but the
+// bridge runs the kernel on borrowed views of the caller's buffers instead of
+// copying them into an owned Tensor and back.
+enum BulkKind : int {
+  kBulkAdd = 0, kBulkMul, kBulkSub, kBulkDiv, kBulkMax, kBulkMin,
+  kBulkRelu, kBulkExp, kBulkNeg, kBulkSqrt, kBulkLog, kBulkAbs,
+  kBulkTanh, kBulkSigmoid, kBulkDot, kBulkSum,
+};
 
 std::atomic<uint64_t> g_routes[kRouteCount];
 
@@ -555,14 +566,20 @@ using BinaryF32 = int (*)(float*, float*, float*, int);
 using BinaryF64 = int (*)(double*, double*, double*, int);
 
 at::Tensor sdk_unary(const at::Tensor& a, UnaryF32 f32, UnaryF64 f64,
-                     Route route) {
+                     Route route, int bulk = -1) {
   const at::ScalarType w = work_type(a.scalar_type());
   at::Tensor in = sdk_input(a, w);
   SdkOut o = sdk_out(in.sizes(), a.options(), w);
   const int n = static_cast<int>(in.numel());
-  const int rc = (w == at::kDouble)
-      ? f64(in.data_ptr<double>(), o.buffer.data_ptr<double>(), n)
-      : f32(in.data_ptr<float>(), o.buffer.data_ptr<float>(), n);
+  int rc;
+  if (w == at::kFloat && bulk >= 0) {
+    rc = ijrsdk_bulk(bulk, in.data_ptr<float>(), nullptr,
+                     o.buffer.data_ptr<float>(), n);
+  } else if (w == at::kDouble) {
+    rc = f64(in.data_ptr<double>(), o.buffer.data_ptr<double>(), n);
+  } else {
+    rc = f32(in.data_ptr<float>(), o.buffer.data_ptr<float>(), n);
+  }
   TORCH_CHECK(rc == 0, "ijrsdk kernel failed: ", rc);
   count(route);
   return o.finish();
@@ -570,18 +587,23 @@ at::Tensor sdk_unary(const at::Tensor& a, UnaryF32 f32, UnaryF64 f64,
 
 // For the ops that only have an f32 SDK kernel (tanh, sigmoid): f32 stays
 // f32, half is computed in f32; f64 is handled by the caller's cpu path.
-at::Tensor sdk_unary_f32(const at::Tensor& a, UnaryF32 f32, Route route) {
+at::Tensor sdk_unary_f32(const at::Tensor& a, UnaryF32 f32, Route route,
+                         int bulk = -1) {
   at::Tensor in = sdk_input(a, at::kFloat);
   SdkOut o = sdk_out(in.sizes(), a.options(), at::kFloat);
   const int n = static_cast<int>(in.numel());
-  const int rc = f32(in.data_ptr<float>(), o.buffer.data_ptr<float>(), n);
+  const int rc = bulk >= 0
+      ? ijrsdk_bulk(bulk, in.data_ptr<float>(), nullptr,
+                    o.buffer.data_ptr<float>(), n)
+      : f32(in.data_ptr<float>(), o.buffer.data_ptr<float>(), n);
   TORCH_CHECK(rc == 0, "ijrsdk kernel failed: ", rc);
   count(route);
   return o.finish();
 }
 
 at::Tensor sdk_binary(const at::Tensor& a, const at::Tensor& b,
-                      BinaryF32 f32, BinaryF64 f64, Route route) {
+                      BinaryF32 f32, BinaryF64 f64, Route route,
+                      int bulk = -1) {
   const at::ScalarType w = work_type(a.scalar_type());
   at::Tensor ac = sdk_input(a, w);
   at::Tensor bc = sdk_input(b, w);
@@ -590,11 +612,17 @@ at::Tensor sdk_binary(const at::Tensor& a, const at::Tensor& b,
   bc = bc.expand(shape).contiguous();
   SdkOut o = sdk_out(shape, a.options(), w);
   const int n = static_cast<int>(ac.numel());
-  const int rc = (w == at::kDouble)
-      ? f64(ac.data_ptr<double>(), bc.data_ptr<double>(),
-            o.buffer.data_ptr<double>(), n)
-      : f32(ac.data_ptr<float>(), bc.data_ptr<float>(),
-            o.buffer.data_ptr<float>(), n);
+  int rc;
+  if (w == at::kFloat && bulk >= 0) {
+    rc = ijrsdk_bulk(bulk, ac.data_ptr<float>(), bc.data_ptr<float>(),
+                     o.buffer.data_ptr<float>(), n);
+  } else if (w == at::kDouble) {
+    rc = f64(ac.data_ptr<double>(), bc.data_ptr<double>(),
+             o.buffer.data_ptr<double>(), n);
+  } else {
+    rc = f32(ac.data_ptr<float>(), bc.data_ptr<float>(),
+             o.buffer.data_ptr<float>(), n);
+  }
   TORCH_CHECK(rc == 0, "ijrsdk kernel failed: ", rc);
   count(route);
   return o.finish();
@@ -602,9 +630,9 @@ at::Tensor sdk_binary(const at::Tensor& a, const at::Tensor& b,
 
 template <typename F>
 at::Tensor unary_op(const at::Tensor& a, F cpu, UnaryF32 f32, UnaryF64 f64,
-                    Route route) {
+                    Route route, int bulk = -1) {
   if (sdk_ok(a)) {
-    return sdk_unary(a, f32, f64, route);
+    return sdk_unary(a, f32, f64, route, bulk);
   }
   return to_device(cpu(cpu_alias(a)), a);
 }
@@ -616,9 +644,10 @@ const at::Tensor& device_operand(const at::Tensor& a, const at::Tensor& b) {
 
 template <typename F>
 at::Tensor binary_op(const at::Tensor& a, const at::Tensor& b, F cpu,
-                     BinaryF32 f32, BinaryF64 f64, Route route) {
+                     BinaryF32 f32, BinaryF64 f64, Route route,
+                     int bulk = -1) {
   if (sdk_ok(a, b)) {
-    return sdk_binary(a, b, f32, f64, route);
+    return sdk_binary(a, b, f32, f64, route, bulk);
   }
   return to_device(cpu(cpu_alias(a), cpu_alias(b)), device_operand(a, b));
 }
@@ -632,7 +661,7 @@ at::Tensor add_tensor(const at::Tensor& self, const at::Tensor& other,
                      [](const at::Tensor& a, const at::Tensor& b) {
                        return at::add(a, b);
                      },
-                     ijrsdk_vecadd, ijrsdk_vecadd_f64, kAdd);
+                     ijrsdk_vecadd, ijrsdk_vecadd_f64, kAdd, kBulkAdd);
   }
   return to_device(at::add(cpu_alias(self), cpu_alias(other), alpha),
                    device_operand(self, other));
@@ -645,7 +674,7 @@ at::Tensor sub_tensor(const at::Tensor& self, const at::Tensor& other,
                      [](const at::Tensor& a, const at::Tensor& b) {
                        return at::sub(a, b);
                      },
-                     ijrsdk_sub, ijrsdk_sub_f64, kSub);
+                     ijrsdk_sub, ijrsdk_sub_f64, kSub, kBulkSub);
   }
   return to_device(at::sub(cpu_alias(self), cpu_alias(other), alpha),
                    device_operand(self, other));
@@ -656,7 +685,7 @@ at::Tensor mul_tensor(const at::Tensor& self, const at::Tensor& other) {
                    [](const at::Tensor& a, const at::Tensor& b) {
                      return at::mul(a, b);
                    },
-                   ijrsdk_mul, ijrsdk_mul_f64, kMul);
+                   ijrsdk_mul, ijrsdk_mul_f64, kMul, kBulkMul);
 }
 
 at::Tensor div_tensor(const at::Tensor& self, const at::Tensor& other) {
@@ -664,27 +693,27 @@ at::Tensor div_tensor(const at::Tensor& self, const at::Tensor& other) {
                    [](const at::Tensor& a, const at::Tensor& b) {
                      return at::div(a, b);
                    },
-                   ijrsdk_div, ijrsdk_div_f64, kDiv);
+                   ijrsdk_div, ijrsdk_div_f64, kDiv, kBulkDiv);
 }
 
 at::Tensor relu(const at::Tensor& self) {
   return unary_op(self, [](const at::Tensor& a) { return at::relu(a); },
-                  ijrsdk_relu, ijrsdk_relu_f64, kRelu);
+                  ijrsdk_relu, ijrsdk_relu_f64, kRelu, kBulkRelu);
 }
 
 at::Tensor sqrt(const at::Tensor& self) {
   return unary_op(self, [](const at::Tensor& a) { return at::sqrt(a); },
-                  ijrsdk_sqrt, ijrsdk_sqrt_f64, kSqrt);
+                  ijrsdk_sqrt, ijrsdk_sqrt_f64, kSqrt, kBulkSqrt);
 }
 
 at::Tensor exp(const at::Tensor& self) {
   return unary_op(self, [](const at::Tensor& a) { return at::exp(a); },
-                  ijrsdk_exp, ijrsdk_exp_f64, kExp);
+                  ijrsdk_exp, ijrsdk_exp_f64, kExp, kBulkExp);
 }
 
 at::Tensor neg(const at::Tensor& self) {
   return unary_op(self, [](const at::Tensor& a) { return at::neg(a); },
-                  ijrsdk_neg, ijrsdk_neg_f64, kNeg);
+                  ijrsdk_neg, ijrsdk_neg_f64, kNeg, kBulkNeg);
 }
 
 at::Tensor mm(const at::Tensor& self, const at::Tensor& mat2) {
@@ -736,24 +765,24 @@ at::Tensor mv(const at::Tensor& self, const at::Tensor& vec) {
 
 at::Tensor log(const at::Tensor& self) {
   return unary_op(self, [](const at::Tensor& a) { return at::log(a); },
-                  ijrsdk_log, ijrsdk_log_f64, kLog);
+                  ijrsdk_log, ijrsdk_log_f64, kLog, kBulkLog);
 }
 
 at::Tensor abs(const at::Tensor& self) {
   return unary_op(self, [](const at::Tensor& a) { return at::abs(a); },
-                  ijrsdk_abs, ijrsdk_abs_f64, kAbs);
+                  ijrsdk_abs, ijrsdk_abs_f64, kAbs, kBulkAbs);
 }
 
 at::Tensor tanh(const at::Tensor& self) {
   if (sdk_ok(self) && self.scalar_type() != at::kDouble) {
-    return sdk_unary_f32(self, ijrsdk_tanh, kTanh);
+    return sdk_unary_f32(self, ijrsdk_tanh, kTanh, kBulkTanh);
   }
   return to_device(at::tanh(cpu_alias(self)), self);
 }
 
 at::Tensor sigmoid(const at::Tensor& self) {
   if (sdk_ok(self) && self.scalar_type() != at::kDouble) {
-    return sdk_unary_f32(self, ijrsdk_sigmoid, kSigmoid);
+    return sdk_unary_f32(self, ijrsdk_sigmoid, kSigmoid, kBulkSigmoid);
   }
   return to_device(at::sigmoid(cpu_alias(self)), self);
 }
@@ -763,7 +792,7 @@ at::Tensor maximum(const at::Tensor& self, const at::Tensor& other) {
                    [](const at::Tensor& a, const at::Tensor& b) {
                      return at::maximum(a, b);
                    },
-                   ijrsdk_max, ijrsdk_max_f64, kMax);
+                   ijrsdk_max, ijrsdk_max_f64, kMax, kBulkMax);
 }
 
 at::Tensor minimum(const at::Tensor& self, const at::Tensor& other) {
@@ -771,7 +800,7 @@ at::Tensor minimum(const at::Tensor& self, const at::Tensor& other) {
                    [](const at::Tensor& a, const at::Tensor& b) {
                      return at::minimum(a, b);
                    },
-                   ijrsdk_min, ijrsdk_min_f64, kMin);
+                   ijrsdk_min, ijrsdk_min_f64, kMin, kBulkMin);
 }
 
 at::Tensor sum(const at::Tensor& self, std::optional<at::ScalarType> dtype) {
@@ -781,12 +810,16 @@ at::Tensor sum(const at::Tensor& self, std::optional<at::ScalarType> dtype) {
     at::Tensor in = sdk_input(self, w);
     at::Tensor out = at::empty({}, self.options());
     at::Tensor oc = cpu_alias(out);
+    const int n = static_cast<int>(in.numel());
     if (w == at::kDouble) {
-      oc.fill_(ijrsdk_sum_f64(in.data_ptr<double>(),
-                              static_cast<int>(in.numel())));
+      oc.fill_(ijrsdk_sum_f64(in.data_ptr<double>(), n));
     } else {
-      oc.fill_(ijrsdk_sum(in.data_ptr<float>(),
-                          static_cast<int>(in.numel())));
+      // the bulk entry writes float32; the result may be a half scalar
+      at::Tensor tmp = at::empty({}, at::TensorOptions().dtype(at::kFloat));
+      const int rc = ijrsdk_bulk(kBulkSum, in.data_ptr<float>(), nullptr,
+                                 tmp.data_ptr<float>(), n);
+      TORCH_CHECK(rc == 0, "ijrsdk sum failed: ", rc);
+      oc.fill_(tmp.item<float>());
     }
     count(kSum);
     return out;
@@ -820,12 +853,16 @@ at::Tensor dot(const at::Tensor& self, const at::Tensor& other) {
     at::Tensor b = sdk_input(other, w);
     at::Tensor out = at::empty({}, self.options());
     at::Tensor oc = cpu_alias(out);
+    const int n = static_cast<int>(a.numel());
     if (w == at::kDouble) {
-      oc.fill_(ijrsdk_dot_f64(a.data_ptr<double>(), b.data_ptr<double>(),
-                              static_cast<int>(a.numel())));
+      oc.fill_(ijrsdk_dot_f64(a.data_ptr<double>(), b.data_ptr<double>(), n));
     } else {
-      oc.fill_(ijrsdk_dot(a.data_ptr<float>(), b.data_ptr<float>(),
-                          static_cast<int>(a.numel())));
+      at::Tensor tmp = at::empty({}, at::TensorOptions().dtype(at::kFloat));
+      const int rc = ijrsdk_bulk(kBulkDot, a.data_ptr<float>(),
+                                 b.data_ptr<float>(), tmp.data_ptr<float>(),
+                                 n);
+      TORCH_CHECK(rc == 0, "ijrsdk dot failed: ", rc);
+      oc.fill_(tmp.item<float>());
     }
     count(kDot);
     return out;

@@ -56,6 +56,21 @@ def main():
     if check("abs64", ti.abs64((D * 3)(-1.5, 0.0, 2.5), 3), [1.5, 0.0, 2.5], 0.000000000001) != 0: return 28
     if check("max64", ti.max64(ad, (D * 4)(2.0, 1.0, 4.0, 3.0), 4), [2.0, 2.0, 4.0, 4.0], 0.000000000001) != 0: return 29
     if check("min64", ti.min64(ad, (D * 4)(2.0, 1.0, 4.0, 3.0), 4), [1.0, 1.0, 3.0, 3.0], 0.000000000001) != 0: return 30
+    # the bulk entry point: same kernels, no Tensor copies
+    c = (F * 4)()
+    if check("bulk add", ti.bulk(0, a, a, c, 4), [2.0, 4.0, 6.0, 8.0]) != 0: return 31
+    if check("bulk relu", ti.bulk(6, (F * 3)(-1.0, 0.5, 2.0), None, c, 3),
+             [0.0, 0.5, 2.0]) != 0: return 32
+    s = (F * 1)()
+    ti.bulk(15, a, None, s, 4)
+    if abs(s[0] - 10.0) > 0.001: return 33
+    ti.bulk(14, a, a, s, 4)
+    if abs(s[0] - 30.0) > 0.001: return 34
+    try:
+        ti.bulk(99, a, a, c, 4)
+        return 35
+    except RuntimeError:
+        pass
     # the AMD GPU backend, when this machine has the device
     if ti.set_backend(1) == 0:
         try:

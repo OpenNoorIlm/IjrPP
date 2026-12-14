@@ -53,6 +53,13 @@ that layer, plus a Python module that wires it up.
   express (another dtype, a mixed device, `alpha != 1`, a reduction dtype).
   The extension keeps per-op counters (`route_counts()` / `reset_routes()` in
   `real_device.py`) for the tests.
+* **Bulk dispatch**: `ijrsdk_bulk(kind, float* a, float* b, float* c, n)` in
+  `bridge.ijr` runs the same f32 ops on *borrowed views* of the caller's
+  buffers (`Tensor::borrow`, a new no-copy factory in `sdk/sdk.ijr`) instead
+  of copying them into an owned `Tensor` and the result back out.  The C++
+  kernels use it for f32 (half goes through its f32 copy), with the GPU
+  branch dispatching from the raw pointers through `GpuMapUserptr` when the
+  op fits the GPU envelope.  f64 still uses the per-op entry points.
 
 ## What the Python layer registers
 
@@ -173,20 +180,24 @@ backends:
 
 | op | cpu | device (IjrSDK cpu) | device (IjrSDK gpu) |
 | --- | --- | --- | --- |
-| matmul f32 256x256 | 0.258 ms | 40.418 ms | 39.955 ms |
-| matmul f64 128x128 | 0.117 ms | 5.319 ms | 5.289 ms |
-| add f32 256k | 0.036 ms | 7.605 ms | 7.658 ms |
-| mul f32 256k | 0.036 ms | 4.995 ms | 4.965 ms |
-| relu f32 256k | 0.027 ms | 4.582 ms | 4.664 ms |
-| exp f32 256k | 0.186 ms | 27.278 ms | 27.544 ms |
-| add f32 1k | 0.005 ms | 0.013 ms | 0.012 ms |
-| relu f32 1k | 0.006 ms | 0.010 ms | 0.010 ms |
-| add f64 64k | 0.031 ms | 3.429 ms | 3.460 ms |
+| matmul f32 256x256 | 0.280 ms | 52.108 ms | 52.008 ms |
+| matmul f64 128x128 | 0.113 ms | 6.789 ms | 6.795 ms |
+| add f32 256k | 0.033 ms | 0.828 ms | 0.795 ms |
+| mul f32 256k | 0.033 ms | 2.867 ms | 2.850 ms |
+| relu f32 256k | 0.033 ms | 0.572 ms | 0.572 ms |
+| exp f32 256k | 0.185 ms | 20.484 ms | 20.500 ms |
+| dot f32 256k | 0.023 ms | 0.480 ms | 0.476 ms |
+| sum f32 256k | 0.025 ms | 0.472 ms | 0.473 ms |
+| add f32 1k | 0.005 ms | 0.012 ms | 0.012 ms |
+| relu f32 1k | 0.005 ms | 0.008 ms | 0.008 ms |
+| add f64 64k | 0.028 ms | 2.804 ms | 2.791 ms |
 
-The device path is 45-210x slower than ATen's vectorized CPU kernels for the
+The device path is 17-190x slower than ATen's vectorized CPU kernels for the
 large rows (the small rows are only a few times slower: there the fixed
 dispatch cost dominates on both sides), and the GPU backend does not change
-that yet.
+that yet.  The f32 elementwise rows and the reductions are much closer than
+they were (see below); `matmul`, `exp` and the f64 rows are still dominated by
+the SDK kernels.
 
 ### The torch-layer dispatch cost
 
@@ -238,6 +249,41 @@ a direct C ABI call on the same 256 elements already costs 28.6, 28.0 and
 32.7 us - the Python hop was a small part there.  `scale` was already cheap
 (5.1 us in the C ABI) and hardly changes.
 
+### The copy passes (this round)
+
+The regular C ABI entry points copy each operand into an owned `Tensor` and
+copy the result back (`BridgeIn`/`BridgeOut`), so a binary op is four element
+passes.  The SDK now has no-copy views (`Tensor::slice`), and `Tensor` was
+extended in this worktree with `Tensor::borrow(float*, int)` (a static factory
+over foreign memory, the same `view`/`base` fields `slice` uses), so
+`ijrsdk_bulk` can run the kernel straight on the caller's buffers.  The C++
+aten kernels call it for f32; the GPU branch still goes through
+`GpuMapUserptr` from the raw pointers.
+
+256k elements, same script, device with the IjrSDK cpu backend:
+
+| op | owned Tensor (before) | bulk views (after) |
+| --- | --- | --- |
+| add | 8.78 ms | 0.83 ms |
+| relu | 5.10 ms | 0.57 ms |
+| dot | 6.15 ms | 0.48 ms |
+| sum | 3.10 ms | 0.47 ms |
+| mul | 7.63 ms | 2.87 ms |
+| exp | 24.10 ms | 20.48 ms |
+
+Add/relu/dot/sum gain 6.6-12.8x: what is left is the one kernel pass.  `exp`
+gains little because `sdk_exp` per element dominates, and `mul` gains less
+than `add` because its SDK kernel is slower (measured in isolation after the
+change: add 0.88 ms vs mul 2.92 ms for the same 256k elements - an SDK-side
+difference, both are simple loops).
+
+Matmul was tried too (a `ijrsdk_bulk_matmul` that borrows the inputs and
+copies the kernel's result once): measured 53.5 ms before vs 58.7/62.2 ms
+after, i.e. no gain, so it was reverted.  Matmul is 256^3 = 16.7M inner-loop
+iterations - kernel-bound, not copy-bound - so removing two input copies does
+not show.  The f64 entry points still use the owned-Tensor path (`Tensor64`
+has no borrow factory yet).
+
 ### What the GPU backend can actually compute
 
 The AMD GPU path is a wave-based prototype, not a general compute backend:
@@ -263,7 +309,13 @@ loop in matmul, larger session buffers - not a torch-layer change.
 
 ### What was optimized
 
-**The remaining kernels (this round).**  `log`, `abs`, `tanh`, `sigmoid`,
+**The copy passes (this round).**  `Tensor::borrow` in `sdk/sdk.ijr` lets the
+bridge run kernels on the caller's memory, and `ijrsdk_bulk` exposes that to
+the C++ aten kernels: add/relu/dot/sum are 6.6-12.8x faster at 256k (the table
+is in "The copy passes" above), mul 2.7x and exp 1.2x.  A bulk matmul was
+tried, measured no gain, and was reverted.
+
+**The remaining kernels (previous round).**  `log`, `abs`, `tanh`, `sigmoid`,
 `maximum`, `minimum`, `sum`, `_softmax`, `dot` and `mul.Scalar` are C++
 kernels too now (numbers above), so `real_device.py` keeps only the
 `_copy_from_and_resize` glue and the device RNG.  `ROUTE_LOG` went away with
@@ -363,19 +415,11 @@ runs the CPU kernel.  When converting results back:
   fallback (correct values, but it copies).  Every compute op the bridge
   exports is a C++ kernel now; what remains is that fallback, plus the SDK
   kernels themselves.
-* **A bulk-copy C ABI.**  Every bridge entry point copies its operands into
-  owned `Tensor` values and copies the result back (`BridgeIn`/`BridgeOut` in
-  `bridge.ijr`), one element at a time.  At 256k a binary op is four element
-  passes (two in, kernel, one out): measured sum (in + kernel) 1.0 ms, relu
-  (in + kernel + out) 4.8 ms, add (two in + kernel + out) 8.8 ms.  A raw-buffer
-  entry point (`ijrsdk_vecadd_raw(float* a, float* b, float* c, int n)`, ...)
-  would leave one pass instead of four.  This cannot be done in the bridge
-  alone: `Tensor` owns its `array[float]` and provides no view over foreign
-  memory, and the `Device` kernels take `Tensor`.  It needs SDK-side work -
-  either a `Tensor` view constructor over an external pointer, or raw-pointer
-  kernel overloads (the GPU path already dispatches from raw buffers through
-  `GpuMapUserptr`).  The C ABI function would then be a one-line `$export` in
-  `bridge.ijr`.
+* **f64 and matmul on the bulk path.**  `ijrsdk_bulk` is f32-only, so the
+  f64 entry points still copy every operand into a `Tensor64` (a
+  `Tensor64::borrow` factory would mirror the f32 one).  Matmul was measured
+  to gain nothing from borrowing its inputs: it is kernel-bound (16.7M inner
+  iterations at 256x256), not copy-bound.
 * **Native half kernels.**  float16/bfloat16 run as convert-to-f32, kernel,
   convert-back.  Values are at least as accurate as ATen's half kernels (the
   accumulation is f32) but not bit-identical, and the two casts per op cost
