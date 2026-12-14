@@ -1,0 +1,504 @@
+` ijr::web - a small HTTP/1.1 server and router for Ijr++ (Flask / Sinatra /
+` Axum flavoured: plain data classes plus free functions).
+`
+` Design
+`   HttpRequest / HttpResponse are plain data. Headers (and route params) are
+`   parallel name/value arrays; web_header / web_param look them up.
+`   web_parse_request turns a raw request string into an HttpRequest, and
+`   web_read_request does the same from a socket fd (Content-Length bodies).
+`   A Router is an ordered list of Routes: web_route(router, method, pattern,
+`   handler) registers one and the first match wins. A pattern is exact
+`   segments with :name capturing one segment ("/user/:id"); web_match does
+`   the matching and web_dispatch fills req.param_names/param_values, calls
+`   the handler, and answers 404 when nothing matches.
+`   Server wraps the listening socket: web_bind (SO_REUSEADDR + listen), then
+`   web_run in a $thread (or web_run_n for a bounded number of connections).
+`   web_stop clears the running flag and wakes accept() with a throwaway
+`   connection, so web_run returns and the thread can be joined - a clean
+`   shutdown without signals.
+`
+` Limits
+`   - HTTP/1.1 only, one request per connection (always Connection: close).
+`   - No TLS, no chunked transfer encoding, no keep-alive, no HEAD/OPTIONS.
+`   - No percent-decoding of paths or query strings: params are raw text.
+`   - Bodies are read only up to Content-Length; headers are capped at 64 KiB.
+`   - Header names are matched case-insensitively; values are not parsed.
+`   - One blocking, single-threaded accept loop per Server: one request at a
+`     time. Run several Server instances on different ports for concurrency.
+`   - Server functions take Server* so a $thread shares the same state.
+
+import c::sys::socket <h>
+import c::netinet::in <h>
+import c::arpa::inet <h>
+import c::unistd <h>
+import c::stdlib <h>
+
+` ---- HTTP data ----
+
+` One parsed request. `ok` is false when the request line was malformed.
+class HttpRequest():
+    Public bool ok = false
+    Public str method = ""
+    Public str path = ""
+    Public str query = ""
+    Public array[str] header_names
+    Public array[str] header_values
+    Public str body = ""
+    Public array[str] param_names
+    Public array[str] param_values
+
+` One response: a status code, extra headers and a body.
+class HttpResponse():
+    Public int status = 200
+    Public array[str] header_names
+    Public array[str] header_values
+    Public str body = ""
+
+` One routing entry: METHOD + pattern -> handler.
+class Route():
+    Public str method = ""
+    Public str pattern = ""
+    Public func(HttpRequest) -> HttpResponse handler
+
+` Ordered route table: the first matching route wins.
+class Router():
+    Public array[Route] routes
+
+` A listening HTTP server. Pass `Server*` to the web_* server functions.
+class Server():
+    Public str host = "127.0.0.1"
+    Public int port = 8080
+    Public Router router
+    Public int listen_fd = -1
+    Public int running = 0
+    Public int requests = 0
+
+` ---- small string helpers (self-contained, no other Ijr modules) ----
+
+` True if s starts with prefix.
+func web_starts_with(str(s), str(prefix)) -> bool:
+    if prefix.size() > s.size(): return false
+    return s.substr(0, prefix.size()) == prefix
+
+` True if s ends with suffix.
+func web_ends_with(str(s), str(suffix)) -> bool:
+    if suffix.size() > s.size(): return false
+    return s.substr(s.size() - suffix.size(), suffix.size()) == suffix
+
+` Index of needle in s at or after start, or -1.
+func web_find_from(str(s), str(needle), int(start)) -> int:
+    if needle.size() == 0: return start
+    for (int i = start; i + needle.size() <= s.size(); i++):
+        if s.substr(i, needle.size()) == needle: return i
+    return -1
+
+` Index of the first occurrence of needle in s, or -1.
+func web_find(str(s), str(needle)) -> int:
+    return web_find_from(s, needle, 0)
+
+` Split s on every occurrence of sep ("a,b" -> ["a", "b"]; "" -> []).
+func web_split(str(s), str(sep)) -> array[str]:
+    array[str] parts
+    if s.size() == 0: return parts
+    if sep.size() == 0:
+        parts.push_back(s)
+        return parts
+    int start = 0
+    int i = 0
+    while i + sep.size() <= s.size():
+        if s.substr(i, sep.size()) == sep:
+            parts.push_back(s.substr(start, i - start))
+            i = i + sep.size()
+            start = i
+        else:
+            i = i + 1
+    parts.push_back(s.substr(start, s.size() - start))
+    return parts
+
+` Split on runs of spaces/tabs, dropping empty fields.
+func web_split_ws(str(s)) -> array[str]:
+    array[str] parts
+    str cur = ""
+    for (int i = 0; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        if c == " " or c == "\t":
+            if cur.size() > 0:
+                parts.push_back(cur)
+                cur = ""
+        else:
+            cur = cur + c
+    if cur.size() > 0: parts.push_back(cur)
+    return parts
+
+` Replace every occurrence of needle in s with repl.
+func web_replace(str(s), str(needle), str(repl)) -> str:
+    if needle.size() == 0: return s
+    str r = ""
+    int i = 0
+    while i < s.size():
+        if i + needle.size() <= s.size() and s.substr(i, needle.size()) == needle:
+            r = r + repl
+            i = i + needle.size()
+        else:
+            r = r + s.substr(i, 1)
+            i = i + 1
+    return r
+
+` Strip leading and trailing spaces, tabs and line breaks.
+func web_trim(str(s)) -> str:
+    int a = 0
+    int b = s.size()
+    while a < b:
+        str c = s.substr(a, 1)
+        if c == " " or c == "\t" or c == "\r" or c == "\n":
+            a = a + 1
+        else:
+            break
+    while b > a:
+        str c = s.substr(b - 1, 1)
+        if c == " " or c == "\t" or c == "\r" or c == "\n":
+            b = b - 1
+        else:
+            break
+    return s.substr(a, b - a)
+
+` ASCII lowercase.
+func web_lower(str(s)) -> str:
+    str upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    str lower = "abcdefghijklmnopqrstuvwxyz"
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        int k = web_find(upper, c)
+        if k >= 0:
+            r = r + lower.substr(k, 1)
+        else:
+            r = r + c
+    return r
+
+` Parse a decimal integer; stops at the first non-digit (0 when none).
+func web_to_int(str(s)) -> int:
+    str t = web_trim(s)
+    int v = 0
+    bool neg = false
+    int i = 0
+    if t.size() > 0 and t.substr(0, 1) == "-":
+        neg = true
+        i = 1
+    while i < t.size():
+        int d = web_find("0123456789", t.substr(i, 1))
+        if d < 0: break
+        v = v * 10 + d
+        i = i + 1
+    if neg: return -v
+    return v
+
+` ---- request helpers ----
+
+` Value of a header (name is case-insensitive), or "".
+func web_header(HttpRequest(req), str(name)) -> str:
+    str want = web_lower(name)
+    for (int i = 0; i < req.header_names.size(); i++):
+        if web_lower(req.header_names[i]) == want:
+            return req.header_values[i]
+    return ""
+
+` Value of a route param captured by a ":name" pattern segment, or "".
+func web_param(HttpRequest(req), str(name)) -> str:
+    for (int i = 0; i < req.param_names.size(); i++):
+        if req.param_names[i] == name:
+            return req.param_values[i]
+    return ""
+
+` Value of a query-string field ("a=1&b=2"), or "" (raw, not decoded).
+func web_query_param(HttpRequest(req), str(name)) -> str:
+    if req.query.size() == 0: return ""
+    array[str] pairs = web_split(req.query, "&")
+    for p in pairs:
+        int eq = web_find(p, "=")
+        if eq < 0:
+            if p == name: return ""
+        else if p.substr(0, eq) == name:
+            return p.substr(eq + 1, p.size() - eq - 1)
+    return ""
+
+` Content-Length of a request (0 when absent or invalid).
+func web_content_length(HttpRequest(req)) -> int:
+    str v = web_header(req, "Content-Length")
+    if v.size() == 0: return 0
+    int n = web_to_int(v)
+    if n < 0: return 0
+    return n
+
+` Parse a raw HTTP/1.1 request (request line, headers, optional body).
+` Accepts CRLF and bare-LF line endings.
+func web_parse_request(str(raw)) -> HttpRequest:
+    HttpRequest req
+    str norm = web_replace(raw, "\r\n", "\n")
+    int sep = web_find(norm, "\n\n")
+    str head = norm
+    if sep >= 0:
+        head = norm.substr(0, sep)
+        req.body = norm.substr(sep + 2, norm.size() - sep - 2)
+    array[str] lines = web_split(head, "\n")
+    if lines.size() == 0: return req
+    array[str] parts = web_split_ws(lines[0])
+    if parts.size() < 2: return req
+    req.method = parts[0]
+    str target = parts[1]
+    int q = web_find(target, "?")
+    if q >= 0:
+        req.path = target.substr(0, q)
+        req.query = target.substr(q + 1, target.size() - q - 1)
+    else:
+        req.path = target
+    for (int i = 1; i < lines.size(); i++):
+        str h = lines[i]
+        if web_trim(h).size() == 0: continue
+        int c = web_find(h, ":")
+        if c < 0: continue
+        req.header_names.push_back(web_trim(h.substr(0, c)))
+        req.header_values.push_back(web_trim(h.substr(c + 1, h.size() - c - 1)))
+    req.ok = true
+    return req
+
+` Read one request from a socket fd: headers first, then the Content-Length
+` body. Returns a request with ok == false on EOF/error.
+func web_read_request(int(fd)) -> HttpRequest:
+    str raw = ""
+    char* buf = malloc(4096)
+    bool head_done = false
+    while not head_done:
+        int n = recv(fd, buf, 4096, 0)
+        if n <= 0: break
+        raw.append(buf, n)
+        if web_find(raw, "\r\n\r\n") >= 0 or web_find(raw, "\n\n") >= 0:
+            head_done = true
+        if raw.size() > 65536: break
+    HttpRequest req = web_parse_request(raw)
+    int want = web_content_length(req)
+    while req.body.size() < want:
+        int n = recv(fd, buf, 4096, 0)
+        if n <= 0: break
+        req.body.append(buf, n)
+    free(buf)
+    return req
+
+` ---- response helpers ----
+
+` Set (or add) a response header.
+func web_header_set(ref HttpResponse(r), str(name), str(value)) -> nothing:
+    str want = web_lower(name)
+    for (int i = 0; i < r.header_names.size(); i++):
+        if web_lower(r.header_names[i]) == want:
+            r.header_values[i] = value
+            return
+    r.header_names.push_back(name)
+    r.header_values.push_back(value)
+
+` 200 with a text/plain body.
+func web_text(str(s)) -> HttpResponse:
+    HttpResponse r
+    r.body = s
+    web_header_set(r, "Content-Type", "text/plain; charset=utf-8")
+    return r
+
+` 200 with an application/json body (s must already be valid JSON).
+func web_json(str(s)) -> HttpResponse:
+    HttpResponse r
+    r.body = s
+    web_header_set(r, "Content-Type", "application/json")
+    return r
+
+` Any status code with a text/plain body.
+func web_status(int(code), str(s)) -> HttpResponse:
+    HttpResponse r
+    r.status = code
+    r.body = s
+    web_header_set(r, "Content-Type", "text/plain; charset=utf-8")
+    return r
+
+` The reason phrase for a status code.
+func web_reason(int(code)) -> str:
+    if code == 200: return "OK"
+    if code == 201: return "Created"
+    if code == 202: return "Accepted"
+    if code == 204: return "No Content"
+    if code == 301: return "Moved Permanently"
+    if code == 302: return "Found"
+    if code == 304: return "Not Modified"
+    if code == 307: return "Temporary Redirect"
+    if code == 308: return "Permanent Redirect"
+    if code == 400: return "Bad Request"
+    if code == 401: return "Unauthorized"
+    if code == 403: return "Forbidden"
+    if code == 404: return "Not Found"
+    if code == 405: return "Method Not Allowed"
+    if code == 409: return "Conflict"
+    if code == 418: return "I'm a teapot"
+    if code == 422: return "Unprocessable Entity"
+    if code == 429: return "Too Many Requests"
+    if code == 500: return "Internal Server Error"
+    if code == 501: return "Not Implemented"
+    if code == 503: return "Service Unavailable"
+    return "Unknown"
+
+` Serialize a response: status line, headers, Content-Length and
+` Connection: close defaults, blank line, body.
+func web_format_response(HttpResponse(r)) -> str:
+    str res = "HTTP/1.1 " + str(r.status) + " " + web_reason(r.status) + "\r\n"
+    bool has_len = false
+    bool has_conn = false
+    for (int i = 0; i < r.header_names.size(); i++):
+        str n = web_lower(r.header_names[i])
+        if n == "content-length": has_len = true
+        if n == "connection": has_conn = true
+        res = res + r.header_names[i] + ": " + r.header_values[i] + "\r\n"
+    int len = r.body.size()
+    if not has_len:
+        res = res + "Content-Length: " + str(len) + "\r\n"
+    if not has_conn:
+        res = res + "Connection: close\r\n"
+    res = res + "\r\n" + r.body
+    return res
+
+` ---- routing ----
+
+` Normalize a path: "" becomes "/" and trailing slashes are dropped.
+func web_normalize_path(str(p)) -> str:
+    if p.size() == 0: return "/"
+    str r = p
+    while r.size() > 1 and r.substr(r.size() - 1, 1) == "/":
+        r = r.substr(0, r.size() - 1)
+    return r
+
+` Does pattern match path? :name segments capture into names/values
+` (only committed on a full match).
+func web_match(str(pattern), str(path), ref array[str](names), ref array[str](values)) -> bool:
+    array[str] ps = web_split(web_normalize_path(pattern), "/")
+    array[str] xs = web_split(web_normalize_path(path), "/")
+    if ps.size() != xs.size(): return false
+    array[str] ns
+    array[str] vs
+    for (int i = 0; i < ps.size(); i++):
+        str p = ps[i]
+        if p.size() > 1 and p.substr(0, 1) == ":":
+            ns.push_back(p.substr(1, p.size() - 1))
+            vs.push_back(xs[i])
+        else if p != xs[i]:
+            return false
+    for (int i = 0; i < ns.size(); i++):
+        names.push_back(ns[i])
+        values.push_back(vs[i])
+    return true
+
+` Register handler for METHOD + pattern ("/user/:id"). First match wins.
+func web_route(ref Router(router), str(method), str(pattern), handler: func(HttpRequest) -> HttpResponse) -> nothing:
+    Route r
+    r.method = method
+    r.pattern = web_normalize_path(pattern)
+    r.handler = handler
+    router.routes.push_back(r)
+
+` Number of registered routes.
+func web_route_count(Router(router)) -> int:
+    return router.routes.size()
+
+` Match req against the router and run the handler (404 when none).
+` Fills req.param_names/param_values for ":name" segments.
+func web_dispatch(ref Router(router), ref HttpRequest(req)) -> HttpResponse:
+    for (int i = 0; i < router.routes.size(); i++):
+        if web_lower(router.routes[i].method) != web_lower(req.method): continue
+        array[str] names
+        array[str] values
+        if web_match(router.routes[i].pattern, req.path, names, values):
+            req.param_names = names
+            req.param_values = values
+            return router.routes[i].handler(req)
+    return web_status(404, "404 Not Found")
+
+` ---- server ----
+
+` An IPv4 sockaddr for host:port.
+func web_sockaddr(str(host), int(port)) -> sockaddr_in:
+    sockaddr_in addr
+    addr.sin_family = AF_INET
+    addr.sin_port = htons(port)
+    inet_pton(AF_INET, host.c_str(), &addr.sin_addr)
+    return addr
+
+` Bind and listen on s->host:s->port. Returns 0 on success, a negative
+` error code otherwise (the socket is closed on failure).
+func web_bind(Server*(s)) -> int:
+    s->listen_fd = socket(AF_INET, SOCK_STREAM, 0)
+    if s->listen_fd < 0: return -1
+    int one = 1
+    setsockopt(s->listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(int))
+    sockaddr_in addr = web_sockaddr(s->host, s->port)
+    void* ap = &addr
+    sockaddr* sa = ap
+    if bind(s->listen_fd, sa, sizeof(sockaddr_in)) != 0:
+        close(s->listen_fd)
+        s->listen_fd = -1
+        return -2
+    if listen(s->listen_fd, 16) != 0:
+        close(s->listen_fd)
+        s->listen_fd = -1
+        return -3
+    s->running = 1
+    return 0
+
+` Close the listening socket.
+func web_close(Server*(s)) -> nothing:
+    if s->listen_fd >= 0:
+        close(s->listen_fd)
+        s->listen_fd = -1
+
+` Accept one connection, serve one request, close it.
+func web_handle(Server*(s), int(fd)) -> nothing:
+    HttpRequest req = web_read_request(fd)
+    HttpResponse resp
+    if not req.ok:
+        resp = web_status(400, "400 Bad Request")
+    else:
+        resp = web_dispatch(s->router, req)
+    str res = web_format_response(resp)
+    int sent = 0
+    while sent < res.size():
+        int n = send(fd, res.substr(sent, res.size() - sent).c_str(), res.size() - sent, MSG_NOSIGNAL)
+        if n <= 0: break
+        sent = sent + n
+    close(fd)
+    s->requests = s->requests + 1
+
+` Accept and serve until web_stop clears the running flag. Run in a $thread.
+func web_run(Server*(s)) -> nothing:
+    while s->running != 0:
+        int fd = accept(s->listen_fd, null, null)
+        if s->running == 0:
+            if fd >= 0: close(fd)
+            break
+        if fd < 0: continue
+        web_handle(s, fd)
+    web_close(s)
+
+` Serve at most n connections, then return (handy for tests).
+func web_run_n(Server*(s), int(n)) -> nothing:
+    int served = 0
+    while served < n:
+        int fd = accept(s->listen_fd, null, null)
+        if fd < 0: continue
+        web_handle(s, fd)
+        served = served + 1
+
+` Ask web_run to stop: clears the flag, then wakes accept() by connecting
+` to the listening port once (that throwaway connection is closed).
+func web_stop(Server*(s)) -> nothing:
+    s->running = 0
+    int fd = socket(AF_INET, SOCK_STREAM, 0)
+    if fd < 0: return
+    sockaddr_in addr = web_sockaddr(s->host, s->port)
+    void* ap = &addr
+    sockaddr* sa = ap
+    connect(fd, sa, sizeof(sockaddr_in))
+    close(fd)

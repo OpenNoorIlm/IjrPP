@@ -1,0 +1,143 @@
+` web framework tests: parsing, routing, response formatting, then a real
+` end-to-end request against a server running in a $thread.
+import ijr::web
+import c::sys::socket <h>
+import c::netinet::in <h>
+import c::arpa::inet <h>
+import c::unistd <h>
+import c::stdlib <h>
+
+func HandleHome(HttpRequest(req)) -> HttpResponse:
+    return web_text("home")
+
+func HandleUser(HttpRequest(req)) -> HttpResponse:
+    return web_text("user " + web_param(req, "id"))
+
+func HandleEcho(HttpRequest(req)) -> HttpResponse:
+    return web_text("echo:" + req.body)
+
+` GET path from the loopback server; returns the raw response ("" on error).
+func HttpGet(int(port), str(path)) -> str:
+    int fd = socket(AF_INET, SOCK_STREAM, 0)
+    if fd < 0: return ""
+    sockaddr_in addr = web_sockaddr("127.0.0.1", port)
+    void* ap = &addr
+    sockaddr* sa = ap
+    if connect(fd, sa, sizeof(sockaddr_in)) != 0:
+        close(fd)
+        return ""
+    str req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    send(fd, req.c_str(), req.size(), 0)
+    char* buf = malloc(8192)
+    str resp = ""
+    int n = recv(fd, buf, 8192, 0)
+    while n > 0:
+        resp.append(buf, n)
+        n = recv(fd, buf, 8192, 0)
+    free(buf)
+    close(fd)
+    return resp
+
+func main() -> int:
+    ` ---- request parsing from a raw string ----
+    str raw = "POST /submit?name=ijr HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello"
+    HttpRequest req = web_parse_request(raw)
+    if not req.ok: return 1
+    if req.method != "POST": return 2
+    if req.path != "/submit": return 3
+    if req.query != "name=ijr": return 4
+    if web_header(req, "host") != "localhost": return 5
+    if web_header(req, "CONTENT-TYPE") != "text/plain": return 6
+    if req.body != "hello": return 7
+    if req.header_names.size() != 3: return 8
+    if web_query_param(req, "name") != "ijr": return 9
+    if web_content_length(req) != 5: return 10
+    HttpRequest bad = web_parse_request("garbage")
+    if bad.ok: return 11
+    HttpRequest lf = web_parse_request("GET /a HTTP/1.1\nHost: x\n\nbody")
+    if not lf.ok or lf.path != "/a" or lf.body != "body": return 12
+
+    ` ---- string helpers ----
+    array[str] parts = web_split("a,b,,c", ",")
+    if parts.size() != 4 or parts[2] != "": return 13
+    if web_trim("  hi \r\n") != "hi": return 14
+    if web_to_int(" 42x") != 42: return 15
+    if web_lower("AbC") != "abc": return 16
+    if web_find("hello", "ll") != 2: return 17
+
+    ` ---- routing (incl. 404) ----
+    Router router
+    web_route(router, "GET", "/", HandleHome)
+    web_route(router, "GET", "/user/:id", HandleUser)
+    web_route(router, "POST", "/echo", HandleEcho)
+    if web_route_count(router) != 3: return 20
+
+    HttpRequest a = web_parse_request("GET / HTTP/1.1\r\n\r\n")
+    HttpResponse ra = web_dispatch(router, a)
+    if ra.status != 200 or ra.body != "home": return 21
+
+    HttpRequest b = web_parse_request("GET /user/42?x=1 HTTP/1.1\r\n\r\n")
+    HttpResponse rb = web_dispatch(router, b)
+    if rb.body != "user 42": return 22
+    if web_param(b, "id") != "42": return 23
+
+    HttpRequest e = web_parse_request("POST /echo HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc")
+    HttpResponse re = web_dispatch(router, e)
+    if re.body != "echo:abc": return 24
+
+    HttpRequest nf = web_parse_request("GET /nope HTTP/1.1\r\n\r\n")
+    HttpResponse rnf = web_dispatch(router, nf)
+    if rnf.status != 404: return 25
+    if web_find(rnf.body, "Not Found") < 0: return 26
+
+    HttpRequest wrong = web_parse_request("DELETE /user/42 HTTP/1.1\r\n\r\n")
+    HttpResponse rwrong = web_dispatch(router, wrong)
+    if rwrong.status != 404: return 27
+
+    ` ---- response formatting ----
+    HttpResponse home = web_text("hi")
+    str tf = web_format_response(home)
+    if web_find(tf, "HTTP/1.1 200 OK") != 0: return 30
+    if web_find(tf, "Content-Length: 2") < 0: return 31
+    if not web_ends_with(tf, "\r\n\r\nhi"): return 32
+
+    HttpResponse j = web_json("{\"a\": 1}")
+    str jf = web_format_response(j)
+    if web_find(jf, "application/json") < 0: return 33
+
+    HttpResponse s418 = web_status(418, "teapot")
+    str sf = web_format_response(s418)
+    if web_find(sf, "HTTP/1.1 418") != 0: return 34
+    if web_find(sf, "teapot") < 0: return 35
+
+    HttpResponse custom
+    custom.body = "x"
+    web_header_set(custom, "X-Custom", "yes")
+    web_header_set(custom, "X-Custom", "no")
+    str cf = web_format_response(custom)
+    if web_find(cf, "X-Custom: no") < 0: return 36
+    if web_find(cf, "X-Custom: yes") >= 0: return 37
+
+    ` ---- end to end: server in a thread, real socket client ----
+    Server srv
+    int bound = -1
+    for (int p = 8137; p < 8160; p++):
+        srv.port = p
+        if web_bind(&srv) == 0:
+            bound = p
+            break
+    if bound < 0: return 50
+    web_route(srv.router, "GET", "/", HandleHome)
+    web_route(srv.router, "GET", "/user/:id", HandleUser)
+    $thread server_thread = web_run(&srv)
+    str resp = HttpGet(srv.port, "/user/7")
+    web_stop(&srv)
+    $join server_thread
+    if web_find(resp, "HTTP/1.1 200 OK") != 0: return 51
+    if web_find(resp, "user 7") < 0: return 52
+    if srv.requests != 1: return 53
+    if srv.listen_fd != -1: return 54
+    if srv.running != 0: return 55
+
+    printl("web ok")
+    return 0
