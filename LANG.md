@@ -252,7 +252,8 @@ func main() -> int:
 
 `/` on integers is C++ integer division; `//` is the same. `%` is modulo.
 `int` is 32-bit in both backends (compiled and interpreted): arithmetic
-wraps two's-complement on overflow, exactly like C++ `int` on gcc
+wraps two's-complement on overflow. The compiled backend passes `-fwrapv`
+to g++ so this is guaranteed, not C++ undefined behavior
 (`tests/grammar/int32.ijr` pins this; `IjrBig` is the arbitrary-width type).
 
 ---

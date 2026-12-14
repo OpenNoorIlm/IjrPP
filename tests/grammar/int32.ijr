@@ -17,5 +17,6 @@ func main() -> int:
     if (0x7FFFFFFF & 0x80000000) != 0: return 9
     if int(0x80000000) != mini: return 10
     if (mini >> 1) != -1073741824: return 11
+    if (maxi + maxi) != -2: return 12
     printl("int32 ok (min ", mini, ", max ", maxi, ")")
     return 0

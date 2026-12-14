@@ -209,6 +209,7 @@ void write_qt_project(const QtProjectOpts& o) {
     cmake += "cmake_minimum_required(VERSION 3.16)\n";
     cmake += "project(" + name + " LANGUAGES CXX)\n\n";
     cmake += "set(CMAKE_CXX_STANDARD 17)\n";
+    cmake += "add_compile_options(-fwrapv)\n";
     cmake += "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n";
     if (o.qml) cmake += "set(CMAKE_AUTOMOC ON)\nset(CMAKE_AUTORCC ON)\n";
     else if (!o.console) cmake += "set(CMAKE_AUTOMOC ON)\nset(CMAKE_AUTOUIC ON)\nset(CMAKE_AUTOUIC_SEARCH_PATHS ${CMAKE_CURRENT_SOURCE_DIR}/ui)\n";
