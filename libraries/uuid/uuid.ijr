@@ -1,0 +1,272 @@
+` ijr::uuid - RFC 4122/9562 UUIDs (ported from Python 3.14's uuid).
+` Ijr's int is 32-bit, so a UUID is stored as its six fields split into
+` int-sized pieces: the 48-bit node is node_hi (16 bits) + node_lo (32 bits).
+` The random/time/hash sources of the Python module are not available in a
+` pure library: uuid4() takes the random ints from the caller and
+` uuid_from_hash() turns a 16-byte digest (e.g. hashlib_md5) into a v3/v5
+` UUID.  A malformed string parses to the NIL UUID; check uuid_valid_str().
+` Names carry a uuid_ prefix because imported modules share one namespace.
+
+` Full UUID value.
+Public class UUID():
+    Public int time_low = 0
+    Public int time_mid = 0
+    Public int time_hi_version = 0
+    Public int clock_seq_hi_variant = 0
+    Public int clock_seq_low = 0
+    Public int node_hi = 0
+    Public int node_lo = 0
+
+    ` Canonical 8-4-4-4-12 form.
+    Public func str(child: self) -> str:
+        return uuid_str(self)
+
+    ` 32 hex digits, no dashes (Python's UUID.hex).
+    Public func hexjson(child: self) -> str:
+        return uuid_hexstr(self)
+
+    Public func urn(child: self) -> str:
+        return uuid_urn(self)
+
+    Public func variant(child: self) -> str:
+        return uuid_variant(self)
+
+    Public func version(child: self) -> int:
+        return uuid_version(self)
+
+    Public func bytes(child: self) -> array[int]:
+        return uuid_bytes(self)
+
+    Public func fields(child: self) -> array[int]:
+        array[int] f = [self.time_low, self.time_mid, self.time_hi_version, self.clock_seq_hi_variant, self.clock_seq_low, self.node_hi, self.node_lo]
+        return f
+
+` Variant description strings (Python's RESERVED_* constants).
+func uuid_RESERVED_NCS() -> str: return "reserved for NCS compatibility"
+func uuid_RFC_4122() -> str: return "specified in RFC 4122"
+func uuid_RESERVED_MICROSOFT() -> str: return "reserved for Microsoft compatibility"
+func uuid_RESERVED_FUTURE() -> str: return "reserved for future definition"
+
+func uuid_is_hex(str(c)) -> bool:
+    if c.size() == 0:
+        return false
+    int code = c[0]
+    return (code >= 48 and code <= 57) or (code >= 97 and code <= 102) or (code >= 65 and code <= 70)
+
+func uuid_hex_value(str(c)) -> int:
+    int code = c[0]
+    if code >= 97:
+        return code - 87
+    if code >= 65:
+        return code - 55
+    return code - 48
+
+` Lowercase hex of the low `digits` nibbles of v (digits <= 8).
+func uuid_hex(int(v), int(digits)) -> str:
+    str h = "0123456789abcdef"
+    str r = ""
+    for (int i = 0; i < digits; i++):
+        int nib = (v >> (i * 4)) & 15
+        r = h.substr(nib, 1) + r
+    return r
+
+func uuid_str(UUID(u)) -> str:
+    return uuid_hex(u.time_low, 8) + "-" + uuid_hex(u.time_mid, 4) + "-" + uuid_hex(u.time_hi_version, 4) + "-" + uuid_hex(u.clock_seq_hi_variant, 2) + uuid_hex(u.clock_seq_low, 2) + "-" + uuid_hex(u.node_hi, 4) + uuid_hex(u.node_lo, 8)
+
+func uuid_hexstr(UUID(u)) -> str:
+    return uuid_hex(u.time_low, 8) + uuid_hex(u.time_mid, 4) + uuid_hex(u.time_hi_version, 4) + uuid_hex(u.clock_seq_hi_variant, 2) + uuid_hex(u.clock_seq_low, 2) + uuid_hex(u.node_hi, 4) + uuid_hex(u.node_lo, 8)
+
+func uuid_urn(UUID(u)) -> str:
+    return "urn:uuid:" + uuid_str(u)
+
+` Is s a well-formed UUID string (dashes/braces/urn prefix optional)?
+func uuid_valid_str(str(s)) -> bool:
+    str t = s
+    if t.size() >= 4 and t.substr(0, 4) == "urn:":
+        t = t.substr(4)
+    if t.size() >= 5 and t.substr(0, 5) == "uuid:":
+        t = t.substr(5)
+    int n = 0
+    for (int i = 0; i < t.size(); i++):
+        str c = t.substr(i, 1)
+        if c == "-" or c == "{" or c == "}":
+            continue
+        if not uuid_is_hex(c):
+            return false
+        n = n + 1
+    return n == 32
+
+func uuid_parse_int(str(h)) -> int:
+    int v = 0
+    for (int i = 0; i < h.size(); i++):
+        v = v * 16 + uuid_hex_value(h.substr(i, 1))
+    return v
+
+` UUID from a 32-hex-digit string (NIL if malformed).
+func uuid_from_str(str(s)) -> UUID:
+    UUID u
+    if not uuid_valid_str(s):
+        return u
+    str t = s
+    if t.size() >= 4 and t.substr(0, 4) == "urn:":
+        t = t.substr(4)
+    if t.size() >= 5 and t.substr(0, 5) == "uuid:":
+        t = t.substr(5)
+    str h = ""
+    for (int i = 0; i < t.size(); i++):
+        str c = t.substr(i, 1)
+        if c != "-" and c != "{" and c != "}":
+            h = h + c
+    u.time_low = uuid_parse_int(h.substr(0, 8))
+    u.time_mid = uuid_parse_int(h.substr(8, 4))
+    u.time_hi_version = uuid_parse_int(h.substr(12, 4))
+    u.clock_seq_hi_variant = uuid_parse_int(h.substr(16, 2))
+    u.clock_seq_low = uuid_parse_int(h.substr(18, 2))
+    u.node_hi = uuid_parse_int(h.substr(20, 4))
+    u.node_lo = uuid_parse_int(h.substr(24, 8))
+    return u
+
+func uuid_push_u16(ref array[int](b), int(v)) -> nothing:
+    b.push_back((v >> 8) & 255)
+    b.push_back(v & 255)
+
+func uuid_push_u32(ref array[int](b), int(v)) -> nothing:
+    b.push_back((v >> 24) & 255)
+    b.push_back((v >> 16) & 255)
+    b.push_back((v >> 8) & 255)
+    b.push_back(v & 255)
+
+func uuid_u16(array[int](b), int(off)) -> int:
+    return (b[off] << 8) | b[off + 1]
+
+func uuid_u32(array[int](b), int(off)) -> int:
+    return (b[off] << 24) | (b[off + 1] << 16) | (b[off + 2] << 8) | b[off + 3]
+
+` The 16 bytes in big-endian field order.
+func uuid_bytes(UUID(u)) -> array[int]:
+    array[int] b
+    uuid_push_u32(b, u.time_low)
+    uuid_push_u16(b, u.time_mid)
+    uuid_push_u16(b, u.time_hi_version)
+    b.push_back(u.clock_seq_hi_variant & 255)
+    b.push_back(u.clock_seq_low & 255)
+    uuid_push_u16(b, u.node_hi)
+    uuid_push_u32(b, u.node_lo)
+    return b
+
+func uuid_from_bytes(array[int](b)) -> UUID:
+    UUID u
+    if b.size() != 16:
+        return u
+    u.time_low = uuid_u32(b, 0)
+    u.time_mid = uuid_u16(b, 4)
+    u.time_hi_version = uuid_u16(b, 6)
+    u.clock_seq_hi_variant = b[8] & 255
+    u.clock_seq_low = b[9] & 255
+    u.node_hi = uuid_u16(b, 10)
+    u.node_lo = uuid_u32(b, 12)
+    return u
+
+` The 16 bytes with the first three fields little-endian.
+func uuid_bytes_le(UUID(u)) -> array[int]:
+    array[int] b = uuid_bytes(u)
+    array[int] r
+    r.push_back(b[3])
+    r.push_back(b[2])
+    r.push_back(b[1])
+    r.push_back(b[0])
+    r.push_back(b[5])
+    r.push_back(b[4])
+    r.push_back(b[7])
+    r.push_back(b[6])
+    for (int i = 8; i < 16; i++):
+        r.push_back(b[i])
+    return r
+
+func uuid_from_bytes_le(array[int](b)) -> UUID:
+    if b.size() != 16:
+        UUID z
+        return z
+    array[int] be
+    be.push_back(b[3])
+    be.push_back(b[2])
+    be.push_back(b[1])
+    be.push_back(b[0])
+    be.push_back(b[5])
+    be.push_back(b[4])
+    be.push_back(b[7])
+    be.push_back(b[6])
+    for (int i = 8; i < 16; i++):
+        be.push_back(b[i])
+    return uuid_from_bytes(be)
+
+func uuid_variant(UUID(u)) -> str:
+    int b = u.clock_seq_hi_variant & 255
+    if (b & 128) == 0:
+        return uuid_RESERVED_NCS()
+    if (b & 64) == 0:
+        return uuid_RFC_4122()
+    if (b & 32) == 0:
+        return uuid_RESERVED_MICROSOFT()
+    return uuid_RESERVED_FUTURE()
+
+` Version 1..8 for RFC 4122 UUIDs, -1 otherwise (Python returns None).
+func uuid_version(UUID(u)) -> int:
+    if uuid_variant(u) != uuid_RFC_4122():
+        return -1
+    return (u.time_hi_version >> 12) & 15
+
+func uuid_nil() -> UUID:
+    UUID u
+    return u
+
+func uuid_max() -> UUID:
+    UUID u
+    u.time_low = -1
+    u.time_mid = 65535
+    u.time_hi_version = 65535
+    u.clock_seq_hi_variant = 255
+    u.clock_seq_low = 255
+    u.node_hi = 65535
+    u.node_lo = -1
+    return u
+
+` Version-4 UUID from four 32-bit random values (a, b, c, d are the 16
+` bytes big-endian, like uuid4() on os.urandom(16)).
+func uuid4(int(a), int(b), int(c), int(d)) -> UUID:
+    UUID u
+    u.time_low = a
+    u.time_mid = (b >> 16) & 65535
+    u.time_hi_version = ((b & 65535) & 4095) | 16384
+    u.clock_seq_hi_variant = ((c >> 24) & 63) | 128
+    u.clock_seq_low = (c >> 16) & 255
+    u.node_hi = c & 65535
+    u.node_lo = d
+    return u
+
+` UUID of the given version from the first 16 bytes of a digest
+` (the core of uuid3/uuid5: feed it hashlib_md5/hashlib_sha1 bytes).
+func uuid_from_hash(array[int](digest), int(version)) -> UUID:
+    UUID u
+    if digest.size() < 16:
+        return u
+    array[int] b
+    for (int i = 0; i < 16; i++):
+        b.push_back(digest[i] & 255)
+    u = uuid_from_bytes(b)
+    u.time_hi_version = (u.time_hi_version & 4095) | ((version & 15) << 12)
+    u.clock_seq_hi_variant = (u.clock_seq_hi_variant & 63) | 128
+    return u
+
+` The well-known namespace UUIDs from RFC 4122.
+func uuid_NAMESPACE_DNS() -> UUID:
+    return uuid_from_str("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+
+func uuid_NAMESPACE_URL() -> UUID:
+    return uuid_from_str("6ba7b811-9dad-11d1-80b4-00c04fd430c8")
+
+func uuid_NAMESPACE_OID() -> UUID:
+    return uuid_from_str("6ba7b812-9dad-11d1-80b4-00c04fd430c8")
+
+func uuid_NAMESPACE_X500() -> UUID:
+    return uuid_from_str("6ba7b814-9dad-11d1-80b4-00c04fd430c8")

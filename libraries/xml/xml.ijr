@@ -1,0 +1,60 @@
+` ijr::xml - XML text helpers from Python 3.14's xml.sax.saxutils
+` (escape, unescape, quoteattr).  The entities argument of the Python
+` functions is a dict; here it is passed as two parallel arrays.
+` Names carry an xml_ prefix because imported modules share one namespace.
+
+func xml_replace(str(s), str(needle), str(repl)) -> str:
+    if needle.size() == 0:
+        return s
+    str r = ""
+    int start = 0
+    int at = s.find(needle, start)
+    while at != -1:
+        r = r + s.substr(start, at - start) + repl
+        start = at + needle.size()
+        at = s.find(needle, start)
+    r = r + s.substr(start)
+    return r
+
+` Escape &, < and >.
+func xml_escape(str(text)) -> str:
+    str r = text
+    r = xml_replace(r, "&", "&amp;")
+    r = xml_replace(r, ">", "&gt;")
+    r = xml_replace(r, "<", "&lt;")
+    return r
+
+` Escape, then replace each keys[i] by values[i] (keys/values same length).
+func xml_escape_entities(str(text), array[str](keys), array[str](values)) -> str:
+    str r = xml_escape(text)
+    for (int i = 0; i < keys.size() and i < values.size(); i++):
+        r = xml_replace(r, keys[i], values[i])
+    return r
+
+` Unescape &amp;, &lt; and &gt;.
+func xml_unescape(str(text)) -> str:
+    str r = text
+    r = xml_replace(r, "&lt;", "<")
+    r = xml_replace(r, "&gt;", ">")
+    r = xml_replace(r, "&amp;", "&")
+    return r
+
+` Unescape, then replace each keys[i] by values[i].
+func xml_unescape_entities(str(text), array[str](keys), array[str](values)) -> str:
+    str r = text
+    r = xml_replace(r, "&lt;", "<")
+    r = xml_replace(r, "&gt;", ">")
+    for (int i = 0; i < keys.size() and i < values.size(); i++):
+        r = xml_replace(r, keys[i], values[i])
+    return xml_replace(r, "&amp;", "&")
+
+` Escape and quote an attribute value, choosing " or ' as the quote.
+func xml_quoteattr(str(text)) -> str:
+    array[str] keys = ["\n", "\r", "\t"]
+    array[str] values = ["&#10;", "&#13;", "&#9;"]
+    str r = xml_escape_entities(text, keys, values)
+    if r.find("\"") != -1:
+        if r.find("'") != -1:
+            return "\"" + xml_replace(r, "\"", "&quot;") + "\""
+        return "'" + r + "'"
+    return "\"" + r + "\""

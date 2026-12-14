@@ -1,0 +1,17 @@
+import ijr::xml
+
+func main() -> int:
+    if xml_escape("a & <b>") != "a &amp; &lt;b&gt;": return 1
+    if xml_unescape("a &amp; &lt;b&gt;") != "a & <b>": return 2
+    if xml_escape("plain") != "plain": return 3
+    array[str] keys = ["\n"]
+    array[str] values = ["&#10;"]
+    if xml_escape_entities("a\nb", keys, values) != "a&#10;b": return 4
+    if xml_unescape_entities("a&#10;b", values, keys) != "a\nb": return 5
+    if xml_quoteattr("hi") != "\"hi\"": return 6
+    if xml_quoteattr("it's") != "\"it's\"": return 7
+    if xml_quoteattr("a\"b") != "'a\"b'": return 8
+    if xml_quoteattr("a\"b'c") != "\"a&quot;b'c\"": return 9
+    if xml_quoteattr("a\nb") != "\"a&#10;b\"": return 10
+    printl("xml ok")
+    return 0

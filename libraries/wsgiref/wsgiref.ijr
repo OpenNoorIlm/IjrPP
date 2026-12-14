@@ -1,0 +1,131 @@
+` ijr::wsgiref - HTTP response header handling from Python 3.14's
+` wsgiref.headers.  The Headers class keeps names/values in parallel arrays
+` (Ijr++ has no dict) and is case-insensitive like the Python original.
+` Names carry a wsgiref_ prefix because imported modules share one namespace.
+
+` Characters that force quoting of a header parameter value.
+func wsgiref_tspecials() -> str:
+    return " ()<>@,;:\\\"/[]?="
+
+func wsgiref_lower(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i]
+        if c >= 65 and c <= 90:
+            c = c + 32
+        r.push_back(c)
+    return r
+
+func wsgiref_replace(str(s), str(needle), str(repl)) -> str:
+    if needle.size() == 0:
+        return s
+    str r = ""
+    int start = 0
+    int at = s.find(needle, start)
+    while at != -1:
+        r = r + s.substr(start, at - start) + repl
+        start = at + needle.size()
+        at = s.find(needle, start)
+    r = r + s.substr(start)
+    return r
+
+` Does value contain a character from specials?
+func wsgiref_has_special(str(value)) -> bool:
+    str specials = wsgiref_tspecials()
+    for (int i = 0; i < value.size(); i++):
+        if specials.find(value.substr(i, 1)) != -1:
+            return true
+    return false
+
+` Format a key=value pair, quoting the value when needed.
+func wsgiref_formatparam(str(param), str(value), bool(quote = true)) -> str:
+    if value.size() == 0:
+        return param
+    if quote or wsgiref_has_special(value):
+        str v = wsgiref_replace(value, "\\", "\\\\")
+        v = wsgiref_replace(v, "\"", "\\\"")
+        return param + "=\"" + v + "\""
+    return param + "=" + value
+
+` A collection of HTTP headers (duplicates allowed), case-insensitive.
+Public class Headers():
+    Private array[str] hnames
+    Private array[str] hvalues
+
+    Public func size(child: self) -> int:
+        return self.hnames.size()
+
+    ` Add a header (duplicates kept).
+    Public func add(child: self, str(name), str(value)) -> nothing:
+        self.hnames.push_back(name)
+        self.hvalues.push_back(value)
+
+    ` Replace all occurrences of name with one value.
+    Public func set(child: self, str(name), str(value)) -> nothing:
+        self.delitem(name)
+        self.hnames.push_back(name)
+        self.hvalues.push_back(value)
+
+    ` Delete all occurrences of name (no error when missing).
+    Public func delitem(child: self, str(name)) -> nothing:
+        str low = wsgiref_lower(name)
+        array[str] nn
+        array[str] vv
+        for (int i = 0; i < self.hnames.size(); i++):
+            if wsgiref_lower(self.hnames[i]) != low:
+                nn.push_back(self.hnames[i])
+                vv.push_back(self.hvalues[i])
+        self.hnames = nn
+        self.hvalues = vv
+
+    ` First value for name, or default.
+    Public func get(child: self, str(name), str(dflt = "")) -> str:
+        str low = wsgiref_lower(name)
+        for (int i = 0; i < self.hnames.size(); i++):
+            if wsgiref_lower(self.hnames[i]) == low:
+                return self.hvalues[i]
+        return dflt
+
+    ` All values for name, in order.
+    Public func get_all(child: self, str(name)) -> array[str]:
+        array[str] r
+        str low = wsgiref_lower(name)
+        for (int i = 0; i < self.hnames.size(); i++):
+            if wsgiref_lower(self.hnames[i]) == low:
+                r.push_back(self.hvalues[i])
+        return r
+
+    Public func contains(child: self, str(name)) -> bool:
+        str low = wsgiref_lower(name)
+        for (int i = 0; i < self.hnames.size(); i++):
+            if wsgiref_lower(self.hnames[i]) == low:
+                return true
+        return false
+
+    Public func keys(child: self) -> array[str]:
+        return self.hnames
+
+    Public func values(child: self) -> array[str]:
+        return self.hvalues
+
+    Public func item_name(child: self, int(i)) -> str:
+        return self.hnames[i]
+
+    Public func item_value(child: self, int(i)) -> str:
+        return self.hvalues[i]
+
+    ` First value for name, or add name/value and return value.
+    Public func setdefault(child: self, str(name), str(value)) -> str:
+        if self.contains(name):
+            return self.get(name)
+        self.hnames.push_back(name)
+        self.hvalues.push_back(value)
+        return value
+
+    ` The header block as sent on the wire ("name: value\r\n" ... then a
+    ` blank line).
+    Public func str(child: self) -> str:
+        str r = ""
+        for (int i = 0; i < self.hnames.size(); i++):
+            r = r + self.hnames[i] + ": " + self.hvalues[i] + "\r\n"
+        return r + "\r\n"

@@ -1,0 +1,62 @@
+` ijr::timeit - measure small code snippets (ported from Python 3.14's
+` timeit).  Python compiles source strings; Ijr++ has no eval, so a statement
+` is a function value (func() -> nothing) and the clock is func() -> float
+` returning seconds.  default_timer is not provided (no system clock here).
+
+func timeit_default_number() -> int:
+    return 1000000
+
+func timeit_default_repeat() -> int:
+    return 5
+
+` Python's reindent helper: prefix every line but the first with indent.
+func timeit_reindent(str(src), int(indent)) -> str:
+    str pad = ""
+    for (int i = 0; i < indent; i++):
+        pad = pad + " "
+    str r = ""
+    for (int i = 0; i < src.size(); i++):
+        str c = src.substr(i, 1)
+        r = r + c
+        if c == "\n":
+            r = r + pad
+    return r
+
+` Time one call of stmt, in seconds.
+func timeit_timer(stmt: func() -> nothing, clock: func() -> float) -> float:
+    float t0 = clock()
+    stmt()
+    return clock() - t0
+
+` Time number calls of stmt, in seconds.
+func timeit_once(stmt: func() -> nothing, int(number), clock: func() -> float) -> float:
+    float t0 = clock()
+    for (int i = 0; i < number; i++):
+        stmt()
+    return clock() - t0
+
+` Best (minimum) of repeat measurements of number calls, in seconds.
+func timeit(stmt: func() -> nothing, int(number), int(repeat), clock: func() -> float) -> float:
+    float best = -1.0
+    for (int k = 0; k < repeat; k++):
+        float t = timeit_once(stmt, number, clock)
+        if best < 0.0 or t < best:
+            best = t
+    return best
+
+` Every repeat measurement, in order.
+func timeit_repeat(stmt: func() -> nothing, int(number), int(repeat), clock: func() -> float) -> array[float]:
+    array[float] r
+    for (int k = 0; k < repeat; k++):
+        r.push_back(timeit_once(stmt, number, clock))
+    return r
+
+` Minimum of an array of measurements.
+func timeit_min(array[float](times)) -> float:
+    if times.size() == 0:
+        return 0.0
+    float best = times[0]
+    for t in times:
+        if t < best:
+            best = t
+    return best

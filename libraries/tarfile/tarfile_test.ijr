@@ -1,0 +1,68 @@
+import ijr::tarfile
+
+func main() -> int:
+    ` number fields
+    array[int] f = tar_itn(493, 8)
+    if f.size() != 8 or f[7] != 0: return 1
+    if tar_nti(f, 0, 8) != 493: return 2
+    ` base-256 fallback for a value too big for the field
+    array[int] big = tar_itn(100000000, 8)
+    if (big[0] & 255) != 128: return 3
+    if tar_nti(big, 0, 8) != 100000000: return 4
+    ` string field
+    array[int] s = tar_stn("hi", 4)
+    if s[0] != 104 or s[1] != 105 or s[2] != 0: return 5
+    if tar_nts(s, 0, 4) != "hi": return 6
+
+    ` build two entries and parse them back
+    TarEntry a
+    a.info.name = "hello.txt"
+    a.info.mode = 420
+    a.info.mtime = 1700000000
+    a.content = [104, 105, 10]
+    TarEntry d
+    d.info.name = "dir"
+    d.info.type = "5"
+    array[TarEntry] entries = [a, d]
+    array[int] buf = tar_build(entries)
+    if buf.size() != 2560: return 7
+    if not tar_is_tarfile(buf): return 8
+    array[TarEntry] back = tar_parse(buf)
+    if back.size() != 2: return 9
+    if back[0].info.name != "hello.txt": return 10
+    if back[0].info.mode != 420: return 11
+    if back[0].info.mtime != 1700000000: return 12
+    if back[0].content.size() != 3 or back[0].content[1] != 105: return 13
+    if not back[0].info.isfile(): return 14
+    if back[1].info.name != "dir": return 15
+    if not back[1].info.isdir(): return 16
+
+    ` checksum field is valid and a corrupt header is rejected
+    array[int] hdr = tar_slice(buf, 0, 512)
+    array[int] sums = tar_calc_chksums(hdr)
+    if tar_nti(hdr, 148, 8) != sums[0]: return 17
+    hdr[0] = (hdr[0] + 1) & 255
+    if tar_is_tarfile(hdr): return 18
+
+    ` long names go through the ustar prefix field
+    TarEntry l
+    l.info.name = "a-very-long-directory-name/that-goes-on-and-on/and-on/another-directory/file.txt"
+    l.content = [1]
+    array[TarEntry] le = [l]
+    array[int] lbuf = tar_build(le)
+    array[TarEntry] lback = tar_parse(lbuf)
+    if lback.size() != 1: return 19
+    if lback[0].info.name != l.info.name: return 20
+
+    ` symlink header
+    TarEntry sl
+    sl.info.name = "link"
+    sl.info.type = "2"
+    sl.info.linkname = "hello.txt"
+    array[TarEntry] sle = [sl]
+    array[TarEntry] slback = tar_parse(tar_build(sle))
+    if not slback[0].info.issym(): return 21
+    if slback[0].info.linkname != "hello.txt": return 22
+
+    printl("tarfile ok")
+    return 0

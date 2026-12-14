@@ -1,0 +1,106 @@
+` ijr::stat - interpreting file-mode bits (ported from Python 3.14's stat).
+` Constants are functions (Ijr++ has no top-level constants); only the
+` portable POSIX values are included (the Windows FILE_ATTRIBUTE_* and the
+` BSD/macOS flag sets are platform data, not logic).
+
+` Indices into the stat tuple (Python's ST_* constants).
+func stat_ST_MODE() -> int: return 0
+func stat_ST_INO() -> int: return 1
+func stat_ST_DEV() -> int: return 2
+func stat_ST_NLINK() -> int: return 3
+func stat_ST_UID() -> int: return 4
+func stat_ST_GID() -> int: return 5
+func stat_ST_SIZE() -> int: return 6
+func stat_ST_ATIME() -> int: return 7
+func stat_ST_MTIME() -> int: return 8
+func stat_ST_CTIME() -> int: return 9
+
+` File type bits.
+func stat_S_IFDIR() -> int: return 16384
+func stat_S_IFCHR() -> int: return 8192
+func stat_S_IFBLK() -> int: return 24576
+func stat_S_IFREG() -> int: return 32768
+func stat_S_IFIFO() -> int: return 4096
+func stat_S_IFLNK() -> int: return 40960
+func stat_S_IFSOCK() -> int: return 49152
+func stat_S_IFDOOR() -> int: return 0
+func stat_S_IFPORT() -> int: return 0
+func stat_S_IFWHT() -> int: return 0
+
+` Permission bits.
+func stat_S_IRUSR() -> int: return 256
+func stat_S_IWUSR() -> int: return 128
+func stat_S_IXUSR() -> int: return 64
+func stat_S_IRGRP() -> int: return 32
+func stat_S_IWGRP() -> int: return 16
+func stat_S_IXGRP() -> int: return 8
+func stat_S_IROTH() -> int: return 4
+func stat_S_IWOTH() -> int: return 2
+func stat_S_IXOTH() -> int: return 1
+func stat_S_ISUID() -> int: return 2048
+func stat_S_ISGID() -> int: return 1024
+func stat_S_ISVTX() -> int: return 512
+
+` Portion of the mode settable by chmod.
+func stat_S_IMODE(int(mode)) -> int:
+    return mode & 4095
+
+` Portion of the mode describing the file type.
+func stat_S_IFMT(int(mode)) -> int:
+    return mode & 61440
+
+func stat_S_ISDIR(int(mode)) -> bool:
+    return stat_S_IFMT(mode) == stat_S_IFDIR()
+
+func stat_S_ISCHR(int(mode)) -> bool:
+    return stat_S_IFMT(mode) == stat_S_IFCHR()
+
+func stat_S_ISBLK(int(mode)) -> bool:
+    return stat_S_IFMT(mode) == stat_S_IFBLK()
+
+func stat_S_ISREG(int(mode)) -> bool:
+    return stat_S_IFMT(mode) == stat_S_IFREG()
+
+func stat_S_ISFIFO(int(mode)) -> bool:
+    return stat_S_IFMT(mode) == stat_S_IFIFO()
+
+func stat_S_ISLNK(int(mode)) -> bool:
+    return stat_S_IFMT(mode) == stat_S_IFLNK()
+
+func stat_S_ISSOCK(int(mode)) -> bool:
+    return stat_S_IFMT(mode) == stat_S_IFSOCK()
+
+` File type character ("-" for a regular file, "?" if unknown).
+func stat_filetype(int(mode)) -> str:
+    int ft = stat_S_IFMT(mode)
+    if ft == stat_S_IFLNK(): return "l"
+    if ft == stat_S_IFSOCK(): return "s"
+    if ft == stat_S_IFREG(): return "-"
+    if ft == stat_S_IFBLK(): return "b"
+    if ft == stat_S_IFDIR(): return "d"
+    if ft == stat_S_IFCHR(): return "c"
+    if ft == stat_S_IFIFO(): return "p"
+    return "?"
+
+` Convert a mode to "-rwxrwxrwx" (Python's filemode).
+func stat_filemode(int(mode)) -> str:
+    str perm = stat_filetype(mode)
+    perm = perm + ((mode & stat_S_IRUSR()) == stat_S_IRUSR() ? "r" : "-")
+    perm = perm + ((mode & stat_S_IWUSR()) == stat_S_IWUSR() ? "w" : "-")
+    if (mode & stat_S_ISUID()) == stat_S_ISUID():
+        perm = perm + ((mode & stat_S_IXUSR()) == stat_S_IXUSR() ? "s" : "S")
+    else:
+        perm = perm + ((mode & stat_S_IXUSR()) == stat_S_IXUSR() ? "x" : "-")
+    perm = perm + ((mode & stat_S_IRGRP()) == stat_S_IRGRP() ? "r" : "-")
+    perm = perm + ((mode & stat_S_IWGRP()) == stat_S_IWGRP() ? "w" : "-")
+    if (mode & stat_S_ISGID()) == stat_S_ISGID():
+        perm = perm + ((mode & stat_S_IXGRP()) == stat_S_IXGRP() ? "s" : "S")
+    else:
+        perm = perm + ((mode & stat_S_IXGRP()) == stat_S_IXGRP() ? "x" : "-")
+    perm = perm + ((mode & stat_S_IROTH()) == stat_S_IROTH() ? "r" : "-")
+    perm = perm + ((mode & stat_S_IWOTH()) == stat_S_IWOTH() ? "w" : "-")
+    if (mode & stat_S_ISVTX()) == stat_S_ISVTX():
+        perm = perm + ((mode & stat_S_IXOTH()) == stat_S_IXOTH() ? "t" : "T")
+    else:
+        perm = perm + ((mode & stat_S_IXOTH()) == stat_S_IXOTH() ? "x" : "-")
+    return perm

@@ -1,0 +1,27 @@
+import ijr::token
+
+func main() -> int:
+    if token_num("ENDMARKER") != 0: return 1
+    if token_num("NAME") != 1: return 2
+    if token_num("ENCODING") != 68: return 3
+    if token_num("NOPE") != -1: return 4
+    if token_name(0) != "ENDMARKER": return 5
+    if token_name(68) != "ENCODING": return 6
+    if token_name(999) != "": return 7
+    if token_N_TOKENS() != 69: return 8
+    if not token_ISTERMINAL(255): return 9
+    if token_ISTERMINAL(256): return 10
+    if not token_ISNONTERMINAL(256): return 11
+    if not token_ISEOF(0): return 12
+    if token_ISEOF(1): return 13
+    if token_exact("==") != 27: return 14
+    if token_exact("**=") != 46: return 15
+    if token_exact("->") != 51: return 16
+    if token_exact("!") != 54: return 17
+    if token_exact("~") != 31: return 18
+    if token_exact("no") != -1: return 19
+    ` round trip every name
+    for (int i = 0; i < token_N_TOKENS(); i++):
+        if token_num(token_name(i)) != i: return 20
+    printl("token ok")
+    return 0

@@ -1,0 +1,62 @@
+import ijr::zipfile
+
+func tb_bytes(str(s)) -> array[int]:
+    array[int] r
+    for (int i = 0; i < s.size(); i++):
+        r.push_back(s[i] & 255)
+    return r
+
+func main() -> int:
+    ` CRC-32 of "123456789" is 0xCBF43926 (=-873187034 as a signed int)
+    if zip_crc32(tb_bytes("123456789")) != -873187034: return 1
+    array[int] empty
+    if zip_crc32(empty) != 0: return 2
+
+    ZipEntry a
+    a.info.filename = "hello.txt"
+    a.info.date_time = [2026, 12, 14, 10, 30, 0]
+    a.content = tb_bytes("hello")
+    ZipEntry d
+    d.info.filename = "dir/b.bin"
+    d.content = [0, 1, 2, 255]
+    array[ZipEntry] es = [a, d]
+    array[int] archive = zip_build(es)
+    if not zip_is_zipfile(archive): return 3
+
+    array[ZipInfo] infos = zip_parse(archive)
+    if infos.size() != 2: return 4
+    if infos[0].filename != "hello.txt": return 5
+    if infos[0].file_size != 5: return 6
+    if infos[0].CRC != zip_crc32(a.content): return 7
+    if infos[1].filename != "dir/b.bin": return 8
+    if infos[1].compress_type != 0: return 9
+    if infos[0].date_time.size() != 6 or infos[0].date_time[0] != 2026 or infos[0].date_time[4] != 30: return 10
+
+    array[int] got = zip_read(archive, "hello.txt")
+    if got.size() != 5 or got[0] != 104 or got[4] != 111: return 11
+    array[int] got2 = zip_read(archive, "dir/b.bin")
+    if got2.size() != 4 or got2[3] != 255: return 12
+    if zip_read(archive, "nope").size() != 0: return 13
+    if zip_index(infos, "dir/b.bin") != 1: return 14
+    if zip_index(infos, "nope") != -1: return 15
+
+    ` a directory entry
+    ZipEntry dir
+    dir.info.filename = "d/"
+    array[ZipEntry] de = [dir]
+    array[ZipInfo] dinfos = zip_parse(zip_build(de))
+    if not dinfos[0].is_dir(): return 16
+    if a.info.is_dir(): return 17
+
+    ` empty archive has just the end record
+    array[ZipEntry] none
+    array[int] earchive = zip_build(none)
+    if earchive.size() != 22: return 18
+    if zip_parse(earchive).size() != 0: return 19
+    if not zip_is_zipfile(earchive): return 20
+
+    array[int] junk = [1, 2, 3]
+    if zip_is_zipfile(junk): return 21
+
+    printl("zipfile ok")
+    return 0

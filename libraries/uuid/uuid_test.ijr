@@ -1,0 +1,67 @@
+import ijr::uuid
+
+func main() -> int:
+    ` parse / format round trips
+    str s = "12345678-1234-5678-1234-567812345678"
+    UUID u = uuid_from_str(s)
+    if uuid_str(u) != s: return 1
+    if not uuid_valid_str(s): return 2
+    if uuid_valid_str("1234"): return 3
+    if uuid_valid_str("12345678-1234-5678-1234-56781234567z"): return 4
+
+    ` braces and urn prefix are accepted
+    UUID ub = uuid_from_str("{12345678-1234-5678-1234-567812345678}")
+    if uuid_str(ub) != s: return 5
+    UUID uu = uuid_from_str("urn:uuid:12345678-1234-5678-1234-567812345678")
+    if uuid_str(uu) != s: return 6
+    if uuid_urn(u) != "urn:uuid:" + s: return 7
+    if uuid_hexstr(u) != "12345678123456781234567812345678": return 8
+
+    ` bytes round trip (big endian and little endian)
+    array[int] b = uuid_bytes(u)
+    if b.size() != 16: return 9
+    if b[0] != 18 or b[1] != 52 or b[15] != 120: return 10
+    if uuid_str(uuid_from_bytes(b)) != s: return 11
+    array[int] bl = uuid_bytes_le(u)
+    if bl[0] != 120 or bl[3] != 18: return 12
+    if uuid_str(uuid_from_bytes_le(bl)) != s: return 13
+
+    ` variant and version
+    UUID v4 = uuid_from_str("00000000-0000-4000-8000-000000000000")
+    if uuid_variant(v4) != uuid_RFC_4122(): return 14
+    if uuid_version(v4) != 4: return 15
+    UUID v1 = uuid_from_str("f81d4fae-7dec-11d0-a765-00a0c91e6bf6")
+    if uuid_version(v1) != 1: return 16
+    UUID res = uuid_from_str("00000000-0000-0000-0000-000000000000")
+    if uuid_variant(res) != uuid_RESERVED_NCS(): return 17
+
+    ` nil / max
+    if uuid_str(uuid_nil()) != "00000000-0000-0000-0000-000000000000": return 18
+    if uuid_str(uuid_max()) != "ffffffff-ffff-ffff-ffff-ffffffffffff": return 19
+
+    ` uuid4 from random ints sets version 4 and the RFC variant
+    UUID r = uuid4(1, 2, 3, 4)
+    if uuid_version(r) != 4: return 20
+    if uuid_variant(r) != uuid_RFC_4122(): return 21
+    if uuid_str(r) != "00000001-0000-4002-8000-000300000004": return 22
+
+    ` from_hash sets version 5 and the variant
+    array[int] digest
+    for (int i = 0; i < 16; i++):
+        digest.push_back(255)
+    UUID h = uuid_from_hash(digest, 5)
+    if uuid_version(h) != 5: return 23
+    if uuid_variant(h) != uuid_RFC_4122(): return 24
+    if uuid_str(h) != "ffffffff-ffff-5fff-bfff-ffffffffffff": return 25
+
+    if uuid_str(uuid_NAMESPACE_DNS()) != "6ba7b810-9dad-11d1-80b4-00c04fd430c8": return 26
+    if uuid_str(uuid_NAMESPACE_X500()) != "6ba7b814-9dad-11d1-80b4-00c04fd430c8": return 27
+
+    ` fields
+    array[int] f = u.fields()
+    if f.size() != 7: return 28
+    if f[0] != 305419896 or f[1] != 4660: return 29
+    if u.str() != s or u.hexjson() != uuid_hexstr(u): return 30
+
+    printl("uuid ok")
+    return 0

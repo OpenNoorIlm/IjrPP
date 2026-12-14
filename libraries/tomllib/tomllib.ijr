@@ -1,0 +1,837 @@
+` ijr::tomllib - a TOML parser (ported from Python 3.14's tomllib).
+` Ijr++ has no dict and classes cannot hold themselves, so a parsed document
+` is a flat list of TomlEntry keyed by dotted paths instead of a nested dict:
+`   [server]              -> "server"            kind "table"
+`   host = "x"            -> "server.host"       kind "string"
+`   ports = [1, 2]        -> "server.ports"      kind "array"
+`                            "server.ports.0"    kind "int"
+`                            "server.ports.1"    kind "int"
+`   [[item]]              -> "item.0"            kind "table"
+`   [[item]]              -> "item.1"            kind "table"
+` Inline tables are flattened too (kind "inline" marks the table itself).
+` Datetimes are kept as their raw text (kind "datetime").  TOML integers are
+` 64-bit; Ijr's int is 32-bit, so out-of-range integers wrap (documented).
+` Names carry a toml_ prefix because imported modules share one namespace.
+
+Public class TomlEntry():
+    Public str key = ""
+    Public str kind = ""
+    Public str sval = ""
+    Public int ival = 0
+    Public float fval = 0.0
+    Public bool bval = false
+
+` A parsed document: entries, or an error message and position.
+Public class TomlDoc():
+    Public array[TomlEntry] entries
+    Public str error = ""
+    Public int error_pos = 0
+    Public int lineno = 0
+    Public int colno = 0
+
+    Public func ok(child: self) -> bool:
+        return self.error.size() == 0
+
+func toml_index_of(array[str](xs), str(v)) -> int:
+    for (int i = 0; i < xs.size(); i++):
+        if xs[i] == v:
+            return i
+    return -1
+
+func toml_split_on(str(s), str(sep)) -> array[str]:
+    array[str] parts
+    str cur = ""
+    for (int i = 0; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        if c == sep:
+            parts.push_back(cur)
+            cur = ""
+        else:
+            cur = cur + c
+    parts.push_back(cur)
+    return parts
+
+func toml_remove_underscores(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        if c != "_":
+            r = r + c
+    return r
+
+func toml_has_entry(array[TomlEntry](entries), str(key)) -> bool:
+    for e in entries:
+        if e.key == key:
+            return true
+    return false
+
+func toml_entry_kind(array[TomlEntry](entries), str(key)) -> str:
+    for e in entries:
+        if e.key == key:
+            return e.kind
+    return ""
+
+` Is key itself, or below, a frozen (inline) namespace?
+func toml_frozen_prefix(array[str](frozen), str(key)) -> bool:
+    for f in frozen:
+        if key == f:
+            return true
+        if key.size() > f.size() and key.substr(0, f.size() + 1) == f + ".":
+            return true
+    return false
+
+` Physical path of a logical key: array-of-table prefixes get their current
+` index appended ("a.b" -> "a.0.b" after two [[a]] headers).
+func toml_resolve(array[str](aot), array[int](counts), str(logical)) -> str:
+    array[str] parts = toml_split_on(logical, ".")
+    str lpre = ""
+    str phys = ""
+    for p in parts:
+        lpre = lpre.size() > 0 ? lpre + "." + p : p
+        phys = phys.size() > 0 ? phys + "." + p : p
+        int idx = toml_index_of(aot, lpre)
+        if idx >= 0:
+            phys = phys + "." + str(counts[idx])
+    return phys
+
+` UTF-8 encoding of a Unicode scalar value.
+func toml_utf8(int(cp)) -> str:
+    str r = ""
+    if cp < 128:
+        r.push_back(cp)
+    else if cp < 2048:
+        r.push_back(192 | (cp >> 6))
+        r.push_back(128 | (cp & 63))
+    else if cp < 65536:
+        r.push_back(224 | (cp >> 12))
+        r.push_back(128 | ((cp >> 6) & 63))
+        r.push_back(128 | (cp & 63))
+    else:
+        r.push_back(240 | (cp >> 18))
+        r.push_back(128 | ((cp >> 12) & 63))
+        r.push_back(128 | ((cp >> 6) & 63))
+        r.push_back(128 | (cp & 63))
+    return r
+
+func toml_is_digit(str(c)) -> bool:
+    if c.size() == 0:
+        return false
+    int code = c[0]
+    return code >= 48 and code <= 57
+
+func toml_is_hex_digit(str(c)) -> bool:
+    if c.size() == 0:
+        return false
+    int code = c[0]
+    return (code >= 48 and code <= 57) or (code >= 97 and code <= 102) or (code >= 65 and code <= 70)
+
+func toml_hex_value(str(c)) -> int:
+    int code = c[0]
+    if code >= 97:
+        return code - 87
+    if code >= 65:
+        return code - 55
+    return code - 48
+
+func toml_is_bare_key_char(str(c)) -> bool:
+    if c.size() == 0:
+        return false
+    int code = c[0]
+    return (code >= 48 and code <= 57) or (code >= 97 and code <= 122) or (code >= 65 and code <= 90) or code == 45 or code == 95
+
+func toml_is_value_run_char(str(c)) -> bool:
+    if c.size() == 0:
+        return false
+    int code = c[0]
+    return (code >= 48 and code <= 57) or (code >= 97 and code <= 122) or (code >= 65 and code <= 90) or code == 43 or code == 45 or code == 46 or code == 95 or code == 58
+
+func toml_is_illegal_str_char(str(c), bool(multiline)) -> bool:
+    if c.size() == 0:
+        return false
+    int code = c[0] & 255
+    if code == 9:
+        return false
+    if multiline and code == 10:
+        return false
+    return code < 32 or code == 127
+
+` Digits after an 0x/0o/0b prefix are valid for base.
+func toml_valid_base(str(tok), int(base)) -> bool:
+    str s = toml_remove_underscores(tok)
+    if s.size() <= 2:
+        return false
+    for (int i = 2; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        if not toml_is_hex_digit(c):
+            return false
+        if toml_hex_value(c) >= base:
+            return false
+    return true
+
+` Characters allowed in a decimal integer or float token.
+func toml_is_number_tok(str(tok)) -> bool:
+    for (int i = 0; i < tok.size(); i++):
+        str c = tok.substr(i, 1)
+        if not (toml_is_digit(c) or c == "+" or c == "-" or c == "." or c == "e" or c == "E" or c == "_"):
+            return false
+    return true
+
+` Decimal integer text (sign allowed) -> int (32-bit, wraps on overflow).
+func toml_parse_int(str(tok)) -> int:
+    str s = toml_remove_underscores(tok)
+    bool neg = false
+    int i = 0
+    if s.size() > 0 and s.substr(0, 1) == "-":
+        neg = true
+        i = 1
+    else if s.size() > 0 and s.substr(0, 1) == "+":
+        i = 1
+    int v = 0
+    while i < s.size() and toml_is_digit(s.substr(i, 1)):
+        v = v * 10 + (s[i] - 48)
+        i = i + 1
+    return neg ? -v : v
+
+` Integer in base b from digits after the prefix (0x/0o/0b).
+func toml_parse_base_int(str(tok), int(base)) -> int:
+    str s = toml_remove_underscores(tok)
+    int v = 0
+    for (int i = 2; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        if toml_is_hex_digit(c):
+            v = v * base + toml_hex_value(c)
+        else if toml_is_digit(c):
+            v = v * base + (c[0] - 48)
+    return v
+
+` Float text -> float (double); inf/nan return 0.0 and keep their text.
+func toml_parse_float(str(tok)) -> float:
+    str s = toml_remove_underscores(tok)
+    if s == "inf" or s == "+inf" or s == "-inf" or s == "nan" or s == "+nan" or s == "-nan":
+        return 0.0
+    bool neg = false
+    int i = 0
+    if s.size() > 0 and s.substr(0, 1) == "-":
+        neg = true
+        i = 1
+    else if s.size() > 0 and s.substr(0, 1) == "+":
+        i = 1
+    double mant = 0.0
+    while i < s.size() and toml_is_digit(s.substr(i, 1)):
+        mant = mant * 10.0 + float(s[i] - 48)
+        i = i + 1
+    if i < s.size() and s.substr(i, 1) == ".":
+        i = i + 1
+        double scale = 0.1
+        while i < s.size() and toml_is_digit(s.substr(i, 1)):
+            mant = mant + float(s[i] - 48) * scale
+            scale = scale * 0.1
+            i = i + 1
+    int exp = 0
+    bool eneg = false
+    if i < s.size() and (s.substr(i, 1) == "e" or s.substr(i, 1) == "E"):
+        i = i + 1
+        if i < s.size() and s.substr(i, 1) == "-":
+            eneg = true
+            i = i + 1
+        else if i < s.size() and s.substr(i, 1) == "+":
+            i = i + 1
+        while i < s.size() and toml_is_digit(s.substr(i, 1)):
+            if exp < 400:
+                exp = exp * 10 + (s[i] - 48)
+            i = i + 1
+    double r = mant
+    for (int k = 0; k < exp; k++):
+        r = eneg ? r / 10.0 : r * 10.0
+    return neg ? -r : r
+
+` The recursive-descent TOML parser; toml_parse() drives it.
+Public class TomlParser():
+    Public str src = ""
+    Public int pos = 0
+    Public str error = ""
+    Public int error_pos = 0
+    Public array[TomlEntry] entries
+    Public array[str] tables
+    Public array[str] aot
+    Public array[int] aot_counts
+    Public array[str] frozen
+    Public str header = ""
+
+    Public func fail(child: self, str(msg)) -> nothing:
+        if self.error.size() == 0:
+            self.error = msg
+            self.error_pos = self.pos
+
+    Public func char_at(child: self, int(i)) -> str:
+        if i < 0 or i >= self.src.size():
+            return ""
+        str r = ""
+        r.push_back(self.src[i])
+        return r
+
+    Public func peek(child: self) -> str:
+        return self.char_at(self.pos)
+
+    Public func starts(child: self, str(needle)) -> bool:
+        if self.pos + needle.size() > self.src.size():
+            return false
+        return self.src.substr(self.pos, needle.size()) == needle
+
+    Public func skip_ws(child: self) -> nothing:
+        while self.peek() == " " or self.peek() == "\t":
+            self.pos = self.pos + 1
+
+    Public func skip_ws_nl(child: self) -> nothing:
+        while self.peek() == " " or self.peek() == "\t" or self.peek() == "\n":
+            self.pos = self.pos + 1
+
+    Public func skip_comment(child: self) -> nothing:
+        if self.peek() != "#":
+            return
+        self.pos = self.pos + 1
+        while self.pos < self.src.size() and self.peek() != "\n":
+            if toml_is_illegal_str_char(self.peek(), false):
+                self.fail("Found invalid character " + self.peek())
+                return
+            self.pos = self.pos + 1
+
+    Public func skip_comments_and_array_ws(child: self) -> nothing:
+        while true:
+            int before = self.pos
+            self.skip_ws_nl()
+            self.skip_comment()
+            if self.pos == before:
+                return
+
+    Public func emit_str(child: self, str(key), str(kind), str(sval)) -> nothing:
+        TomlEntry e
+        e.key = key
+        e.kind = kind
+        e.sval = sval
+        self.entries.push_back(e)
+
+    Public func emit_int(child: self, str(key), int(v)) -> nothing:
+        TomlEntry e
+        e.key = key
+        e.kind = "int"
+        e.ival = v
+        self.entries.push_back(e)
+
+    Public func emit_float(child: self, str(key), float(v), str(raw)) -> nothing:
+        TomlEntry e
+        e.key = key
+        e.kind = "float"
+        e.fval = v
+        e.sval = raw
+        self.entries.push_back(e)
+
+    Public func emit_bool(child: self, str(key), bool(v)) -> nothing:
+        TomlEntry e
+        e.key = key
+        e.kind = "bool"
+        e.bval = v
+        self.entries.push_back(e)
+
+    Public func emit_marker(child: self, str(key), str(kind)) -> nothing:
+        TomlEntry e
+        e.key = key
+        e.kind = kind
+        self.entries.push_back(e)
+
+    ` Parse a dotted key ("a.b.c"), returning it joined with dots.
+    Public func parse_key(child: self) -> str:
+        str key = self.parse_key_part()
+        if self.error.size() > 0:
+            return ""
+        self.skip_ws()
+        while self.peek() == ".":
+            self.pos = self.pos + 1
+            self.skip_ws()
+            str part = self.parse_key_part()
+            if self.error.size() > 0:
+                return ""
+            key = key + "." + part
+            self.skip_ws()
+        return key
+
+    Public func parse_key_part(child: self) -> str:
+        str c = self.peek()
+        if toml_is_bare_key_char(c):
+            int start = self.pos
+            while toml_is_bare_key_char(self.peek()):
+                self.pos = self.pos + 1
+            return self.src.substr(start, self.pos - start)
+        if c == "'":
+            return self.parse_literal_str()
+        if c == "\"":
+            return self.parse_basic_str(false)
+        self.fail("Invalid initial character for a key part")
+        return ""
+
+    ` Basic ("...") or multiline basic ("""...""") string, after checking
+    ` the opening delimiter is at pos.
+    Public func parse_basic_str(child: self, bool(multiline)) -> str:
+        if multiline:
+            self.pos = self.pos + 3
+            if self.peek() == "\n":
+                self.pos = self.pos + 1
+        else:
+            self.pos = self.pos + 1
+        str result = ""
+        while true:
+            if self.pos >= self.src.size():
+                self.fail("Unterminated string")
+                return result
+            str c = self.peek()
+            if c == "\"":
+                if not multiline:
+                    self.pos = self.pos + 1
+                    return result
+                if self.char_at(self.pos + 1) == "\"" and self.char_at(self.pos + 2) == "\"":
+                    self.pos = self.pos + 3
+                    ` up to two extra quotes belong to the content
+                    if self.peek() == "\"":
+                        result = result + "\""
+                        self.pos = self.pos + 1
+                        if self.peek() == "\"":
+                            result = result + "\""
+                            self.pos = self.pos + 1
+                    return result
+                result = result + "\""
+                self.pos = self.pos + 1
+                continue
+            if c == "\\":
+                result = result + self.parse_escape(multiline)
+                continue
+            if toml_is_illegal_str_char(c, multiline):
+                self.fail("Illegal character " + c)
+                return result
+            result = result + c
+            self.pos = self.pos + 1
+        return result
+
+    ` One escape after a backslash; the backslash is at pos.
+    Public func parse_escape(child: self, bool(multiline)) -> str:
+        str esc = self.char_at(self.pos + 1)
+        if multiline and (esc == " " or esc == "\t" or esc == "\n"):
+            self.pos = self.pos + 2
+            if esc != "\n":
+                self.skip_ws()
+                if self.peek() != "\n":
+                    self.fail("Unescaped '\\' in a string")
+                    return ""
+                self.pos = self.pos + 1
+            self.skip_ws_nl()
+            return ""
+        self.pos = self.pos + 2
+        if esc == "b": return "\b"
+        if esc == "t": return "\t"
+        if esc == "n": return "\n"
+        if esc == "f": return "\f"
+        if esc == "r": return "\r"
+        if esc == "\"": return "\""
+        if esc == "\\": return "\\"
+        if esc == "u": return self.parse_hex_char(4)
+        if esc == "U": return self.parse_hex_char(8)
+        self.fail("Unescaped '\\' in a string")
+        return ""
+
+    Public func parse_hex_char(child: self, int(hex_len)) -> str:
+        str h = self.src.substr(self.pos, hex_len)
+        if h.size() != hex_len:
+            self.fail("Invalid hex value")
+            return ""
+        int cp = 0
+        for (int i = 0; i < hex_len; i++):
+            str c = h.substr(i, 1)
+            if not toml_is_hex_digit(c):
+                self.fail("Invalid hex value")
+                return ""
+            cp = cp * 16 + toml_hex_value(c)
+        self.pos = self.pos + hex_len
+        if not ((cp >= 0 and cp <= 55295) or (cp >= 57344 and cp <= 1114111)):
+            self.fail("Escaped character is not a Unicode scalar value")
+            return ""
+        return toml_utf8(cp)
+
+    ` Literal ('...') string.
+    Public func parse_literal_str(child: self) -> str:
+        self.pos = self.pos + 1
+        int start = self.pos
+        while true:
+            if self.pos >= self.src.size():
+                self.fail("Unterminated string")
+                return self.src.substr(start, self.pos - start)
+            str c = self.peek()
+            if c == "'":
+                str r = self.src.substr(start, self.pos - start)
+                self.pos = self.pos + 1
+                return r
+            if toml_is_illegal_str_char(c, false):
+                self.fail("Illegal character " + c)
+                return ""
+            self.pos = self.pos + 1
+        return ""
+
+    ` Multiline literal ('''...''') string.
+    Public func parse_multiline_literal_str(child: self) -> str:
+        self.pos = self.pos + 3
+        if self.peek() == "\n":
+            self.pos = self.pos + 1
+        int start = self.pos
+        while true:
+            if self.pos >= self.src.size():
+                self.fail("Unterminated string")
+                return self.src.substr(start, self.pos - start)
+            if self.char_at(self.pos) == "'" and self.char_at(self.pos + 1) == "'" and self.char_at(self.pos + 2) == "'":
+                str r = self.src.substr(start, self.pos - start)
+                self.pos = self.pos + 3
+                if self.peek() == "'":
+                    r = r + "'"
+                    self.pos = self.pos + 1
+                    if self.peek() == "'":
+                        r = r + "'"
+                        self.pos = self.pos + 1
+                return r
+            str c = self.peek()
+            if toml_is_illegal_str_char(c, true):
+                self.fail("Illegal character " + c)
+                return ""
+            self.pos = self.pos + 1
+        return ""
+
+    ` A value at prefix; arrays and tables emit indexed/nested entries.
+    Public func parse_value(child: self, str(prefix)) -> nothing:
+        str c = self.peek()
+        if c == "\"":
+            if self.char_at(self.pos + 1) == "\"" and self.char_at(self.pos + 2) == "\"":
+                self.emit_str(prefix, "string", self.parse_basic_str(true))
+            else:
+                self.emit_str(prefix, "string", self.parse_basic_str(false))
+            return
+        if c == "'":
+            if self.char_at(self.pos + 1) == "'" and self.char_at(self.pos + 2) == "'":
+                self.emit_str(prefix, "string", self.parse_multiline_literal_str())
+            else:
+                self.emit_str(prefix, "string", self.parse_literal_str())
+            return
+        if c == "t" and self.starts("true"):
+            self.pos = self.pos + 4
+            self.emit_bool(prefix, true)
+            return
+        if c == "f" and self.starts("false"):
+            self.pos = self.pos + 5
+            self.emit_bool(prefix, false)
+            return
+        if c == "[":
+            self.parse_array(prefix)
+            return
+        if c == "{":
+            self.parse_inline_table(prefix)
+            return
+        self.parse_number_or_date(prefix)
+
+    Public func parse_array(child: self, str(prefix)) -> nothing:
+        self.pos = self.pos + 1
+        self.emit_marker(prefix, "array")
+        int index = 0
+        self.skip_comments_and_array_ws()
+        if self.peek() == "]":
+            self.pos = self.pos + 1
+            return
+        while true:
+            self.parse_value(prefix + "." + str(index))
+            if self.error.size() > 0:
+                return
+            index = index + 1
+            self.skip_comments_and_array_ws()
+            str c = self.peek()
+            if c == "]":
+                self.pos = self.pos + 1
+                return
+            if c != ",":
+                self.fail("Unclosed array")
+                return
+            self.pos = self.pos + 1
+            self.skip_comments_and_array_ws()
+            if self.peek() == "]":
+                self.pos = self.pos + 1
+                return
+
+    Public func parse_inline_table(child: self, str(prefix)) -> nothing:
+        self.pos = self.pos + 1
+        self.emit_marker(prefix, "inline")
+        self.frozen.push_back(prefix)
+        self.skip_ws()
+        if self.peek() == "}":
+            self.pos = self.pos + 1
+            return
+        while true:
+            str key = self.parse_key()
+            if self.error.size() > 0:
+                return
+            if self.peek() != "=":
+                self.fail("Expected '=' after a key in a key/value pair")
+                return
+            self.pos = self.pos + 1
+            self.skip_ws()
+            str full = prefix + "." + key
+            if toml_has_entry(self.entries, full):
+                self.fail("Duplicate inline table key")
+                return
+            self.parse_value(full)
+            if self.error.size() > 0:
+                return
+            self.skip_ws()
+            str c = self.peek()
+            if c == "}":
+                self.pos = self.pos + 1
+                return
+            if c != ",":
+                self.fail("Unclosed inline table")
+                return
+            self.pos = self.pos + 1
+            self.skip_ws()
+
+    ` Dates/times (kept as raw text) and integers/floats.
+    Public func parse_number_or_date(child: self, str(prefix)) -> nothing:
+        int start = self.pos
+        while toml_is_value_run_char(self.peek()):
+            self.pos = self.pos + 1
+        str sofar = self.src.substr(start, self.pos - start)
+        ` "1979-05-27 07:32:00": a space may separate date and time
+        if sofar.size() == 10 and sofar.substr(4, 1) == "-" and sofar.substr(7, 1) == "-":
+            if self.peek() == " " and toml_is_digit(self.char_at(self.pos + 1)) and toml_is_digit(self.char_at(self.pos + 2)) and self.char_at(self.pos + 3) == ":":
+                self.pos = self.pos + 1
+                while toml_is_value_run_char(self.peek()):
+                    self.pos = self.pos + 1
+        str tok = self.src.substr(start, self.pos - start)
+        if tok.size() == 0:
+            self.fail("Invalid value")
+            return
+        if tok.find(":") != -1 or (tok.size() >= 10 and tok.substr(4, 1) == "-" and tok.substr(7, 1) == "-"):
+            self.emit_str(prefix, "datetime", tok)
+            return
+        if tok == "inf" or tok == "+inf" or tok == "-inf" or tok == "nan" or tok == "+nan" or tok == "-nan":
+            self.emit_float(prefix, 0.0, tok)
+            return
+        if tok.size() >= 2 and tok.substr(0, 2) == "0x":
+            if not toml_valid_base(tok, 16):
+                self.fail("Invalid value")
+                return
+            self.emit_int(prefix, toml_parse_base_int(tok, 16))
+            return
+        if tok.size() >= 2 and tok.substr(0, 2) == "0o":
+            if not toml_valid_base(tok, 8):
+                self.fail("Invalid value")
+                return
+            self.emit_int(prefix, toml_parse_base_int(tok, 8))
+            return
+        if tok.size() >= 2 and tok.substr(0, 2) == "0b":
+            if not toml_valid_base(tok, 2):
+                self.fail("Invalid value")
+                return
+            self.emit_int(prefix, toml_parse_base_int(tok, 2))
+            return
+        if not toml_is_number_tok(tok):
+            self.fail("Invalid value")
+            return
+        if tok.find(".") != -1 or tok.find("e") != -1 or tok.find("E") != -1:
+            self.emit_float(prefix, toml_parse_float(tok), tok)
+            return
+        self.emit_int(prefix, toml_parse_int(tok))
+
+    ` [table] header.
+    Public func parse_table_header(child: self) -> nothing:
+        self.pos = self.pos + 1
+        self.skip_ws()
+        str key = self.parse_key()
+        if self.error.size() > 0:
+            return
+        if self.peek() != "]":
+            self.fail("Expected ']' at the end of a table declaration")
+            return
+        self.pos = self.pos + 1
+        str phys = toml_resolve(self.aot, self.aot_counts, key)
+        if toml_index_of(self.tables, phys) >= 0:
+            self.fail("Cannot declare " + key + " twice")
+            return
+        str kind = toml_entry_kind(self.entries, phys)
+        if kind.size() > 0 and kind != "table":
+            self.fail("Cannot overwrite a value")
+            return
+        if toml_frozen_prefix(self.frozen, phys):
+            self.fail("Cannot mutate immutable namespace " + key)
+            return
+        self.tables.push_back(phys)
+        self.header = key
+        self.emit_marker(phys, "table")
+
+    ` [[array-of-tables]] header.
+    Public func parse_list_header(child: self) -> nothing:
+        self.pos = self.pos + 2
+        self.skip_ws()
+        str key = self.parse_key()
+        if self.error.size() > 0:
+            return
+        if self.peek() != "]" or self.char_at(self.pos + 1) != "]":
+            self.fail("Expected ']]' at the end of an array declaration")
+            return
+        self.pos = self.pos + 2
+        int idx = toml_index_of(self.aot, key)
+        if idx >= 0:
+            self.aot_counts[idx] = self.aot_counts[idx] + 1
+        else:
+            self.aot.push_back(key)
+            self.aot_counts.push_back(0)
+        str phys = toml_resolve(self.aot, self.aot_counts, key)
+        if toml_frozen_prefix(self.frozen, phys):
+            self.fail("Cannot mutate immutable namespace " + key)
+            return
+        self.header = key
+        self.emit_marker(phys, "table")
+
+    ` key = value inside the current header.
+    Public func parse_key_value(child: self) -> nothing:
+        str key = self.parse_key()
+        if self.error.size() > 0:
+            return
+        if self.peek() != "=":
+            self.fail("Expected '=' after a key in a key/value pair")
+            return
+        self.pos = self.pos + 1
+        self.skip_ws()
+        ` dotted-key prefixes become tables (cannot be declared again)
+        array[str] parts = toml_split_on(key, ".")
+        str p = self.header
+        for (int i = 0; i < parts.size() - 1; i++):
+            p = p.size() > 0 ? p + "." + parts[i] : parts[i]
+            if toml_index_of(self.tables, p) < 0:
+                self.tables.push_back(p)
+        str logical = self.header.size() > 0 ? self.header + "." + key : key
+        str phys = toml_resolve(self.aot, self.aot_counts, logical)
+        if toml_has_entry(self.entries, phys):
+            self.fail("Cannot overwrite a value")
+            return
+        if toml_frozen_prefix(self.frozen, phys):
+            self.fail("Cannot mutate immutable namespace " + logical)
+            return
+        self.parse_value(phys)
+
+    Public func parse(child: self) -> TomlDoc:
+        while self.pos < self.src.size() and self.error.size() == 0:
+            self.skip_ws()
+            if self.pos >= self.src.size():
+                break
+            str c = self.peek()
+            if c == "\n":
+                self.pos = self.pos + 1
+                continue
+            if c == "[":
+                if self.char_at(self.pos + 1) == "[":
+                    self.parse_list_header()
+                else:
+                    self.parse_table_header()
+            else if c == "#":
+                self.skip_comment()
+            else:
+                self.parse_key_value()
+            if self.error.size() > 0:
+                break
+            self.skip_ws()
+            self.skip_comment()
+            if self.pos < self.src.size() and self.peek() != "\n":
+                self.fail("Expected newline or end of document after a statement")
+                break
+            if self.peek() == "\n":
+                self.pos = self.pos + 1
+        TomlDoc doc
+        doc.entries = self.entries
+        doc.error = self.error
+        doc.error_pos = self.error_pos
+        int line = 1
+        int col = 1
+        for (int i = 0; i < self.error_pos and i < self.src.size(); i++):
+            if self.src[i] == 10:
+                line = line + 1
+                col = 1
+            else:
+                col = col + 1
+        doc.lineno = line
+        doc.colno = col
+        return doc
+
+` Parse a TOML document (CRLF is normalized to LF first).
+func toml_parse(str(text)) -> TomlDoc:
+    TomlParser p
+    for (int i = 0; i < text.size(); i++):
+        str c = text.substr(i, 1)
+        if c == "\r" and i + 1 < text.size() and text.substr(i + 1, 1) == "\n":
+            continue
+        p.src = p.src + c
+    return p.parse()
+
+` Convenience getters over a flat entry list.
+func toml_find(array[TomlEntry](entries), str(key)) -> int:
+    for (int i = 0; i < entries.size(); i++):
+        if entries[i].key == key:
+            return i
+    return -1
+
+func toml_has(array[TomlEntry](entries), str(key)) -> bool:
+    return toml_find(entries, key) >= 0
+
+func toml_get_str(array[TomlEntry](entries), str(key), str(dflt = "")) -> str:
+    int i = toml_find(entries, key)
+    if i < 0 or entries[i].kind != "string":
+        return dflt
+    return entries[i].sval
+
+func toml_get_int(array[TomlEntry](entries), str(key), int(dflt = 0)) -> int:
+    int i = toml_find(entries, key)
+    if i < 0 or entries[i].kind != "int":
+        return dflt
+    return entries[i].ival
+
+func toml_get_float(array[TomlEntry](entries), str(key), float(dflt = 0.0)) -> float:
+    int i = toml_find(entries, key)
+    if i < 0 or entries[i].kind != "float":
+        return dflt
+    return entries[i].fval
+
+func toml_get_bool(array[TomlEntry](entries), str(key), bool(dflt = false)) -> bool:
+    int i = toml_find(entries, key)
+    if i < 0 or entries[i].kind != "bool":
+        return dflt
+    return entries[i].bval
+
+func toml_get_datetime(array[TomlEntry](entries), str(key), str(dflt = "")) -> str:
+    int i = toml_find(entries, key)
+    if i < 0 or entries[i].kind != "datetime":
+        return dflt
+    return entries[i].sval
+
+` Number of direct elements of the array at key.
+func toml_array_size(array[TomlEntry](entries), str(key)) -> int:
+    int n = 0
+    while toml_has(entries, key + "." + str(n)):
+        n = n + 1
+    return n
+
+func toml_get_str_array(array[TomlEntry](entries), str(key)) -> array[str]:
+    array[str] r
+    for (int i = 0; i < toml_array_size(entries, key); i++):
+        int at = toml_find(entries, key + "." + str(i))
+        if at >= 0 and entries[at].kind == "string":
+            r.push_back(entries[at].sval)
+    return r
+
+func toml_get_int_array(array[TomlEntry](entries), str(key)) -> array[int]:
+    array[int] r
+    for (int i = 0; i < toml_array_size(entries, key); i++):
+        str k = key + "." + str(i)
+        int at = toml_find(entries, k)
+        if at >= 0 and entries[at].kind == "int":
+            r.push_back(entries[at].ival)
+    return r

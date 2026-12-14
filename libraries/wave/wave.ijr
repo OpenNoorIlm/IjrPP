@@ -1,0 +1,147 @@
+` ijr::wave - read and write WAV (RIFF/WAVE) audio, ported from Python
+` 3.14's wave.  There are no file objects here: wave_parse() takes the file
+` contents as array[int] byte values and wave_build() returns them.  A Wave
+` with nchannels == 0 means the buffer was not a valid WAVE file.
+
+func wave_WAVE_FORMAT_PCM() -> int:
+    return 1
+
+func wave_WAVE_FORMAT_EXTENSIBLE() -> int:
+    return 65534
+
+func wave_u16(array[int](b), int(off)) -> int:
+    return b[off] | (b[off + 1] << 8)
+
+func wave_u32(array[int](b), int(off)) -> int:
+    return b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)
+
+func wave_push_u16(ref array[int](b), int(v)) -> nothing:
+    b.push_back(v & 255)
+    b.push_back((v >> 8) & 255)
+
+func wave_push_u32(ref array[int](b), int(v)) -> nothing:
+    b.push_back(v & 255)
+    b.push_back((v >> 8) & 255)
+    b.push_back((v >> 16) & 255)
+    b.push_back((v >> 24) & 255)
+
+` Four-character chunk id at off.
+func wave_tag(array[int](b), int(off)) -> str:
+    str r = ""
+    for (int i = 0; i < 4; i++):
+        r.push_back(b[off + i])
+    return r
+
+func wave_push_tag(ref array[int](b), str(t)) -> nothing:
+    for (int i = 0; i < 4; i++):
+        b.push_back(t[i] & 255)
+
+` One WAVE stream: the fmt parameters plus the raw frame bytes.
+Public class Wave():
+    Public int nchannels = 0
+    Public int sampwidth = 0
+    Public int framerate = 0
+    Public int nframes = 0
+    Public str comptype = "NONE"
+    Public str compname = "not compressed"
+    Public array[int] frames
+    Public int pos = 0
+
+    Public func framesize(child: self) -> int:
+        return self.nchannels * self.sampwidth
+
+    ` At most n frames of raw sample bytes, advancing the stream position.
+    Public func readframes(child: self, int(n)) -> array[int]:
+        array[int] res
+        int fs = self.framesize()
+        if fs <= 0:
+            return res
+        int start = self.pos * fs
+        int want = n * fs
+        while want > 0 and start < self.frames.size():
+            res.push_back(self.frames[start])
+            start = start + 1
+            want = want - 1
+        self.pos = self.pos + res.size() / fs
+        return res
+
+    Public func rewind(child: self) -> nothing:
+        self.pos = 0
+
+    Public func tell(child: self) -> int:
+        return self.pos
+
+    Public func setpos(child: self, int(p)) -> nothing:
+        if p >= 0 and p <= self.nframes:
+            self.pos = p
+
+    ` nchannels, sampwidth, framerate, nframes, comptype, compname
+    Public func getparams(child: self) -> array[Dyn]:
+        array[Dyn] r = [self.nchannels, self.sampwidth, self.framerate, self.nframes, self.comptype, self.compname]
+        return r
+
+` Parse a RIFF/WAVE buffer.  Only PCM and WAVE_FORMAT_EXTENSIBLE are
+` accepted, like the Python module.  Returns a Wave with nchannels == 0
+` when the buffer is not a usable WAVE file.
+func wave_parse(array[int](b)) -> Wave:
+    Wave w
+    if b.size() < 12 or wave_tag(b, 0) != "RIFF" or wave_tag(b, 8) != "WAVE":
+        return w
+    int off = 12
+    bool have_fmt = false
+    while off + 8 <= b.size():
+        str name = wave_tag(b, off)
+        int size = wave_u32(b, off + 4)
+        if size < 0:
+            return w
+        int payload = off + 8
+        if name == "fmt ":
+            if size < 16 or payload + 16 > b.size():
+                return w
+            int tag = wave_u16(b, payload)
+            if tag != wave_WAVE_FORMAT_PCM() and tag != wave_WAVE_FORMAT_EXTENSIBLE():
+                return w
+            w.nchannels = wave_u16(b, payload + 2)
+            w.framerate = wave_u32(b, payload + 4)
+            int bits = wave_u16(b, payload + 14)
+            w.sampwidth = (bits + 7) / 8
+            if w.nchannels < 1 or w.sampwidth < 1 or w.framerate < 1:
+                w.nchannels = 0
+                return w
+            have_fmt = true
+        else if name == "data":
+            if not have_fmt:
+                w.nchannels = 0
+                return w
+            int n = size
+            if payload + n > b.size():
+                n = b.size() - payload
+            for (int i = 0; i < n; i++):
+                w.frames.push_back(b[payload + i])
+            w.nframes = w.frames.size() / (w.nchannels * w.sampwidth)
+            return w
+        off = payload + size
+        if size % 2 == 1:
+            off = off + 1
+    w.nchannels = 0
+    return w
+
+` Build a complete WAVE file from parameters and raw frame bytes.
+func wave_build(int(nchannels), int(sampwidth), int(framerate), array[int](samples)) -> array[int]:
+    array[int] b
+    wave_push_tag(b, "RIFF")
+    wave_push_u32(b, 36 + samples.size())
+    wave_push_tag(b, "WAVE")
+    wave_push_tag(b, "fmt ")
+    wave_push_u32(b, 16)
+    wave_push_u16(b, wave_WAVE_FORMAT_PCM())
+    wave_push_u16(b, nchannels)
+    wave_push_u32(b, framerate)
+    wave_push_u32(b, nchannels * framerate * sampwidth)
+    wave_push_u16(b, nchannels * sampwidth)
+    wave_push_u16(b, sampwidth * 8)
+    wave_push_tag(b, "data")
+    wave_push_u32(b, samples.size())
+    for v in samples:
+        b.push_back(v & 255)
+    return b

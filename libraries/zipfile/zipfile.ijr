@@ -1,0 +1,265 @@
+` ijr::zipfile - ZIP archives on byte buffers (ported from Python 3.14's
+` zipfile, stored entries only).  Archives are array[int] byte values; the
+` deflate/bzip2/lzma methods need native compression libraries, so entries
+` written here are ZIP_STORED and reading a compressed entry returns empty.
+` Names carry a zip_ prefix because imported modules share one namespace.
+
+func zip_ZIP_STORED() -> int: return 0
+func zip_ZIP_DEFLATED() -> int: return 8
+func zip_ZIP_BZIP2() -> int: return 12
+func zip_ZIP_LZMA() -> int: return 14
+
+` Metadata of one archive member.
+Public class ZipInfo():
+    Public str filename = ""
+    Public array[int] date_time
+    Public int compress_type = 0
+    Public str comment = ""
+    Public int flag_bits = 0
+    Public int CRC = 0
+    Public int compress_size = 0
+    Public int file_size = 0
+    Public int header_offset = 0
+    Public int create_system = 3
+    Public int external_attr = 0
+
+    Public func is_dir(child: self) -> bool:
+        if self.filename.size() == 0:
+            return false
+        return self.filename.substr(self.filename.size() - 1, 1) == "/"
+
+` A member's metadata plus its (uncompressed) bytes.
+Public class ZipEntry():
+    Public ZipInfo info
+    Public array[int] content
+
+func zip_append(ref array[int](dst), array[int](src)) -> nothing:
+    for v in src:
+        dst.push_back(v)
+
+func zip_slice(array[int](b), int(off), int(n)) -> array[int]:
+    array[int] r
+    int end = off + n
+    if end > b.size():
+        end = b.size()
+    for (int i = off; i < end; i++):
+        r.push_back(b[i])
+    return r
+
+func zip_str_to_bytes(str(s)) -> array[int]:
+    array[int] r
+    for (int i = 0; i < s.size(); i++):
+        r.push_back(s[i] & 255)
+    return r
+
+func zip_bytes_to_str(array[int](b)) -> str:
+    str r = ""
+    for v in b:
+        r.push_back(v & 255)
+    return r
+
+func zip_u16(array[int](b), int(off)) -> int:
+    return b[off] | (b[off + 1] << 8)
+
+func zip_u32(array[int](b), int(off)) -> int:
+    return b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (b[off + 3] << 24)
+
+func zip_push_u16(ref array[int](b), int(v)) -> nothing:
+    b.push_back(v & 255)
+    b.push_back((v >> 8) & 255)
+
+func zip_push_u32(ref array[int](b), int(v)) -> nothing:
+    b.push_back(v & 255)
+    b.push_back((v >> 8) & 255)
+    b.push_back((v >> 16) & 255)
+    b.push_back((v >> 24) & 255)
+
+` CRC-32 (the same value zlib.crc32 returns, as a 32-bit signed int).
+func zip_crc32(array[int](buf)) -> int:
+    int crc = -1
+    for v in buf:
+        crc = crc ^ (v & 255)
+        for (int k = 0; k < 8; k++):
+            if crc & 1:
+                crc = ((crc >> 1) & 2147483647) ^ 0xEDB88320
+            else:
+                crc = (crc >> 1) & 2147483647
+    return crc ^ -1
+
+func zip_dos_time(array[int](dt)) -> int:
+    return ((dt[3] & 31) << 11) | ((dt[4] & 63) << 5) | ((dt[5] / 2) & 31)
+
+func zip_dos_date(array[int](dt)) -> int:
+    int year = dt[0]
+    if year < 1980:
+        year = 1980
+    return (((year - 1980) & 127) << 9) | ((dt[1] & 15) << 5) | (dt[2] & 31)
+
+` [year, month, day, hour, minute, second]
+func zip_decode_dos(int(dosdate), int(dostime)) -> array[int]:
+    array[int] dt = [1980 + ((dosdate >> 9) & 127), (dosdate >> 5) & 15, dosdate & 31, (dostime >> 11) & 31, (dostime >> 5) & 63, (dostime & 31) * 2]
+    return dt
+
+func zip_default_date() -> array[int]:
+    array[int] dt = [1980, 1, 1, 0, 0, 0]
+    return dt
+
+` Offset of the end-of-central-directory record, or -1.
+func zip_find_end(array[int](b)) -> int:
+    int i = b.size() - 22
+    while i >= 0:
+        if b[i] == 80 and b[i + 1] == 75 and b[i + 2] == 5 and b[i + 3] == 6:
+            return i
+        i = i - 1
+    return -1
+
+func zip_is_zipfile(array[int](buf)) -> bool:
+    if buf.size() >= 4:
+        if buf[0] == 80 and buf[1] == 75 and buf[2] == 3 and buf[3] == 4:
+            return true
+    if buf.size() >= 22 and zip_find_end(buf) >= 0:
+        return true
+    return false
+
+` All members' metadata: from the central directory when present, else by
+` walking the local headers (data-descriptor entries cannot be walked).
+func zip_parse(array[int](archive)) -> array[ZipInfo]:
+    array[ZipInfo] infos
+    int end = zip_find_end(archive)
+    if end >= 0 and end + 22 <= archive.size():
+        int count = zip_u16(archive, end + 10)
+        int pos = zip_u32(archive, end + 16)
+        for (int k = 0; k < count; k++):
+            if pos + 46 > archive.size():
+                break
+            if archive[pos] != 80 or archive[pos + 1] != 75 or archive[pos + 2] != 1 or archive[pos + 3] != 2:
+                break
+            ZipInfo info
+            int version_made = zip_u16(archive, pos + 4)
+            info.create_system = (version_made >> 8) & 255
+            info.flag_bits = zip_u16(archive, pos + 8)
+            info.compress_type = zip_u16(archive, pos + 10)
+            info.date_time = zip_decode_dos(zip_u16(archive, pos + 14), zip_u16(archive, pos + 12))
+            info.CRC = zip_u32(archive, pos + 16)
+            info.compress_size = zip_u32(archive, pos + 20)
+            info.file_size = zip_u32(archive, pos + 24)
+            int fnlen = zip_u16(archive, pos + 28)
+            int exlen = zip_u16(archive, pos + 30)
+            int comlen = zip_u16(archive, pos + 32)
+            info.external_attr = zip_u32(archive, pos + 38)
+            info.header_offset = zip_u32(archive, pos + 42)
+            info.filename = zip_bytes_to_str(zip_slice(archive, pos + 46, fnlen))
+            info.comment = zip_bytes_to_str(zip_slice(archive, pos + 46 + fnlen + exlen, comlen))
+            infos.push_back(info)
+            pos = pos + 46 + fnlen + exlen + comlen
+        return infos
+    int pos = 0
+    while pos + 30 <= archive.size():
+        if archive[pos] != 80 or archive[pos + 1] != 75 or archive[pos + 2] != 3 or archive[pos + 3] != 4:
+            break
+        ZipInfo info
+        info.flag_bits = zip_u16(archive, pos + 6)
+        info.compress_type = zip_u16(archive, pos + 8)
+        info.date_time = zip_decode_dos(zip_u16(archive, pos + 12), zip_u16(archive, pos + 10))
+        info.CRC = zip_u32(archive, pos + 14)
+        info.compress_size = zip_u32(archive, pos + 18)
+        info.file_size = zip_u32(archive, pos + 22)
+        int fnlen = zip_u16(archive, pos + 26)
+        int exlen = zip_u16(archive, pos + 28)
+        info.header_offset = pos
+        info.filename = zip_bytes_to_str(zip_slice(archive, pos + 30, fnlen))
+        infos.push_back(info)
+        pos = pos + 30 + fnlen + exlen + info.compress_size
+    return infos
+
+` Content bytes of one member (empty for a compressed member).
+func zip_read_entry(array[int](archive), ZipInfo(info)) -> array[int]:
+    array[int] empty
+    int pos = info.header_offset
+    if pos + 30 > archive.size():
+        return empty
+    if archive[pos] != 80 or archive[pos + 1] != 75 or archive[pos + 2] != 3 or archive[pos + 3] != 4:
+        return empty
+    if info.compress_type != zip_ZIP_STORED():
+        return empty
+    int fnlen = zip_u16(archive, pos + 26)
+    int exlen = zip_u16(archive, pos + 28)
+    return zip_slice(archive, pos + 30 + fnlen + exlen, info.compress_size)
+
+` Content of the member named name (the first match), or empty.
+func zip_read(array[int](archive), str(name)) -> array[int]:
+    array[int] empty
+    array[ZipInfo] infos = zip_parse(archive)
+    for info in infos:
+        if info.filename == name:
+            return zip_read_entry(archive, info)
+    return empty
+
+` Index of the member named name, or -1.
+func zip_index(array[ZipInfo](infos), str(name)) -> int:
+    for (int i = 0; i < infos.size(); i++):
+        if infos[i].filename == name:
+            return i
+    return -1
+
+` Serialize entries into a stored-only archive with central directory.
+func zip_build(array[ZipEntry](entries)) -> array[int]:
+    array[int] res
+    array[int] offsets
+    for e in entries:
+        offsets.push_back(res.size())
+        ZipInfo info = e.info
+        array[int] dt = zip_default_date()
+        if info.date_time.size() == 6:
+            dt = info.date_time
+        array[int] name = zip_str_to_bytes(info.filename)
+        zip_push_u32(res, 0x04034b50)
+        zip_push_u16(res, 20)
+        zip_push_u16(res, info.flag_bits)
+        zip_push_u16(res, zip_ZIP_STORED())
+        zip_push_u16(res, zip_dos_time(dt))
+        zip_push_u16(res, zip_dos_date(dt))
+        zip_push_u32(res, zip_crc32(e.content))
+        zip_push_u32(res, e.content.size())
+        zip_push_u32(res, e.content.size())
+        zip_push_u16(res, name.size())
+        zip_push_u16(res, 0)
+        zip_append(res, name)
+        zip_append(res, e.content)
+    int cd_start = res.size()
+    for (int k = 0; k < entries.size(); k++):
+        ZipInfo info = entries[k].info
+        array[int] dt = zip_default_date()
+        if info.date_time.size() == 6:
+            dt = info.date_time
+        array[int] name = zip_str_to_bytes(info.filename)
+        array[int] comment = zip_str_to_bytes(info.comment)
+        zip_push_u32(res, 0x02014b50)
+        zip_push_u16(res, 20)
+        zip_push_u16(res, 20)
+        zip_push_u16(res, info.flag_bits)
+        zip_push_u16(res, zip_ZIP_STORED())
+        zip_push_u16(res, zip_dos_time(dt))
+        zip_push_u16(res, zip_dos_date(dt))
+        zip_push_u32(res, zip_crc32(entries[k].content))
+        zip_push_u32(res, entries[k].content.size())
+        zip_push_u32(res, entries[k].content.size())
+        zip_push_u16(res, name.size())
+        zip_push_u16(res, 0)
+        zip_push_u16(res, comment.size())
+        zip_push_u16(res, 0)
+        zip_push_u16(res, 0)
+        zip_push_u32(res, info.external_attr)
+        zip_push_u32(res, offsets[k])
+        zip_append(res, name)
+        zip_append(res, comment)
+    int cd_size = res.size() - cd_start
+    zip_push_u32(res, 0x06054b50)
+    zip_push_u16(res, 0)
+    zip_push_u16(res, 0)
+    zip_push_u16(res, entries.size())
+    zip_push_u16(res, entries.size())
+    zip_push_u32(res, cd_size)
+    zip_push_u32(res, cd_start)
+    zip_push_u16(res, 0)
+    return res

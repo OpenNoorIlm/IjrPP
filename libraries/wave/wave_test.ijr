@@ -1,0 +1,58 @@
+import ijr::wave
+
+func main() -> int:
+    ` build a mono 8-bit 8 kHz file with four samples
+    array[int] samples = [1, 2, 3, 4]
+    array[int] buf = wave_build(1, 1, 8000, samples)
+    if buf.size() != 48: return 1
+    if wave_tag(buf, 0) != "RIFF": return 2
+    if wave_tag(buf, 8) != "WAVE": return 3
+    if wave_tag(buf, 12) != "fmt ": return 4
+    if wave_tag(buf, 36) != "data": return 5
+    if wave_u32(buf, 40) != 4: return 6
+
+    Wave w = wave_parse(buf)
+    if w.nchannels != 1: return 7
+    if w.sampwidth != 1: return 8
+    if w.framerate != 8000: return 9
+    if w.nframes != 4: return 10
+    if w.comptype != "NONE": return 11
+    if w.frames.size() != 4 or w.frames[2] != 3: return 12
+
+    ` readframes advances the position, rewind resets it
+    array[int] two = w.readframes(2)
+    if two.size() != 2 or two[0] != 1 or two[1] != 2: return 13
+    if w.tell() != 2: return 14
+    w.rewind()
+    if w.tell() != 0: return 15
+    w.setpos(3)
+    array[int] one = w.readframes(1)
+    if one.size() != 1 or one[0] != 4: return 16
+    if w.tell() != 4: return 17
+
+    ` stereo 16-bit: 8 data bytes = 2 frames
+    array[int] data16 = [0, 0, 1, 0, 2, 0, 3, 0]
+    array[int] buf16 = wave_build(2, 2, 44100, data16)
+    if buf16.size() != 52: return 18
+    Wave w16 = wave_parse(buf16)
+    if w16.nchannels != 2: return 19
+    if w16.sampwidth != 2: return 20
+    if w16.framerate != 44100: return 21
+    if w16.nframes != 2: return 22
+    if w16.framesize() != 4: return 23
+    array[int] fr = w16.readframes(1)
+    if fr.size() != 4 or fr[2] != 1: return 24
+
+    ` params tuple
+    array[Dyn] p = w16.getparams()
+    if p.size() != 6: return 25
+    if p[0].num() != 2 or p[2].num() != 44100: return 26
+
+    ` invalid input -> nchannels 0
+    array[int] empty
+    if wave_parse(empty).nchannels != 0: return 27
+    array[int] junk = [82, 73, 70, 70, 0, 0, 0, 0, 87, 65, 86, 69]
+    if wave_parse(junk).nchannels != 0: return 28
+
+    printl("wave ok")
+    return 0

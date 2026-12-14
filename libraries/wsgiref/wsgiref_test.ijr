@@ -1,0 +1,35 @@
+import ijr::wsgiref
+
+func main() -> int:
+    Headers h
+    h.add("Content-Type", "text/plain")
+    h.add("X-Foo", "a")
+    h.add("X-Foo", "b")
+    if h.size() != 3: return 1
+    if h.get("content-type") != "text/plain": return 2
+    if h.get("missing", "dflt") != "dflt": return 3
+    if h.get_all("x-foo").size() != 2: return 4
+    if not h.contains("X-FOO"): return 5
+    if h.contains("nope"): return 6
+
+    h.set("X-Foo", "c")
+    if h.size() != 2: return 7
+    if h.get_all("x-foo").size() != 1 or h.get("x-foo") != "c": return 8
+    if h.setdefault("X-Foo", "z") != "c": return 9
+    if h.setdefault("X-New", "n") != "n": return 10
+    if h.size() != 3: return 11
+    if h.str() != "Content-Type: text/plain\r\nX-Foo: c\r\nX-New: n\r\n\r\n": return 12
+
+    h.delitem("x-new")
+    if h.contains("X-New") or h.size() != 2: return 13
+    if h.item_name(0) != "Content-Type" or h.item_value(0) != "text/plain": return 14
+    if h.keys().size() != 2 or h.values()[1] != "c": return 15
+
+    if wsgiref_formatparam("filename", "a b.gif") != "filename=\"a b.gif\"": return 16
+    if wsgiref_formatparam("filename", "simple") != "filename=\"simple\"": return 17
+    if wsgiref_formatparam("filename", "simple", false) != "filename=simple": return 20
+    if wsgiref_formatparam("filename", "q\"x", true) != "filename=\"q\\\"x\"": return 18
+    if wsgiref_formatparam("flag", "") != "flag": return 19
+
+    printl("wsgiref ok")
+    return 0

@@ -1,0 +1,118 @@
+import ijr::tomllib
+
+func main() -> int:
+    str src = "title = \"TOML Example\"\n"
+    src = src + "count = 42\n"
+    src = src + "ratio = 3.5\n"
+    src = src + "active = true\n"
+    src = src + "hex = 0x1F\n"
+    src = src + "oct = 0o17\n"
+    src = src + "bin = 0b101\n"
+    src = src + "neg = -7\n"
+    src = src + "exp = 1e3\n"
+    TomlDoc doc = toml_parse(src)
+    if not doc.ok(): return 1
+    array[TomlEntry] es = doc.entries
+    if toml_get_str(es, "title") != "TOML Example": return 2
+    if toml_get_int(es, "count") != 42: return 3
+    if toml_get_float(es, "ratio") != 3.5: return 4
+    if not toml_get_bool(es, "active"): return 5
+    if toml_get_int(es, "hex") != 31: return 6
+    if toml_get_int(es, "oct") != 15: return 7
+    if toml_get_int(es, "bin") != 5: return 8
+    if toml_get_int(es, "neg") != -7: return 9
+    if toml_get_float(es, "exp") != 1000.0: return 10
+    if toml_get_int(es, "missing", 99) != 99: return 11
+
+    ` tables and dotted keys
+    str tsrc = "[server]\nhost = \"x\"\nport = 80\n[server.tls]\nenabled = false\na.b = 1\n"
+    TomlDoc tdoc = toml_parse(tsrc)
+    if not tdoc.ok(): return 12
+    array[TomlEntry] ts = tdoc.entries
+    if not toml_has(ts, "server"): return 13
+    if toml_get_str(ts, "server.host") != "x": return 14
+    if toml_get_int(ts, "server.port") != 80: return 15
+    if toml_get_bool(ts, "server.tls.enabled"): return 16
+    if toml_get_int(ts, "server.tls.a.b") != 1: return 17
+
+    ` arrays
+    str asrc = "nums = [1, 2, 3]\nnames = [\"a\", \"b\"]\nnested = [[1, 2], [3]]\nempty = []\n"
+    TomlDoc adoc = toml_parse(asrc)
+    if not adoc.ok(): return 18
+    array[TomlEntry] arr = adoc.entries
+    if toml_array_size(arr, "nums") != 3: return 19
+    if toml_get_int(arr, "nums.1") != 2: return 20
+    array[int] ni = toml_get_int_array(arr, "nums")
+    if ni.size() != 3 or ni[2] != 3: return 21
+    array[str] ns = toml_get_str_array(arr, "names")
+    if ns.size() != 2 or ns[1] != "b": return 22
+    if toml_get_int(arr, "nested.0.1") != 2: return 23
+    if toml_get_int(arr, "nested.1.0") != 3: return 24
+    if toml_array_size(arr, "empty") != 0: return 25
+
+    ` inline tables
+    str isrc = "point = { x = 1, y = 2, deep.z = \"q\" }\nempty = {}\n"
+    TomlDoc idoc = toml_parse(isrc)
+    if not idoc.ok(): return 26
+    array[TomlEntry] is = idoc.entries
+    if toml_get_int(is, "point.x") != 1: return 27
+    if toml_get_int(is, "point.y") != 2: return 28
+    if toml_get_str(is, "point.deep.z") != "q": return 29
+    if not toml_has(is, "empty"): return 30
+
+    ` strings: literal, multiline, escapes
+    str ssrc = "lit = 'C:\\Users\\node'\nml = \"\"\"\nhello\nworld\"\"\"\nmlit = '''\nabc\ndef'''\nesc = \"a\\tb\\nc\"\nuni = \"\\u00e9\"\n"
+    TomlDoc sdoc = toml_parse(ssrc)
+    if not sdoc.ok(): return 31
+    array[TomlEntry] ss = sdoc.entries
+    if toml_get_str(ss, "lit") != "C:\\Users\\node": return 32
+    if toml_get_str(ss, "ml") != "hello\nworld": return 33
+    if toml_get_str(ss, "mlit") != "abc\ndef": return 34
+    if toml_get_str(ss, "esc") != "a\tb\nc": return 35
+    if toml_get_str(ss, "uni").size() != 2: return 36
+
+    ` array of tables
+    str lsrc = "[[products]]\nname = \"Hammer\"\n[[products]]\nname = \"Nail\"\n"
+    TomlDoc ldoc = toml_parse(lsrc)
+    if not ldoc.ok(): return 37
+    array[TomlEntry] ls = ldoc.entries
+    if toml_get_str(ls, "products.0.name") != "Hammer": return 38
+    if toml_get_str(ls, "products.1.name") != "Nail": return 39
+
+    ` dates stay raw
+    str dsrc = "d = 1979-05-27\nt = 07:32:00\ndt = 1979-05-27T07:32:00Z\nsp = 1979-05-27 07:32:00\n"
+    TomlDoc ddoc = toml_parse(dsrc)
+    if not ddoc.ok(): return 40
+    array[TomlEntry] ds = ddoc.entries
+    if toml_get_datetime(ds, "d") != "1979-05-27": return 41
+    if toml_get_datetime(ds, "t") != "07:32:00": return 42
+    if toml_get_datetime(ds, "dt") != "1979-05-27T07:32:00Z": return 43
+    if toml_get_datetime(ds, "sp") != "1979-05-27 07:32:00": return 44
+
+    ` quoted keys, comments and CRLF
+    str qsrc = "\"quoted key\" = 1 # trailing comment\r\n# whole line\r\nother = 2\r\n"
+    TomlDoc qdoc = toml_parse(qsrc)
+    if not qdoc.ok(): return 45
+    if toml_get_int(qdoc.entries, "quoted key") != 1: return 46
+    if toml_get_int(qdoc.entries, "other") != 2: return 47
+
+    ` errors
+    TomlDoc e1 = toml_parse("a =")
+    if e1.ok(): return 48
+    if e1.lineno != 1: return 49
+    TomlDoc e2 = toml_parse("[a]\n[a]\n")
+    if e2.ok(): return 50
+    TomlDoc e3 = toml_parse("a = 1\n[a]\n")
+    if e3.ok(): return 51
+    TomlDoc e4 = toml_parse("t = { a = 1 }\n[t.b]\n")
+    if e4.ok(): return 52
+    TomlDoc e5 = toml_parse("a = 1 b = 2\n")
+    if e5.ok(): return 53
+    TomlDoc e6 = toml_parse("x = hello\n")
+    if e6.ok(): return 54
+    TomlDoc e7 = toml_parse("x = \"unterminated\n")
+    if e7.ok(): return 55
+    if toml_parse("a = 1\na = 2\n").ok(): return 56
+
+    printl("tomllib ok")
+    return 0

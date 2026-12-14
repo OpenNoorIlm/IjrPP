@@ -1,0 +1,347 @@
+` ijr::tarfile - tar archive headers and payloads (ported from Python 3.14's
+` tarfile, ustar format).  Archives are array[int] byte buffers: tar_parse()
+` returns TarEntry values (header + file content) and tar_build() serializes
+` them.  GNU long-name/long-link headers are understood when reading; only
+` ustar headers are written.  Numbers are Ijr ints (32-bit), so a size or
+` mtime above 2^31-1 is out of range.
+` Names carry a tar_ prefix because imported modules share one namespace.
+
+func tar_BLOCKSIZE() -> int:
+    return 512
+
+func tar_RECORDSIZE() -> int:
+    return 10240
+
+func tar_USTAR_FORMAT() -> int:
+    return 0
+
+func tar_GNU_FORMAT() -> int:
+    return 1
+
+` Header type flags (Python's REGTYPE etc.; the old AREGTYPE NUL is
+` normalized to "0" here).
+func tar_REGTYPE() -> str: return "0"
+func tar_LNKTYPE() -> str: return "1"
+func tar_SYMTYPE() -> str: return "2"
+func tar_CHRTYPE() -> str: return "3"
+func tar_BLKTYPE() -> str: return "4"
+func tar_DIRTYPE() -> str: return "5"
+func tar_FIFOTYPE() -> str: return "6"
+func tar_CONTTYPE() -> str: return "7"
+func tar_GNUTYPE_LONGNAME() -> str: return "L"
+func tar_GNUTYPE_LONGLINK() -> str: return "K"
+func tar_XHDTYPE() -> str: return "x"
+func tar_XGLTYPE() -> str: return "g"
+
+` One tar member header.
+Public class TarInfo():
+    Public str name = ""
+    Public int mode = 0
+    Public int uid = 0
+    Public int gid = 0
+    Public int size = 0
+    Public int mtime = 0
+    Public int chksum = 0
+    Public str type = "0"
+    Public str linkname = ""
+    Public str uname = ""
+    Public str gname = ""
+    Public int devmajor = 0
+    Public int devminor = 0
+    Public str prefix = ""
+
+    Public func isreg(child: self) -> bool:
+        return self.type == "0"
+
+    Public func isfile(child: self) -> bool:
+        return self.type == "0" or self.type == "7" or self.type == "S"
+
+    Public func isdir(child: self) -> bool:
+        return self.type == "5"
+
+    Public func issym(child: self) -> bool:
+        return self.type == "2"
+
+    Public func islnk(child: self) -> bool:
+        return self.type == "1"
+
+    Public func ischr(child: self) -> bool:
+        return self.type == "3"
+
+    Public func isblk(child: self) -> bool:
+        return self.type == "4"
+
+    Public func isfifo(child: self) -> bool:
+        return self.type == "6"
+
+    Public func isdev(child: self) -> bool:
+        return self.type == "3" or self.type == "4"
+
+` A header plus the member's content bytes.
+Public class TarEntry():
+    Public TarInfo info
+    Public array[int] content
+
+func tar_append(ref array[int](dst), array[int](src)) -> nothing:
+    for v in src:
+        dst.push_back(v)
+
+func tar_slice(array[int](b), int(off), int(n)) -> array[int]:
+    array[int] r
+    int end = off + n
+    if end > b.size():
+        end = b.size()
+    for (int i = off; i < end; i++):
+        r.push_back(b[i])
+    return r
+
+` Bytes off..off+length as a string, cut at the first NUL.
+func tar_nts(array[int](buf), int(off), int(length)) -> str:
+    str r = ""
+    for (int i = 0; i < length; i++):
+        int c = buf[off + i]
+        if c == 0:
+            break
+        r.push_back(c)
+    return r
+
+` Number field: octal text, or GNU base-256 when the first byte is
+` 0x80/0xFF (positive/negative).
+func tar_nti(array[int](buf), int(off), int(length)) -> int:
+    int first = buf[off] & 255
+    if first == 128 or first == 255:
+        int n = 0
+        for (int i = 1; i < length; i++):
+            n = n * 256 + (buf[off + i] & 255)
+        if first == 255:
+            int span = 1
+            for (int i = 1; i < length; i++):
+                span = span * 256
+            n = n - span
+        return n
+    int n = 0
+    for (int i = 0; i < length; i++):
+        int c = buf[off + i] & 255
+        if c == 0 or c == 32:
+            continue
+        if c < 48 or c > 55:
+            return n
+        n = n * 8 + (c - 48)
+    return n
+
+` Octal digits, most significant first, exactly width characters.
+func tar_octal(int(n), int(width)) -> str:
+    str digits = "01234567"
+    str r = ""
+    int v = n
+    for (int i = 0; i < width; i++):
+        int d = v & 7
+        r = digits.substr(d, 1) + r
+        v = v >> 3
+    return r
+
+func tar_fits_octal(int(n), int(digits)) -> bool:
+    int limit = 1
+    for (int i = 0; i < digits - 1; i++):
+        if limit > 268435456:
+            return true
+        limit = limit * 8
+    return n >= 0 and n < limit
+
+` Number field of the given width (octal, NUL-terminated; base-256 for big
+` positive values).
+func tar_itn(int(n), int(digits)) -> array[int]:
+    array[int] s
+    if tar_fits_octal(n, digits):
+        str o = tar_octal(n, digits - 1)
+        for (int i = 0; i < digits - 1; i++):
+            s.push_back(o[i] & 255)
+        s.push_back(0)
+        return s
+    s.push_back(128)
+    for (int i = digits - 2; i >= 0; i--):
+        int shift = i * 8
+        if shift >= 32:
+            s.push_back(0)
+        else:
+            s.push_back((n >> shift) & 255)
+    return s
+
+` String field: bytes of s truncated/padded with NUL to length.
+func tar_stn(str(s), int(length)) -> array[int]:
+    array[int] r
+    for (int i = 0; i < length; i++):
+        if i < s.size():
+            r.push_back(s[i] & 255)
+        else:
+            r.push_back(0)
+    return r
+
+` [unsigned, signed] checksums of a 512-byte header (chksum field as spaces).
+func tar_calc_chksums(array[int](buf)) -> array[int]:
+    int usum = 256
+    int ssum = 256
+    for (int i = 0; i < 512 and i < buf.size(); i++):
+        int c = 32
+        if i < 148 or i >= 156:
+            c = buf[i] & 255
+        usum = usum + c
+        ssum = ssum + (c >= 128 ? c - 256 : c)
+    return [usum, ssum]
+
+func tar_zero_block(array[int](buf), int(off)) -> bool:
+    for (int i = 0; i < 512; i++):
+        if buf[off + i] != 0:
+            return false
+    return true
+
+` One-character string for byte c ("0" for the old NUL AREGTYPE).
+func tar_chr(int(c)) -> str:
+    str r = ""
+    if c == 0:
+        return "0"
+    r.push_back(c)
+    return r
+
+` Parse a 512-byte header.
+func tar_frombuf(array[int](buf)) -> TarInfo:
+    TarInfo info
+    if buf.size() < 512:
+        return info
+    info.name = tar_nts(buf, 0, 100)
+    info.mode = tar_nti(buf, 100, 8)
+    info.uid = tar_nti(buf, 108, 8)
+    info.gid = tar_nti(buf, 116, 8)
+    info.size = tar_nti(buf, 124, 12)
+    info.mtime = tar_nti(buf, 136, 12)
+    info.chksum = tar_nti(buf, 148, 8)
+    info.type = tar_chr(buf[156])
+    info.linkname = tar_nts(buf, 157, 100)
+    info.uname = tar_nts(buf, 265, 32)
+    info.gname = tar_nts(buf, 297, 32)
+    info.devmajor = tar_nti(buf, 329, 8)
+    info.devminor = tar_nti(buf, 337, 8)
+    info.prefix = tar_nts(buf, 345, 155)
+    if info.prefix.size() > 0:
+        info.name = info.prefix + "/" + info.name
+    if info.type == "0" and info.name.size() > 0 and info.name.substr(info.name.size() - 1, 1) == "/":
+        info.type = "5"
+    return info
+
+` Split a long name into [name, prefix] for the ustar name/prefix fields.
+func tar_split_name(str(name)) -> array[str]:
+    if name.size() <= 100:
+        array[str] whole = [name, ""]
+        return whole
+    int i = name.size() - 101
+    if i < 0:
+        i = 0
+    while i < name.size():
+        if name.substr(i, 1) == "/" and name.size() - i - 1 <= 100 and i <= 155:
+            array[str] parts = [name.substr(i + 1), name.substr(0, i)]
+            return parts
+        i = i + 1
+    array[str] cut = [name.substr(0, 100), ""]
+    return cut
+
+` Serialize a header to 512 bytes.
+func tar_tobuf(TarInfo(info)) -> array[int]:
+    array[int] b
+    array[str] np = tar_split_name(info.name)
+    str name = np[0]
+    str prefix = info.prefix.size() > 0 ? info.prefix : np[1]
+    tar_append(b, tar_stn(name, 100))
+    tar_append(b, tar_itn(info.mode & 4095, 8))
+    tar_append(b, tar_itn(info.uid, 8))
+    tar_append(b, tar_itn(info.gid, 8))
+    tar_append(b, tar_itn(info.size, 12))
+    tar_append(b, tar_itn(info.mtime, 12))
+    for (int i = 0; i < 8; i++):
+        b.push_back(32)
+    tar_append(b, tar_stn(info.type, 1))
+    tar_append(b, tar_stn(info.linkname, 100))
+    tar_append(b, tar_stn("ustar", 6))
+    tar_append(b, tar_stn("00", 2))
+    tar_append(b, tar_stn(info.uname, 32))
+    tar_append(b, tar_stn(info.gname, 32))
+    tar_append(b, tar_itn(info.devmajor, 8))
+    tar_append(b, tar_itn(info.devminor, 8))
+    tar_append(b, tar_stn(prefix, 155))
+    while b.size() < 512:
+        b.push_back(0)
+    int chksum = tar_calc_chksums(b)[0]
+    str cs = tar_octal(chksum, 6)
+    for (int i = 0; i < 6; i++):
+        b[148 + i] = cs[i] & 255
+    b[154] = 0
+    b[155] = 32
+    return b
+
+` Does the buffer start with a valid tar header?
+func tar_is_tarfile(array[int](buf)) -> bool:
+    if buf.size() < 512:
+        return false
+    if tar_zero_block(buf, 0):
+        return false
+    array[int] hdr = tar_slice(buf, 0, 512)
+    int chksum = tar_nti(hdr, 148, 8)
+    array[int] sums = tar_calc_chksums(hdr)
+    return chksum == sums[0] or chksum == sums[1]
+
+` Parse a whole archive into its entries (GNU long name/link headers are
+` applied to the following member; pax headers are skipped).
+func tar_parse(array[int](buf)) -> array[TarEntry]:
+    array[TarEntry] entries
+    int off = 0
+    str longname = ""
+    str longlink = ""
+    while off + 512 <= buf.size():
+        if tar_zero_block(buf, off):
+            break
+        array[int] hdr = tar_slice(buf, off, 512)
+        TarInfo info = tar_frombuf(hdr)
+        off = off + 512
+        int size = info.size
+        if size < 0:
+            break
+        array[int] payload = tar_slice(buf, off, size)
+        off = off + ((size + 511) / 512) * 512
+        if info.type == "L":
+            longname = ""
+            for v in payload:
+                if v != 0:
+                    longname.push_back(v)
+        else if info.type == "K":
+            longlink = ""
+            for v in payload:
+                if v != 0:
+                    longlink.push_back(v)
+        else if info.type == "x" or info.type == "g":
+            continue
+        else:
+            if longname.size() > 0:
+                info.name = longname
+                longname = ""
+            if longlink.size() > 0:
+                info.linkname = longlink
+                longlink = ""
+            TarEntry e
+            e.info = info
+            e.content = payload
+            entries.push_back(e)
+    return entries
+
+` Serialize entries into an archive (sizes come from the content), ending
+` with the two zero blocks.
+func tar_build(array[TarEntry](entries)) -> array[int]:
+    array[int] res
+    for e in entries:
+        TarInfo info = e.info
+        info.size = e.content.size()
+        tar_append(res, tar_tobuf(info))
+        tar_append(res, e.content)
+        while res.size() % tar_BLOCKSIZE() != 0:
+            res.push_back(0)
+    for (int i = 0; i < 2 * tar_BLOCKSIZE(); i++):
+        res.push_back(0)
+    return res

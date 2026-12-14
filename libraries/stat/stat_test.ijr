@@ -1,0 +1,24 @@
+import ijr::stat
+
+func main() -> int:
+    if stat_S_IMODE(33261) != 493: return 1          ` 0o100755 -> 0o755
+    if stat_S_IFMT(33261) != 32768: return 2         ` regular file
+    if not stat_S_ISREG(33261): return 3
+    if stat_S_ISDIR(33261): return 4
+    if not stat_S_ISDIR(16877): return 5             ` 0o40755
+    if not stat_S_ISLNK(41471): return 6             ` 0o120777
+    if not stat_S_ISCHR(8592): return 7              ` 0o020660
+    if not stat_S_ISBLK(24576): return 8             ` 0o060000
+    if not stat_S_ISFIFO(4096): return 9
+    if not stat_S_ISSOCK(49152): return 10
+
+    if stat_filemode(33188) != "-rw-r--r--": return 11   ` 0o100644
+    if stat_filemode(16877) != "drwxr-xr-x": return 12   ` 0o40755
+    if stat_filemode(41471) != "lrwxrwxrwx": return 13   ` 0o120777
+    if stat_filemode(35309) != "-rwsr-xr-x": return 14   ` 0o104755
+    if stat_filemode(36863) != "-rwsrwsrwt": return 15   ` 0o107777
+    if stat_filemode(0) != "?---------": return 16
+    if stat_filemode(4096) != "p---------": return 17
+    if stat_filemode(8592) != "crw--w----": return 18    ` 0o20620
+    printl("stat ok")
+    return 0
