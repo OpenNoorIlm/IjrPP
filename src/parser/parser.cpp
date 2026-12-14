@@ -667,6 +667,17 @@ std::unique_ptr<FuncDecl> Parser::parse_func(Access acc, std::vector<std::string
             if (f->ret.type_union) prog->uses_dyn = true;
         }
     }
+    // Generic constraints: `where T: Base, U: Other` before the body colon.
+    if (check(TokenKind::IDENT) && peek().text == "where") {
+        advance();
+        do {
+            TypeConstraint tc;
+            tc.param = expect_ident("constraint parameter").text;
+            expect(TokenKind::COLON, ":");
+            tc.type = parse_type_ref();
+            f->constraints.push_back(std::move(tc));
+        } while (match(TokenKind::COMMA));
+    }
     expect(TokenKind::COLON, ":");
     skip_newlines();
     bool inline_body = !check(TokenKind::INDENT);

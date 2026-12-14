@@ -469,6 +469,53 @@ struct InterpImpl {
     }
 
     // ---- calls ----
+    // where T: Base - the interpreter is dynamically typed, so the check is
+    // on the argument value bound to a parameter declared with type T: it
+    // must be Base or inherit from it (primitives match exactly).
+    bool matchesConstraint(const Value& v, const std::string& want) {
+        const Value* p = &v;
+        if (p->k == VK::Ref && p->ref) p = p->ref.get();
+        if (p->k == VK::Object && p->obj) {
+            std::string c = p->obj->cls;
+            for (int depth = 0; depth < 32 && !c.empty(); depth++) {
+                if (c == want) return true;
+                auto it = classes.find(c);
+                if (it == classes.end()) return false;
+                std::string next;
+                for (auto& base : it->second->inherits) {
+                    if (base == want) return true;
+                    if (next.empty()) next = base;
+                }
+                c = next;
+            }
+            return false;
+        }
+        std::string have = p->k == VK::Int ? "int" : p->k == VK::Float ? "float"
+                         : p->k == VK::Str ? "str" : p->k == VK::Bool ? "bool" : "";
+        return have == want;
+    }
+
+    void checkConstraints(const FuncDecl& fn, const std::vector<Value>& args) {
+        for (auto& tc : fn.constraints) {
+            size_t pos = 0;
+            bool found = false;
+            for (auto& p : fn.params) {
+                if (p.kind == ParamKind::Self) continue;
+                if ((p.kind == ParamKind::Simple || p.kind == ParamKind::Pointer) &&
+                    p.type.names.size() == 1 && p.type.names[0] == tc.param) {
+                    found = true;
+                    break;
+                }
+                pos += p.kind == ParamKind::Grouped ? p.group.size() : 1;
+            }
+            if (!found || pos >= args.size()) continue;
+            std::string want = tc.type.names.empty() ? "" : tc.type.names[0];
+            if (want.empty()) continue;
+            if (!matchesConstraint(args[pos], want))
+                fail("constraint not satisfied: " + tc.param + " must be " + want);
+        }
+    }
+
     Value callFunc(const FuncVal& fv, std::vector<Value> args, std::vector<std::string> kwargs, int line) {
         curLine = line;
         if (fv.lam) {
@@ -479,6 +526,7 @@ struct InterpImpl {
             catch (ReturnSig& r) { return r.v; }
         }
         const FuncDecl& f = *fv.fn;
+        checkConstraints(f, args);
         auto env = child(fv.closure);
         for (auto& kv : fv.targs) env->declare(kv.first, kv.second);
         size_t ai = 0;

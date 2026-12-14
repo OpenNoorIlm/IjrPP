@@ -1,0 +1,17 @@
+` where_unsatisfied.ijr - must FAIL to compile: T is constrained to Animal
+` but a Rock is passed (the C++ static_assert rejects it).
+class Animal():
+    func speak(child: self) -> str:
+        return "..."
+
+class Rock():
+    func hard(child: self) -> bool:
+        return true
+
+temp@type[T] func describe(a: T) -> str where T: Animal:
+    return "x"
+
+func main() -> int:
+    Rock r
+    if describe(r) == "": return 1
+    return 0

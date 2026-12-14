@@ -48,6 +48,11 @@ sema: $(OUT)
 	  if ./$(OUT) --check "$$f" 2>/dev/null; then echo "ERROR: should have failed: $$f"; exit 1; fi; \
 	  echo "rejected as expected"; \
 	done; \
+	for f in tests/compile_fail/*.ijr; do \
+	  echo "----- $$f"; \
+	  if ./ijr-compile "$$f" -o /tmp/ijr_compile_fail_out > /dev/null 2>&1; then echo "ERROR: should have failed to compile: $$f"; exit 1; fi; \
+	  echo "rejected as expected"; \
+	done; \
 	echo "SEMA TESTS PASSED"
 
 codegen: $(OUT)

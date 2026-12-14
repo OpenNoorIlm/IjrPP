@@ -1,0 +1,21 @@
+` generic_where.ijr - `where T: Base` constraints on generic functions.
+class Animal():
+    func speak(child: self) -> str:
+        return "..."
+
+class Dog(inherits: Animal):
+    func speak(child: self) -> str:
+        return "woof"
+
+temp@type[T] func describe(a: T) -> str where T: Animal:
+    return a.speak()
+
+temp@type[T] func bump(x: T) -> int where T: int:
+    return x + 1
+
+func main() -> int:
+    Dog d
+    if describe(d) != "woof": return 1
+    if bump(41) != 42: return 2
+    printl("generic where ok")
+    return 0

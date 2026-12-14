@@ -106,7 +106,9 @@ GCN ISA (`v_bcnt_u32_b32`, `v_ffbh_u32` + 32, `v_ffbl_b32`).*
 generics (value templates exist), reflection over types. *Started:
 `$comptime T x = e` declarations are `constexpr` on the compiled backend,
 `$comptime if` is `if constexpr` (the branch is resolved at compile time),
-and `$typename(T)` gives a type's Ijr name as a string.*
+and `$typename(T)` gives a type's Ijr name as a string. Generic
+constraints `where T: Base` are enforced by a `static_assert` in the
+compiled backend and a runtime check in the interpreter.*
 
 **P6 - ABI and ecosystem.** Import cycles, header interop polish, stable ABI
 for the runtime, package catalog growth (the Python 3.14 stdlib port).

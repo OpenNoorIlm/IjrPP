@@ -54,6 +54,7 @@ private:
     void emit_class(ClassDecl& c);
     void emit_error_class(ErrorClassDecl& c);
     void emit_func(FuncDecl& f, const std::string& classname);
+    void emit_constraint_asserts(const FuncDecl& f);
     std::string func_cname(FuncDecl& f);
     std::string param_list(FuncDecl& f, bool with_defaults);
     void emit_dyn_runtime();

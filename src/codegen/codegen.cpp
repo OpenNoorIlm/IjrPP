@@ -566,6 +566,23 @@ std::string CodeGen::param_list(FuncDecl& f, bool with_defaults) {
     return params;
 }
 
+// where T: Base - enforced in C++ as a static_assert in the function body.
+// A class constraint accepts T == Base or any T deriving from it; a
+// primitive constraint (T: int) is an exact match. Value template params
+// are skipped (the constraint names a type).
+void CodeGen::emit_constraint_asserts(const FuncDecl& f) {
+    for (auto& tc : f.constraints) {
+        bool is_type = true;
+        for (auto& tp : f.template_params)
+            if (tp.name == tc.param && tp.kind != "type") is_type = false;
+        if (!is_type) continue;
+        std::string c = type_to_str(tc.type);
+        line("static_assert(std::is_base_of_v<" + c + ", " + tc.param +
+             "> || std::is_same_v<" + c + ", " + tc.param + ">, \"constraint " +
+             tc.param + ": " + c + "\");");
+    }
+}
+
 void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
     for (auto& d : f.decorators)
         if (d == "simd") out << "// $SIMD: SIMD-oriented function\n";
@@ -642,6 +659,7 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
         line(head + " {");
         indent++;
         emit_named_decls();
+        emit_constraint_asserts(f);
         line(stmts_str(f.body));
         indent--;
         line("}");
@@ -653,6 +671,7 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
         line(head + " {");
         indent++;
         emit_named_decls();
+        emit_constraint_asserts(f);
         line("try {");
         indent++;
         line(stmts_str(f.body));
@@ -669,6 +688,7 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
     line(head + " {");
     indent++;
     emit_named_decls();
+    emit_constraint_asserts(f);
     line(stmts_str(f.body));
     indent--;
     line("}");

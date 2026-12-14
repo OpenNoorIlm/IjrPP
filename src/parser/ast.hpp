@@ -175,9 +175,17 @@ struct TemplateParam {
     std::string name;
 };
 
+// A generic constraint: `where T: Base` - the type bound to T must be Base
+// (or inherit from it; for primitives, be exactly it).
+struct TypeConstraint {
+    std::string param;
+    TypeNode type;
+};
+
 struct FuncDecl {
     Access access = Access::None;
     std::vector<std::string> decorators;
+    std::vector<TypeConstraint> constraints; // where T: Base, U: Other
     bool risk_try = false;
     bool risk_except = false;
     bool is_static = false;          // static func -> C++ static method

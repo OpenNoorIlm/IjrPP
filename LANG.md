@@ -1011,6 +1011,19 @@ func main() -> int:
     return 0
 ```
 
+Constraints on a generic parameter: `where T: Base` after the return type.
+`T` must be `Base` or inherit from it; for a primitive constraint
+(`where T: int`) the type must match exactly. Multiple constraints are
+comma-separated (`where T: Animal, U: Drawable`). The compiled backend
+enforces them with a `static_assert` in the function body, the
+interpreter with a runtime check on the argument bound to `T`
+(`tests/grammar/generic_where.ijr`, `tests/compile_fail/where_unsatisfied.ijr`).
+
+```ijr
+temp@type[T] func describe(T a) -> str where T: Animal:
+    return a.speak()
+```
+
 ### SIMD
 
 ```ijr
