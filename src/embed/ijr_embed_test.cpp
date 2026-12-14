@@ -17,6 +17,8 @@ static void check(bool ok, const char* what) {
 int main() {
     IjrEmbed* ctx = ijr_embed_new();
     check(ctx != nullptr, "ijr_embed_new returns a context");
+    check(IJR_RUNTIME_ABI >= 1 && ijr_embed_runtime_abi() == IJR_RUNTIME_ABI,
+          "the runtime ABI version is exposed");
 
     const char* good =
         "func main() -> int:\n"

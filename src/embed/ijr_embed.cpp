@@ -57,6 +57,10 @@ IjrEmbed* ijr_embed_new(void) {
     }
 }
 
+int ijr_embed_runtime_abi(void) {
+    return IJR_RUNTIME_ABI;
+}
+
 int ijr_embed_run(IjrEmbed* ctx, const char* source, const char* filename) {
     if (!ctx) return 1;
     ctx->last_error.clear();

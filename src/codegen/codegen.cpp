@@ -5,6 +5,11 @@
 
 namespace Ijr {
 
+// Generated-runtime ABI version. Bump it when the emitted runtime surface in
+// namespace ijr changes incompatibly; docs/runtime_abi.md is the inventory and
+// tests/runtime_abi keeps this, the doc and the embed header in sync.
+static constexpr int kRuntimeAbi = 1;
+
 void CodeGen::pad() { for (int i = 0; i < indent; ++i) out << "    "; }
 void CodeGen::line(const std::string& s) { pad(); out << s << "\n"; }
 
@@ -217,7 +222,12 @@ static inline long __ijr_syscall(long n, long a1 = 0, long a2 = 0, long a3 = 0, 
     // used with unqualified names (vector[int], string, ...).
     for (auto& us : prog.usings)
         if (us.ns == "std") out << "using namespace std;\n";
-    out << "// auto-generated from Ijr++\n\n";
+    out << "// auto-generated from Ijr++\n";
+    out << "// ==== Ijr++ runtime ABI " << kRuntimeAbi << ": begin ====\n";
+    // Stable runtime ABI marker: a binary or embedding can report which
+    // runtime surface it was generated against (docs/runtime_abi.md).
+    out << "// Ijr++ runtime ABI " << kRuntimeAbi << "\n";
+    out << "#ifndef IJR_RUNTIME_ABI\n#define IJR_RUNTIME_ABI " << kRuntimeAbi << "\n#endif\n";
     // Built-in Ijr++ print/printl (emit to stdout) - variadic.
     out << "template<class... Ts> void print(const Ts&... vs) { ((std::cout << vs), ...); }\n";
     out << "template<class... Ts> void printl(const Ts&... vs) { ((std::cout << vs), ...); std::cout << '\\n'; }\n";
@@ -241,8 +251,10 @@ inline double input_float(const std::string& prompt = "") {
 )CPP";
     // Ijr++ runtime: `#error` reads the current error message, set by the
     // catch handlers generated for `else` / @Risk Except.
-    out << "namespace ijr { inline std::string& error() { static std::string e; return e; } }\n";
-    out << "namespace ijr { inline void set_error(const std::string& s) { error() = s; } }\n";
+    out << "namespace ijr {\n";
+    out << "inline std::string& error() { static std::string e; return e; }\n";
+    out << "inline void set_error(const std::string& s) { error() = s; }\n";
+    out << "}\n";
     // Conversions: str(x) -> ijr::to_str(x), x.bits() -> ijr::bits(x).
     out << R"CPP(namespace ijr {
 inline std::string to_str(const std::string& s){ return s; }
@@ -276,6 +288,7 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
     if (prog.uses_big) emit_big_runtime();
     if (has_signal) emit_signal_runtime();
     if (prog.uses_simd) emit_simd_runtime();
+    out << "// ==== Ijr++ runtime ABI " << kRuntimeAbi << ": end ====\n";
 
     // Collect every user type name referenced anywhere (params, returns,
     // fields, var decls, alloc/new) and forward-declare them as structs so

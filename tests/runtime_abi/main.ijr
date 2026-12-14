@@ -1,0 +1,74 @@
+` runtime ABI coverage: this program uses every runtime feature, so the
+` emitted C++ contains the whole documented surface (docs/runtime_abi.md).
+` The test compiles it, runs it, and checks the generated file against the
+` inventory.
+class Btn:
+    signal clicked: int
+    Public func press(child: self, int(x)) -> nothing:
+        emit clicked(x)
+
+class Point:
+    Public int x = 0
+    property doubled: int get: return self.x * 2 set(v): self.x = v / 2
+
+ERROR class AbiError(str(text)) -> str:
+    Public func InMySelf(child: self, str(text)) -> str:
+        return text
+
+@Risk
+Try func risky(int(n)) -> int:
+    if n < 0:
+        call @ERROR AbiError("negative")
+    return n
+
+func main() -> int:
+    ` base helpers: print/printl/barrier/to_str/bits/error
+    int seven = 7
+    print("abi ")
+    printl(str(seven), " ", seven.bits())
+    barrier()
+    int caught = 0
+    int r = risky(-1) else (caught = 1)
+    if caught != 1: return 1
+    if risky(2) != 2: return 1
+
+    ` Dyn and its operators
+    Dyn d = 1
+    d = d + 2
+    if int(d) != 3: return 2
+
+    ` Any and its operators
+    Any a = 3
+    a = a + 1
+    if int(a) != 4: return 3
+
+    ` IjrBig
+    big := 2 b'IDK
+    big = big * 3
+    if big != 6: return 4
+
+    ` SIMD lanes
+    v : SIMD::int = 2
+    v = v + 1
+    if int(v[0]) != 3: return 5
+
+    ` signals
+    Btn b = Btn()
+    int total = 0
+    b.clicked.connect(|x| total = total + x)
+    b.press(4)
+    if total != 4: return 6
+
+    ` properties
+    Point pt
+    pt.x = 5
+    if pt.doubled != 10: return 7
+    pt.doubled = 8
+    if pt.x != 4: return 8
+
+    ` $syscall and $insn helpers
+    if $syscall(39) <= 0: return 9
+    $insn(pause)
+    $insn(nop)
+    if $insn(rdtsc) == 0: return 10
+    return 0
