@@ -31,7 +31,8 @@ Window {
             "note": note ? note : "",
             "exec": exec ? exec : 0,
             "blocks": blocks ? JSON.stringify(blocks) : "",
-            "attachments": atts ? JSON.stringify(atts) : ""
+            "attachments": atts ? JSON.stringify(atts) : "",
+            "collapsed": false
         })
     }
 
@@ -43,19 +44,48 @@ Window {
     function parseBlocks(text) { return parseJsonList(text) }
     function parseAtts(text) { return parseJsonList(text) }
 
+    function isImageMime(mime) {
+        return mime === "image/png" || mime === "image/jpeg" || mime === "image/svg+xml"
+    }
+
+    // Rich mimes that Qt can render as rich text (plain kernel text goes
+    // through the ANSI -> HTML converter).
+    function isRichText(mime) {
+        return mime === "text/html" || mime === undefined || mime === ""
+    }
+
+    function textFormat(mime) {
+        return isRichText(mime) ? Text.RichText : Text.PlainText
+    }
+
+    // What to display for one text block.
+    function blockText(b) {
+        if (b.m === "text/html") return b.s
+        if (b.m === undefined || b.m === "") return ijr.AnsiHtml(b.s)
+        return b.s          // application/json, text/latex: monospace
+    }
+
+    // Long text blocks start truncated ("show all" expands them).
+    function isLong(b) {
+        return b.s.length > 2000 || b.s.split("\n").length > 20
+    }
+
     // Write an image payload to a temp file and return an Image source.
     // png/jpeg payloads are base64, svg payloads are the XML text.
     function imageSource(payload, mime, name) {
+        if (!isImageMime(mime)) return ""
         var path = ijr.SaveImage(payload, name.replace(/[^A-Za-z0-9_.-]/g, "_"), mime)
         return path.length > 0 ? "file://" + path : ""
     }
 
     // Markdown preview with inline attachments: ![alt](attachment:name)
-    // becomes ![alt](file:///...png) (Qt renders file images).
+    // becomes ![alt](file:///...png) (Qt renders file images). Only image
+    // attachments can be inlined; the rest are shown under the preview.
     function inlineAttachments(code, attsText) {
         var atts = parseAtts(attsText)
         for (var i = 0; i < atts.length; i++) {
             var a = atts[i]
+            if (!isImageMime(a.m)) continue
             var src = imageSource(a.s, a.m, "md-" + i + "-" + a.n)
             if (src.length === 0) continue
             code = code.split("](attachment:" + a.n + ")").join("](" + src + ")")
@@ -63,12 +93,14 @@ Window {
         return code
     }
 
-    // Attachments the markdown does not reference: shown below the preview.
-    function unreferencedAtts(code, attsText) {
+    // Attachments not inlined into the markdown preview.
+    function attachmentList(code, attsText) {
         var atts = parseAtts(attsText)
         var rest = []
         for (var i = 0; i < atts.length; i++) {
-            if (code.indexOf("attachment:" + atts[i].n) < 0) rest.push(atts[i])
+            var a = atts[i]
+            if (isImageMime(a.m) && code.indexOf("attachment:" + a.n) >= 0) continue
+            rest.push(a)
         }
         return rest
     }
@@ -111,7 +143,8 @@ Window {
                 var b = blocks[k]
                 if (b.t === "text") {
                     if (b.s.length === 0) continue
-                    block += "\n---out--- " + JSON.stringify(b.s)
+                    if (b.m === undefined || b.m === "") block += "\n---out--- " + JSON.stringify(b.s)
+                    else block += "\n---out--- " + JSON.stringify({ "mime": b.m, "text": b.s })
                 } else {
                     if (b.s.length === 0) continue
                     block += "\n---img--- " + JSON.stringify({ "mime": b.m, "data": b.s })
@@ -155,7 +188,11 @@ Window {
             } else if (started && ln.indexOf("---out--- ") === 0) {
                 try {
                     var txt = JSON.parse(ln.substring(10))
-                    if (txt.length > 0) blocks.push({ "t": "text", "s": txt })
+                    if (typeof txt === "string") {
+                        if (txt.length > 0) blocks.push({ "t": "text", "s": txt })
+                    } else if (txt && txt.mime) {
+                        blocks.push({ "t": "text", "m": txt.mime, "s": txt.text || "" })
+                    }
                 } catch (e) { code.push(ln) }
             } else if (started && ln.indexOf("---img--- ") === 0) {
                 var img = ln.substring(10)
@@ -353,6 +390,16 @@ Window {
                             onClicked: cells.setProperty(index, "kind", "markdown")
                         }
                         Item { Layout.fillWidth: true }
+                        ActionButton {
+                            text: model.collapsed ? "▸ out" : "▾ out"
+                            visible: model.kind !== "markdown"
+                            onClicked: cells.setProperty(index, "collapsed", !model.collapsed)
+                        }
+                        ActionButton {
+                            text: "⌫ out"
+                            visible: model.kind !== "markdown"
+                            onClicked: { cells.setProperty(index, "blocks", ""); cells.setProperty(index, "exec", 0) }
+                        }
                         ActionButton { text: "Check"; visible: model.kind !== "markdown"; onClicked: root.checkCell(index) }
                         ActionButton { text: "▶ Run"; primary: true; visible: model.kind !== "markdown"; onClicked: root.runCell(index) }
                         ActionButton {
@@ -415,15 +462,31 @@ Window {
                         }
                     }
 
-                    // Attachments the markdown does not reference.
+                    // Attachments not inlined into the preview: images are
+                    // shown, text/html as rich text, the rest as monospace.
                     Repeater {
-                        model: root.unreferencedAtts(cellCode, cellAtts)
-                        Image {
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: Math.min(320, implicitHeight)
-                            fillMode: Image.PreserveAspectFit
-                            horizontalAlignment: Image.AlignLeft
-                            source: root.imageSource(modelData.s, modelData.m, "att-" + cellIndex + "-" + index)
+                        model: root.attachmentList(cellCode, cellAtts)
+                        Column {
+                            width: parent.width
+                            spacing: 4
+                            Text {
+                                visible: !root.isImageMime(modelData.m)
+                                width: parent.width
+                                text: modelData.m === "text/html" ? modelData.s : ("[" + modelData.m + "]\n" + modelData.s)
+                                textFormat: modelData.m === "text/html" ? Text.RichText : Text.PlainText
+                                color: "#cfe9da"
+                                font.family: "monospace"
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                            }
+                            Image {
+                                visible: root.isImageMime(modelData.m)
+                                width: Math.min(parent.width, sourceSize.width > 0 ? sourceSize.width : parent.width)
+                                height: visible ? Math.min(320, sourceSize.width > 0 ? width * sourceSize.height / sourceSize.width : 160) : 0
+                                fillMode: Image.PreserveAspectFit
+                                horizontalAlignment: Image.AlignLeft
+                                source: visible ? root.imageSource(modelData.s, modelData.m, "att-" + cellIndex + "-" + index) : ""
+                            }
                         }
                     }
 
@@ -431,11 +494,14 @@ Window {
                     Column {
                         Layout.fillWidth: true
                         spacing: 8
+                        visible: !model.collapsed
                         Repeater {
                             model: root.parseBlocks(cellBlocks)
                             Column {
+                                id: blockColumn
                                 width: parent.width
                                 spacing: 4
+                                property bool expanded: false
                                 Rectangle {
                                     visible: modelData.t === "text"
                                     width: parent.width
@@ -448,15 +514,24 @@ Window {
                                         id: blockText
                                         anchors.fill: parent
                                         anchors.margins: 8
-                                        // ANSI escapes become rich text colors;
-                                        // everything else is HTML-escaped.
-                                        text: ijr.AnsiHtml(modelData.s)
-                                        textFormat: Text.RichText
+                                        // html stays html, plain text gets its
+                                        // ANSI colors, the rest is monospace.
+                                        text: root.blockText(modelData)
+                                        textFormat: root.textFormat(modelData.m)
                                         color: modelData.s.indexOf("error") >= 0 ? "#ff9c9c" : "#cfe9da"
                                         font.family: "monospace"
                                         font.pixelSize: 12
                                         wrapMode: Text.Wrap
+                                        maximumLineCount: blockColumn.expanded ? 0 : 20
+                                        elide: Text.ElideRight
                                     }
+                                }
+                                Text {
+                                    visible: modelData.t === "text" && root.isLong(modelData)
+                                    text: blockColumn.expanded ? "▴ collapse" : "▾ show all (" + modelData.s.length + " chars)"
+                                    color: root.muted
+                                    font.pixelSize: 11
+                                    MouseArea { anchors.fill: parent; onClicked: blockColumn.expanded = !blockColumn.expanded }
                                 }
                                 Image {
                                     visible: modelData.t === "image"

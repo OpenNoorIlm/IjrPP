@@ -9,19 +9,23 @@
 ` A cell keeps an ORDERED list of output blocks (text and images interleaved),
 ` plus its execution count, so outputs round-trip as they were:
 `   - stream / error text and text/plain results become text blocks,
+`   - text/html, text/latex and application/json become text blocks with that
+`     mime (the UI renders html as rich text, the others as monospace),
 `   - image/png, image/jpeg and image/svg+xml become image blocks (the mime is
 `     stored with the payload; png/jpeg are base64, svg is the XML text),
+`   - when an output has no supported mime it falls back to text/plain,
 `   - on export each block is written back in order as a stream or a
 `     display_data output with its mime.
-` Markdown attachments (named images) are kept separately and round-trip too.
+` Markdown attachments (named images or text) are kept separately and
+` round-trip too.
 `
 ` Our cell text format stores them on extra lines:
 `
 `   ---cell--- main exec=3
 `   <code>
-`   ---out--- "text, JSON-escaped"
+`   ---out--- "plain text, JSON-escaped"
+`   ---out--- {"mime": "text/html", "text": "<b>rich</b>"}
 `   ---img--- {"mime": "image/png", "data": "<base64>"}
-`   ---out--- "more text"
 `   ---att--- {"name": "pic.png", "mime": "image/png", "data": "<base64>"}
 `   ---cell--- markdown
 `   <markdown>
@@ -41,8 +45,8 @@ class NbBlock():
     Public str mime = ""        ` image mime when kind == "image"
     Public str payload = ""     ` text, base64 (png/jpeg) or svg XML
 
-` One markdown attachment: a named image.
-class NbImage():
+` One markdown attachment: a named image or text.
+class NbAttachment():
     Public str name = ""
     Public str mime = "image/png"
     Public str payload = ""
@@ -53,7 +57,7 @@ class NbCell():
     Public str code = ""
     Public int exec = 0
     Public array[NbBlock] blocks
-    Public array[NbImage] attachments
+    Public array[NbAttachment] attachments
 
 func TrimSpace(str(s)) -> str:
     int b = 0
@@ -97,6 +101,15 @@ func IpynbSourceLines(str(code)) -> JsonValue:
         parts.push_back(json_string(code.substr(start, code.size() - start)))
     return json_array(parts)
 
+` A mime payload as text: strings and line arrays join, other JSON values
+` (an application/json object, a number...) keep their JSON text.
+func IpynbMimeText(JsonValue(payload)) -> str:
+    if payload.kind == 4 or payload.kind == 5:
+        return IpynbSourceText(payload)
+    if payload.kind == 0:
+        return ""
+    return json_dumps(payload)
+
 ` ---------------- our text format ----------------
 
 ` Parse our notebook text into cells (same format as main.qml).
@@ -132,6 +145,13 @@ func ParseNotebookCells(str(text)) -> array[NbCell]:
                 b.kind = "text"
                 b.payload = outr.value.text
                 cur.blocks.push_back(b)
+            else if outr.ok and outr.value.kind == 6:
+                NbBlock b
+                b.kind = "text"
+                b.mime = json_get(outr.value, "mime").text
+                b.payload = json_get(outr.value, "text").text
+                if b.payload != "":
+                    cur.blocks.push_back(b)
             else if not outr.ok:
                 if any:
                     cur.code = cur.code + "\n"
@@ -163,7 +183,7 @@ func ParseNotebookCells(str(text)) -> array[NbCell]:
         else if started and line.find("---att--- ") == 0:
             JsonResult attr = json_loads(line.substr(10, line.size() - 10))
             if attr.ok and attr.value.kind == 6:
-                NbImage im
+                NbAttachment im
                 im.name = json_get(attr.value, "name").text
                 im.mime = json_get(attr.value, "mime").text
                 im.payload = json_get(attr.value, "data").text
@@ -201,7 +221,13 @@ func CellsToNotebook(array[NbCell](cells)) -> str:
         r = r + "\n" + cells[i].code
         for b in cells[i].blocks:
             if b.kind == "text":
-                r = r + "\n---out--- " + json_escape(b.payload)
+                if b.mime == "":
+                    r = r + "\n---out--- " + json_escape(b.payload)
+                else:
+                    JsonValue o = json_object()
+                    json_put(o, "mime", json_string(b.mime))
+                    json_put(o, "text", json_string(b.payload))
+                    r = r + "\n---out--- " + json_dumps(o)
             else:
                 JsonValue o = json_object()
                 json_put(o, "mime", json_string(b.mime))
@@ -268,13 +294,17 @@ func IpynbCellExec(JsonValue(cell), bool(v3)) -> int:
         return 0
     return json_as_int(e)
 
-` The first supported image mime in a Jupyter data/metadata object, or "".
-func JsonImageMime(JsonValue(holder)) -> str:
+func IsImageMime(str(mime)) -> bool:
+    return mime == "image/png" or mime == "image/jpeg" or mime == "image/svg+xml"
+
+` The first supported mime in a Jupyter data/metadata object, or "".
+` Display priority: images, then html, latex, json and plain text.
+func JsonRichMime(JsonValue(holder)) -> str:
     if holder.kind != 6:
         return ""
-    array[str] mimes = ["image/png", "image/jpeg", "image/svg+xml"]
+    array[str] mimes = ["image/png", "image/jpeg", "image/svg+xml", "text/html", "text/latex", "application/json", "text/plain"]
     for m in mimes:
-        if IpynbSourceText(json_get(holder, m)) != "":
+        if IpynbMimeText(json_get(holder, m)) != "":
             return m
     return ""
 
@@ -300,15 +330,21 @@ func PushImageBlock(ref array[NbBlock](blocks), str(mime), JsonValue(imgData)) -
     blocks.push_back(MakeImageBlock(mime, imgData))
     return true
 
-` One rich output payload: an image mime wins over text/plain.
+` One rich output payload: a supported mime wins, text/plain is the fallback.
 func PushRichBlock(ref array[NbBlock](blocks), JsonValue(payload)) -> nothing:
     if payload.kind != 6:
         return
-    str mime = JsonImageMime(payload)
-    if mime != "":
+    str mime = JsonRichMime(payload)
+    if mime == "":
+        return
+    if IsImageMime(mime):
         blocks.push_back(MakeImageBlock(mime, json_get(payload, mime)))
     else:
-        PushTextBlock(blocks, IpynbSourceText(json_get(payload, "text/plain")))
+        NbBlock b
+        b.kind = "text"
+        b.mime = mime == "text/plain" ? "" : mime
+        b.payload = IpynbMimeText(json_get(payload, mime))
+        blocks.push_back(b)
 
 ` The ordered output blocks of a Jupyter cell.
 func IpynbCellBlocks(JsonValue(cell), bool(v3)) -> array[NbBlock]:
@@ -338,21 +374,21 @@ func IpynbCellBlocks(JsonValue(cell), bool(v3)) -> array[NbBlock]:
                 PushTextBlock(blocks, en + ": " + ev + "\n")
     return blocks
 
-` The named images of a markdown cell (attachments).
-func IpynbCellAttachments(JsonValue(cell)) -> array[NbImage]:
-    array[NbImage] atts
+` The named attachments (images or text) of a markdown cell.
+func IpynbCellAttachments(JsonValue(cell)) -> array[NbAttachment]:
+    array[NbAttachment] atts
     JsonValue holder = json_get(cell, "attachments")
     if holder.kind != 6:
         return atts
     for (int i = 0; i < holder.keys.size(); i++):
         JsonValue item = holder.items[i]
-        str mime = JsonImageMime(item)
+        str mime = JsonRichMime(item)
         if mime == "":
             continue
-        NbImage im
+        NbAttachment im
         im.name = holder.keys[i]
         im.mime = mime
-        im.payload = IpynbSourceText(json_get(item, mime))
+        im.payload = IpynbMimeText(json_get(item, mime))
         atts.push_back(im)
     return atts
 
@@ -431,20 +467,20 @@ $QML func NotebookToIpynb(str(text)) -> str:
             json_put(cell, "metadata", meta)
             array[JsonValue] outputs
             for b in c.blocks:
-                if b.kind == "text":
+                if b.kind == "text" and b.mime == "":
                     JsonValue stream = json_object()
                     json_put(stream, "name", json_string("stdout"))
                     json_put(stream, "output_type", json_string("stream"))
                     json_put(stream, "text", IpynbSourceLines(b.payload))
                     outputs.push_back(stream)
                 else:
-                    JsonValue imgOut = json_object()
-                    json_put(imgOut, "output_type", json_string("display_data"))
+                    JsonValue richOut = json_object()
+                    json_put(richOut, "output_type", json_string("display_data"))
                     JsonValue payload = json_object()
                     json_put(payload, b.mime, json_string(b.payload))
-                    json_put(imgOut, "data", payload)
-                    json_put(imgOut, "metadata", json_object())
-                    outputs.push_back(imgOut)
+                    json_put(richOut, "data", payload)
+                    json_put(richOut, "metadata", json_object())
+                    outputs.push_back(richOut)
             json_put(cell, "outputs", json_array(outputs))
         json_put(cell, "source", IpynbSourceLines(c.code))
         jcells.push_back(cell)

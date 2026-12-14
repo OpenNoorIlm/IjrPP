@@ -164,10 +164,11 @@ func main() -> int:
     str jpeg = "aGVsbG8="
     str svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/>"
     str nb = "{\"cells\": ["
-    nb = nb + "{\"cell_type\": \"markdown\", \"metadata\": {}, \"attachments\": {\"pic.png\": {\"image/png\": \"" + png + "\"}, \"pic.jpg\": {\"image/jpeg\": \"" + jpeg + "\"}}, \"source\": [\"# Demo\\n\", \"![pic](attachment:pic.png)\"]}, "
+    nb = nb + "{\"cell_type\": \"markdown\", \"metadata\": {}, \"attachments\": {\"pic.png\": {\"image/png\": \"" + png + "\"}, \"pic.jpg\": {\"image/jpeg\": \"" + jpeg + "\"}, \"notes.html\": {\"text/html\": \"<i>note</i>\"}}, \"source\": [\"# Demo\\n\", \"![pic](attachment:pic.png)\"]}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 3, \"metadata\": {\"ijr_kind\": \"main\"}, \"outputs\": [{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"first\\n\"]}, {\"output_type\": \"display_data\", \"data\": {\"image/png\": \"" + png + "\"}, \"metadata\": {}}, {\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"second\\n\"]}], \"source\": \"x : int = 9\\nprintl(x)\"}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": null, \"metadata\": {}, \"outputs\": [{\"output_type\": \"execute_result\", \"data\": {\"text/plain\": [\"42\"]}, \"execution_count\": null}], \"source\": \"6 * 7\"}, "
-    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 4, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"image/jpeg\": \"" + jpeg + "\", \"text/plain\": [\"<Figure>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/svg+xml\": " + json_escape(svg) + ", \"text/plain\": [\"<SVG>\"]}, \"metadata\": {}}], \"source\": \"plot()\"}"
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 4, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"image/jpeg\": \"" + jpeg + "\", \"text/plain\": [\"<Figure>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/svg+xml\": " + json_escape(svg) + ", \"text/plain\": [\"<SVG>\"]}, \"metadata\": {}}], \"source\": \"plot()\"}, "
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 5, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"text/html\": \"<b>rich</b>\", \"text/plain\": [\"<b>rich</b>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": {\"a\": 1}, \"text/plain\": [\"{'a': 1}\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/latex\": \"$x^2$\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.unknown\": \"zzz\", \"text/plain\": [\"fallback\"]}, \"metadata\": {}}], \"source\": \"rich()\"}"
     nb = nb + "], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}"
     if not IsIpynbText(nb):
         return Fail(30, "ipynb text is detected", nb)
@@ -196,11 +197,21 @@ func main() -> int:
         return Fail(61, "jpeg/svg mimes are kept", ours)
     if not Has(ours, "---att--- {\"name\": \"pic.png\", \"mime\": \"image/png\"") or not Has(ours, "---att--- {\"name\": \"pic.jpg\", \"mime\": \"image/jpeg\""):
         return Fail(51, "markdown attachments are kept", ours)
+    if not Has(ours, "\"mime\": \"text/html\"") or not Has(ours, "<b>rich</b>"):
+        return Fail(67, "text/html block is kept", ours)
+    if not Has(ours, "\"mime\": \"application/json\"") or not Has(ours, "\"mime\": \"text/latex\""):
+        return Fail(68, "json/latex blocks are kept", ours)
+    if not Has(ours, "fallback"):
+        return Fail(69, "unsupported rich mime falls back to text/plain", ours)
+    if not Has(ours, "---att--- {\"name\": \"notes.html\", \"mime\": \"text/html\""):
+        return Fail(70, "text attachment is kept", ours)
     str ipynbBack = NotebookToIpynb(ours)
     if IpynbFingerprint(nb) != IpynbFingerprint(ipynbBack):
         return Fail(34, "ipynb roundtrip", ipynbBack)
     if not Has(ipynbBack, "stream") or not Has(ipynbBack, "image/png") or not Has(ipynbBack, "image/jpeg") or not Has(ipynbBack, "image/svg+xml"):
         return Fail(47, "outputs exported with their mimes", ipynbBack)
+    if not Has(ipynbBack, "text/html") or not Has(ipynbBack, "application/json") or not Has(ipynbBack, "text/latex"):
+        return Fail(71, "rich mimes exported", ipynbBack)
     if IpynbToNotebook("not json") != "":
         return Fail(35, "invalid ipynb is rejected", IpynbToNotebook("not json"))
     ` file path: save as .ipynb, open it again
@@ -221,6 +232,11 @@ func main() -> int:
     str manual2Back = IpynbToNotebook(NotebookToIpynb(manual2))
     if manual2Back != manual2:
         return Fail(62, "ordered blocks text roundtrip", manual2Back)
+    ` ... and rich text blocks keep their mime
+    str manual3 = "---cell--- main\ncode\n---out--- {\"mime\": \"text/html\", \"text\": \"<b>x</b>\"}\n---out--- \"plain\""
+    str manual3Back = IpynbToNotebook(NotebookToIpynb(manual3))
+    if manual3Back != manual3:
+        return Fail(72, "rich text block roundtrip", manual3Back)
 
     ` --- ANSI escape sequences in stream text ---
     str esc = " "
