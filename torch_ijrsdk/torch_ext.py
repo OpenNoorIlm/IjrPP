@@ -17,6 +17,20 @@ def _f32(*ts):
             raise TypeError("torch_ijrsdk ops are float32 only, got %s" % t.dtype)
 
 
+def _unbcast(g, shape):
+    """Reduce a broadcast-shaped gradient back to `shape` (Torch rules)."""
+    if g.shape == shape:
+        return g
+    if len(shape) == 0:
+        return g.sum()
+    while g.dim() > len(shape):
+        g = g.sum(0)
+    for i, n in enumerate(shape):
+        if n == 1 and g.shape[i] != 1:
+            g = g.sum(i, keepdim=True)
+    return g
+
+
 def _flat(c, shape):
     return torch.frombuffer(c, dtype=torch.float32).reshape(shape).clone()
 
@@ -52,19 +66,21 @@ class IjrMatmul(torch.autograd.Function):
 
 
 class IjrVecadd(torch.autograd.Function):
-    """C = A + B computed by IjrSDK."""
+    """C = A + B computed by IjrSDK (Torch broadcasting)."""
 
     @staticmethod
     def forward(ctx, a, b):
         _f32(a, b)
         import torch_ijrsdk as ti
-        n = a.numel()
-        c = ti.vecadd(a.contiguous(), b.contiguous(), n)
-        return torch.frombuffer(c, dtype=torch.float32).reshape(a.shape).clone()
+        ctx.shapes = (a.shape, b.shape)
+        a2, b2 = torch.broadcast_tensors(a, b)
+        a2, b2 = a2.contiguous(), b2.contiguous()
+        c = ti.vecadd(a2, b2, a2.numel())
+        return torch.frombuffer(c, dtype=torch.float32).reshape(a2.shape).clone()
 
     @staticmethod
     def backward(ctx, g):
-        return g, g
+        return _unbcast(g, ctx.shapes[0]), _unbcast(g, ctx.shapes[1])
 
 
 class IjrMul(torch.autograd.Function):
@@ -72,10 +88,13 @@ class IjrMul(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
-        import torch_ijrsdk as ti
         _f32(a, b)
-        ctx.save_for_backward(a, b)
-        return _flat(ti.mul(a.contiguous(), b.contiguous(), a.numel()), a.shape)
+        import torch_ijrsdk as ti
+        a2, b2 = torch.broadcast_tensors(a, b)
+        a2, b2 = a2.contiguous(), b2.contiguous()
+        ctx.shapes = (a.shape, b.shape)
+        ctx.save_for_backward(a2, b2)
+        return _flat(ti.mul(a2, b2, a2.numel()), a2.shape)
 
     @staticmethod
     def backward(ctx, g):
@@ -83,7 +102,7 @@ class IjrMul(torch.autograd.Function):
         gc = g.contiguous()
         da = torch.ops.torch_ijrsdk.mul(gc, b)
         db = torch.ops.torch_ijrsdk.mul(gc, a)
-        return da, db
+        return _unbcast(da, ctx.shapes[0]), _unbcast(db, ctx.shapes[1])
 
 
 class IjrDiv(torch.autograd.Function):
@@ -91,15 +110,18 @@ class IjrDiv(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
-        import torch_ijrsdk as ti
         _f32(a, b)
-        ctx.save_for_backward(a, b)
-        return _flat(ti.div(a.contiguous(), b.contiguous(), a.numel()), a.shape)
+        import torch_ijrsdk as ti
+        a2, b2 = torch.broadcast_tensors(a, b)
+        a2, b2 = a2.contiguous(), b2.contiguous()
+        ctx.shapes = (a.shape, b.shape)
+        ctx.save_for_backward(a2, b2)
+        return _flat(ti.div(a2, b2, a2.numel()), a2.shape)
 
     @staticmethod
     def backward(ctx, g):
         a, b = ctx.saved_tensors
-        return g / b, -g * a / (b * b)
+        return _unbcast(g / b, ctx.shapes[0]), _unbcast(-g * a / (b * b), ctx.shapes[1])
 
 
 class IjrSub(torch.autograd.Function):
@@ -109,11 +131,14 @@ class IjrSub(torch.autograd.Function):
     def forward(ctx, a, b):
         _f32(a, b)
         import torch_ijrsdk as ti
-        return _flat(ti.sub(a.contiguous(), b.contiguous(), a.numel()), a.shape)
+        ctx.shapes = (a.shape, b.shape)
+        a2, b2 = torch.broadcast_tensors(a, b)
+        a2, b2 = a2.contiguous(), b2.contiguous()
+        return _flat(ti.sub(a2, b2, a2.numel()), a2.shape)
 
     @staticmethod
     def backward(ctx, g):
-        return g, -g
+        return _unbcast(g, ctx.shapes[0]), _unbcast(-g, ctx.shapes[1])
 
 
 class IjrSqrt(torch.autograd.Function):

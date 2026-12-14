@@ -102,6 +102,26 @@ def main():
     torch.ops.torch_ijrsdk.sum(sm).backward()
     if not torch.equal(sm.grad, torch.ones_like(sm)): return 30
 
+    # broadcasting: the elementwise ops follow Torch's shape rules
+    def bcast_check(op, ref, *shapes):
+        got = [torch.randn(sh, requires_grad=True) for sh in shapes]
+        want = [t.detach().clone().requires_grad_(True) for t in got]
+        if op(*got).shape != ref(*want).shape:
+            return 1
+        op(*got).sum().backward()
+        ref(*want).sum().backward()
+        for x, y in zip(got, want):
+            if x.grad.shape != y.grad.shape:
+                return 1
+            if not torch.allclose(x.grad, y.grad, atol=0.001, rtol=0.01):
+                return 1
+        return 0
+
+    if bcast_check(torch.ops.torch_ijrsdk.vecadd, torch.add, (4, 3), (3,)) != 0: return 32
+    if bcast_check(torch.ops.torch_ijrsdk.mul, torch.mul, (4, 3), (1, 3)) != 0: return 33
+    if bcast_check(torch.ops.torch_ijrsdk.sub, torch.sub, (3,), (4, 3)) != 0: return 34
+    if bcast_check(torch.ops.torch_ijrsdk.div, torch.div, (4, 1), (1, 3)) != 0: return 35
+
     # only float32 tensors are accepted - never reinterpret another dtype
     try:
         torch.ops.torch_ijrsdk.relu(torch.ones(3, dtype=torch.float64))
