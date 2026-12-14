@@ -4,6 +4,9 @@ CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -Isrc -DIJR_VERSION=\"$(VERSION)\"
 SRC      = src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp \
            src/sema/sema.cpp src/codegen/codegen.cpp src/module/module.cpp \
            src/qt/qtproject.cpp src/interp/interp.cpp src/main.cpp
+# The embedding API only needs the front end + interpreter (no main.cpp).
+EMBED_SRC = src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp \
+            src/interp/interp.cpp src/embed/ijr_embed.cpp
 OUT      = ijr-parse
 
 .DEFAULT_GOAL := all
@@ -22,7 +25,7 @@ jip: ijr-compile src/jip/jip.ijr
 	./ijr-compile src/jip/jip.ijr -o jip
 
 clean:
-	rm -f $(OUT) ijr-compile ijr-interpreter jip
+	rm -f $(OUT) ijr-compile ijr-interpreter jip embed_test
 
 test: $(OUT)
 	@set -e; for f in tests/grammar/*.ijr; do \
@@ -288,7 +291,7 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test embed-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs
 
 # ijr-interpreter: fast debug runs + REPL, no g++ involved.
 interpreter: ijr-compile
@@ -303,6 +306,11 @@ interpreter-test: ijr-compile
 	done; \
 	printf 'int a = 2\na * 21\n\n:quit\n' | ./ijr-interpreter --repl | grep -q 42; \
 	echo "INTERPRETER TESTS PASSED"
+
+# Embedding API (C ABI for host applications): build + run the self test.
+embed-test: $(EMBED_SRC) src/embed/ijr_embed_test.cpp src/embed/ijr_embed.h
+	$(CXX) $(CXXFLAGS) -o embed_test $(EMBED_SRC) src/embed/ijr_embed_test.cpp
+	./embed_test
 
 # Ijr-Notebook: Qt Quick notebook that runs cells with ijr-interpreter.
 notebook: ijr-compile

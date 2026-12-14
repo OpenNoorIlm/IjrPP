@@ -2,6 +2,7 @@
 /ijr-parse
 /ijr-compile
 /jip
+/embed_test
 /snake
 /test
 *.o
