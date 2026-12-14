@@ -10,8 +10,8 @@ func Fail(int(code), str(what), str(got)) -> int:
     Kernel::Stop()
     return code
 
-` What an .ipynb holds, independent of formatting: cell type, our kind and
-` the joined source of every cell.
+` What an .ipynb holds, independent of formatting: cell type, our kind,
+` execution count, output text and the joined source of every cell.
 func IpynbFingerprint(str(jtext)) -> str:
     JsonResult r = json_loads(jtext)
     if not r.ok:
@@ -29,7 +29,7 @@ func IpynbFingerprint(str(jtext)) -> str:
                 kind = k.text
         if ct == "markdown":
             kind = "markdown"
-        fp = fp + ct + ":" + kind + ":" + IpynbSourceText(json_get(cell, "source")) + "\n----\n"
+        fp = fp + ct + ":" + kind + ":" + std::to_string(IpynbCellExec(cell, false)) + ":" + IpynbCellOutput(cell, false) + ":" + IpynbSourceText(json_get(cell, "source")) + "\n----\n"
     return fp
 
 func main() -> int:
@@ -155,8 +155,8 @@ func main() -> int:
     ` --- .ipynb import/export (nbformat 4) ---
     str nb = "{\"cells\": ["
     nb = nb + "{\"cell_type\": \"markdown\", \"metadata\": {}, \"source\": [\"# Demo\\n\", \"Some *text*\"]}, "
-    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 3, \"metadata\": {\"ijr_kind\": \"main\"}, \"outputs\": [{\"output_type\": \"stream\", \"text\": \"9\\n\"}], \"source\": \"x : int = 9\\nprintl(x)\"}, "
-    nb = nb + "{\"cell_type\": \"code\", \"metadata\": {}, \"outputs\": [], \"source\": \"class A():\\n    int v = 1\"}"
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 3, \"metadata\": {\"ijr_kind\": \"main\"}, \"outputs\": [{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"9\\n\"]}], \"source\": \"x : int = 9\\nprintl(x)\"}, "
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": null, \"metadata\": {}, \"outputs\": [{\"output_type\": \"execute_result\", \"data\": {\"text/plain\": [\"42\"]}, \"execution_count\": null}], \"source\": \"6 * 7\"}"
     nb = nb + "], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}"
     if not IsIpynbText(nb):
         return Fail(30, "ipynb text is detected", nb)
@@ -165,11 +165,17 @@ func main() -> int:
     str ours = IpynbToNotebook(nb)
     if not Has(ours, "---cell--- markdown") or not Has(ours, "---cell--- main") or not Has(ours, "---cell--- normal"):
         return Fail(32, "ipynb cell kinds", ours)
-    if not Has(ours, "class A():") or not Has(ours, "# Demo"):
+    if not Has(ours, "class A():") and not Has(ours, "6 * 7"):
         return Fail(33, "ipynb cell source", ours)
+    if not Has(ours, "# Demo"):
+        return Fail(45, "ipynb markdown source", ours)
+    if not Has(ours, "exec=3") or not Has(ours, "---out--- \"9\\n\""):
+        return Fail(46, "ipynb output + execution count", ours)
     str ipynbBack = NotebookToIpynb(ours)
     if IpynbFingerprint(nb) != IpynbFingerprint(ipynbBack):
         return Fail(34, "ipynb roundtrip", ipynbBack)
+    if not Has(ipynbBack, "stream"):
+        return Fail(47, "output exported as a stream", ipynbBack)
     if IpynbToNotebook("not json") != "":
         return Fail(35, "invalid ipynb is rejected", IpynbToNotebook("not json"))
     ` file path: save as .ipynb, open it again
@@ -180,6 +186,25 @@ func main() -> int:
     str reopened = OpenNotebook(ipath)
     if reopened != ours:
         return Fail(37, "ipynb file roundtrip", reopened)
+    ` our own text format keeps output and execution count exactly
+    str manual = "---cell--- main exec=7\nprintl(\"x\")\n---out--- \"a\\nb \\\"q\\\"\"\n---cell--- markdown\n# hi\n"
+    str manualBack = IpynbToNotebook(NotebookToIpynb(manual))
+    if manualBack != manual:
+        return Fail(40, "output + exec text roundtrip", manualBack)
+
+    ` --- nbformat 3 (worksheets) import ---
+    str nb3 = "{\"nbformat\": 3, \"nbformat_minor\": 0, \"worksheets\": [{\"cells\": ["
+    nb3 = nb3 + "{\"cell_type\": \"heading\", \"level\": 2, \"source\": \"Old heading\"}, "
+    nb3 = nb3 + "{\"cell_type\": \"code\", \"input\": [\"printl(1)\\n\"], \"outputs\": [{\"output_type\": \"stream\", \"text\": \"1\\n\"}], \"prompt_number\": 5}, "
+    nb3 = nb3 + "{\"cell_type\": \"markdown\", \"source\": [\"md\"]}"
+    nb3 = nb3 + "]}]}"
+    str ours3 = IpynbToNotebook(nb3)
+    if not Has(ours3, "## Old heading"):
+        return Fail(41, "nbformat 3 heading", ours3)
+    if not Has(ours3, "exec=5") or not Has(ours3, "---out--- \"1\\n\""):
+        return Fail(42, "nbformat 3 code output", ours3)
+    if not Has(ours3, "---cell--- markdown\nmd"):
+        return Fail(43, "nbformat 3 markdown", ours3)
 
     ` --- markdown cells are shown, not executed ---
     str md = RunCellAs("# not code\n", "markdown")

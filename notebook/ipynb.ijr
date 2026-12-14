@@ -1,4 +1,4 @@
-` ipynb.ijr - Jupyter notebook (.ipynb, nbformat 4) import/export.
+` ipynb.ijr - Jupyter notebook (.ipynb, nbformat 3/4) import/export.
 `
 ` Mapping between our cell kinds and Jupyter cells:
 `   main      <-> code cell,    metadata {"ijr_kind": "main"}
@@ -6,13 +6,25 @@
 `                             (a code cell without the tag imports as normal)
 `   markdown  <-> markdown cell
 `
-` The cell source and kind round-trip. Code outputs and execution counts are
-` not part of our notebook model, so they are dropped on import and written
-` empty on export. `source` is accepted as a string or as Jupyter's array of
-` lines, and written as an array of lines.
+` Code outputs are flattened to one text blob and execution counts are kept,
+` so they round-trip: on import every stream / result / error output is joined
+` into the cell's output text, and on export the blob is written back as one
+` stdout stream output with the cell's execution_count.
 `
-` Markdown cells are plain text here: the UI shows them as a label, it does
-` not render markdown (no headings, links, emphasis...).
+` Our cell text format stores them on extra lines:
+`
+`   ---cell--- main exec=3
+`   <code>
+`   ---out--- "the output, JSON-escaped"
+`   ---cell--- markdown
+`   <markdown>
+`
+` exec= and ---out--- are only written when there is something to keep.
+` `source` is accepted as a string or as Jupyter's array of lines (nbformat 3
+` code cells use `input` instead), and written as an array of lines.
+`
+` Markdown cells are plain text in the model; the UI renders the preview (the
+` conversion itself does not interpret markdown).
 
 import ijr::json
 import ijr::kernel
@@ -21,6 +33,8 @@ import ijr::kernel
 class NbCell():
     Public str kind = "normal"
     Public str code = ""
+    Public str output = ""
+    Public int exec = 0
 
 func TrimSpace(str(s)) -> str:
     int b = 0
@@ -54,6 +68,16 @@ func IpynbSourceLines(str(code)) -> JsonValue:
         parts.push_back(json_string(code.substr(start, code.size() - start)))
     return json_array(parts)
 
+func SplitSpace(str(s)) -> array[str]:
+    array[str] r
+    int start = 0
+    for (int i = 0; i <= s.size(); i++):
+        if i == s.size() or s.substr(i, 1) == " ":
+            if i > start:
+                r.push_back(s.substr(start, i - start))
+            start = i + 1
+    return r
+
 ` Parse our notebook text into cells (same format as main.qml).
 func ParseNotebookCells(str(text)) -> array[NbCell]:
     array[NbCell] cells
@@ -71,12 +95,25 @@ func ParseNotebookCells(str(text)) -> array[NbCell]:
             if started:
                 cells.push_back(cur)
             NbCell c
-            str rest = TrimSpace(line.substr(10, line.size() - 10))
-            if rest == "main" or rest == "markdown":
-                c.kind = rest
+            array[str] parts = SplitSpace(TrimSpace(line.substr(10, line.size() - 10)))
+            if parts.size() >= 1 and (parts[0] == "main" or parts[0] == "markdown"):
+                c.kind = parts[0]
+            for (int p = 1; p < parts.size(); p++):
+                if parts[p].find("exec=") == 0:
+                    c.exec = std::stoi(parts[p].substr(5, parts[p].size() - 5))
             cur = c
             started = true
             any = false
+        else if started and line.find("---out--- ") == 0:
+            JsonResult outr = json_loads(line.substr(10, line.size() - 10))
+            if outr.ok and outr.value.kind == 4:
+                cur.output = outr.value.text
+            else:
+                ` not an output line after all: keep it as code
+                if any:
+                    cur.code = cur.code + "\n"
+                cur.code = cur.code + line
+                any = true
         else:
             if not started:
                 started = true     ` legacy file: first cell has no marker
@@ -96,7 +133,12 @@ func CellsToNotebook(array[NbCell](cells)) -> str:
     for (int i = 0; i < cells.size(); i++):
         if i > 0:
             r = r + "\n"
-        r = r + "---cell--- " + cells[i].kind + "\n" + cells[i].code
+        r = r + "---cell--- " + cells[i].kind
+        if cells[i].exec > 0:
+            r = r + " exec=" + std::to_string(cells[i].exec)
+        r = r + "\n" + cells[i].code
+        if cells[i].output != "":
+            r = r + "\n---out--- " + json_escape(cells[i].output)
     return r
 
 ` Does this text look like JSON (i.e. possibly a .ipynb)?
@@ -109,7 +151,77 @@ $QML func IsIpynbText(str(text)) -> bool:
         i = i + 1
     return false
 
+` ---- Jupyter cell accessors (v3 and v4 field names) ----
+
+` Our kind for a Jupyter cell, "" when it is not a cell we keep.
+func IpynbCellKind(JsonValue(cell), bool(v3)) -> str:
+    JsonValue ctype = json_get(cell, "cell_type")
+    str ct = ctype.kind == 4 ? ctype.text : ""
+    if ct == "markdown" or ct == "heading":
+        return "markdown"
+    if ct == "code" or ct == "raw":
+        str kind = "normal"
+        JsonValue meta = json_get(cell, "metadata")
+        if meta.kind == 6:
+            JsonValue k = json_get(meta, "ijr_kind")
+            if k.kind == 4 and (k.text == "main" or k.text == "normal"):
+                kind = k.text
+        return kind
+    return ""
+
+` Cell text: nbformat 3 code cells keep it in `input`, headings become
+` markdown ("## title").
+func IpynbCellSource(JsonValue(cell), bool(v3)) -> str:
+    JsonValue ctype = json_get(cell, "cell_type")
+    str ct = ctype.kind == 4 ? ctype.text : ""
+    if ct == "heading":
+        JsonValue level = json_get(cell, "level")
+        int n = level.kind == 3 ? json_as_int(level) : 1
+        str hashes = ""
+        for (int i = 0; i < n; i++):
+            hashes = hashes + "#"
+        return hashes + " " + IpynbSourceText(json_get(cell, "source"))
+    if v3 and ct == "code":
+        return IpynbSourceText(json_get(cell, "input"))
+    return IpynbSourceText(json_get(cell, "source"))
+
+` All outputs of a cell as one text blob.
+func IpynbCellOutput(JsonValue(cell), bool(v3)) -> str:
+    str res = ""
+    JsonValue outputs = json_get(cell, "outputs")
+    if outputs.kind != 5:
+        return ""
+    for o in outputs.items:
+        if o.kind != 6:
+            continue
+        JsonValue ot = json_get(o, "output_type")
+        str t = ot.kind == 4 ? ot.text : ""
+        if t == "stream":
+            res = res + IpynbSourceText(json_get(o, "text"))
+        else if t == "execute_result" or t == "display_data":
+            JsonValue payload = json_get(o, "data")
+            if payload.kind == 6:
+                res = res + IpynbSourceText(json_get(payload, "text/plain"))
+        else if t == "pyout":
+            res = res + IpynbSourceText(json_get(o, "text"))
+        else if t == "error" or t == "pyerr":
+            str en = json_get(o, "ename").text
+            str ev = json_get(o, "evalue").text
+            if en != "" or ev != "":
+                res = res + en + ": " + ev + "\n"
+    return res
+
+` Execution count: v4 `execution_count`, v3 `prompt_number`.
+func IpynbCellExec(JsonValue(cell), bool(v3)) -> int:
+    JsonValue e = json_get(cell, v3 ? "prompt_number" : "execution_count")
+    if e.kind != 3 and v3:
+        e = json_get(cell, "execution_count")
+    if e.kind != 3:
+        return 0
+    return json_as_int(e)
+
 ` Jupyter notebook JSON -> our notebook text ("" when it is not an ipynb).
+` nbformat 4 keeps cells at the root; nbformat 3 nests them in worksheets.
 $QML func IpynbToNotebook(str(jtext)) -> str:
     JsonResult r = json_loads(jtext)
     if not r.ok:
@@ -117,28 +229,37 @@ $QML func IpynbToNotebook(str(jtext)) -> str:
     JsonValue root = r.value
     if root.kind != 6:
         return ""
+    array[JsonValue] rawCells
+    bool v3 = false
     JsonValue cellsJson = json_get(root, "cells")
-    if cellsJson.kind != 5:
-        return ""
+    if cellsJson.kind == 5:
+        rawCells = cellsJson.items
+    else:
+        JsonValue worksheets = json_get(root, "worksheets")
+        if worksheets.kind != 5:
+            return ""
+        v3 = true
+        for ws in worksheets.items:
+            if ws.kind != 6:
+                continue
+            JsonValue wcells = json_get(ws, "cells")
+            if wcells.kind != 5:
+                continue
+            for c in wcells.items:
+                rawCells.push_back(c)
     array[NbCell] cells
-    for cell in cellsJson.items:
+    for cell in rawCells:
         if cell.kind != 6:
             continue
-        JsonValue ctype = json_get(cell, "cell_type")
-        str ct = ctype.kind == 4 ? ctype.text : ""
-        NbCell c
-        if ct == "markdown":
-            c.kind = "markdown"
-        else if ct == "code" or ct == "raw":
-            c.kind = "normal"
-            JsonValue meta = json_get(cell, "metadata")
-            if meta.kind == 6:
-                JsonValue k = json_get(meta, "ijr_kind")
-                if k.kind == 4 and (k.text == "main" or k.text == "normal"):
-                    c.kind = k.text
-        else:
+        str kind = IpynbCellKind(cell, v3)
+        if kind == "":
             continue
-        c.code = IpynbSourceText(json_get(cell, "source"))
+        NbCell c
+        c.kind = kind
+        c.code = IpynbCellSource(cell, v3)
+        if kind != "markdown":
+            c.output = IpynbCellOutput(cell, v3)
+            c.exec = IpynbCellExec(cell, v3)
         cells.push_back(c)
     return CellsToNotebook(cells)
 
@@ -146,7 +267,6 @@ $QML func IpynbToNotebook(str(jtext)) -> str:
 $QML func NotebookToIpynb(str(text)) -> str:
     array[NbCell] cells = ParseNotebookCells(text)
     array[JsonValue] jcells
-    array[JsonValue] noOutputs
     for (int ci = 0; ci < cells.size(); ci++):
         NbCell c = cells[ci]
         JsonValue cell = json_object()
@@ -156,11 +276,21 @@ $QML func NotebookToIpynb(str(text)) -> str:
             json_put(cell, "metadata", json_object())
         else:
             json_put(cell, "cell_type", json_string("code"))
-            json_put(cell, "execution_count", json_null())
+            if c.exec > 0:
+                json_put(cell, "execution_count", json_int(c.exec))
+            else:
+                json_put(cell, "execution_count", json_null())
             JsonValue meta = json_object()
             json_put(meta, "ijr_kind", json_string(c.kind))
             json_put(cell, "metadata", meta)
-            json_put(cell, "outputs", json_array(noOutputs))
+            array[JsonValue] outputs
+            if c.output != "":
+                JsonValue stream = json_object()
+                json_put(stream, "name", json_string("stdout"))
+                json_put(stream, "output_type", json_string("stream"))
+                json_put(stream, "text", IpynbSourceLines(c.output))
+                outputs.push_back(stream)
+            json_put(cell, "outputs", json_array(outputs))
         json_put(cell, "source", IpynbSourceLines(c.code))
         jcells.push_back(cell)
 

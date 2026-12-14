@@ -24,15 +24,24 @@ Window {
     property color line: "#232838"
     property string notebookPath: "notebook.ijrnb"
 
-    function addCell(code, kind, note) {
-        cells.append({ "code": code, "output": "", "kind": kind ? kind : "main", "note": note ? note : "" })
+    function addCell(code, kind, note, output, exec) {
+        cells.append({
+            "code": code,
+            "output": output ? output : "",
+            "kind": kind ? kind : "main",
+            "note": note ? note : "",
+            "exec": exec ? exec : 0
+        })
     }
 
     function runCell(i) {
         if (i < 0 || i >= cells.count) return
         var cell = cells.get(i)
         if (cell.kind === "markdown") return
-        cells.setProperty(i, "output", ijr.RunCellAs(cell.code, cell.kind))
+        var out = ijr.RunCellAs(cell.code, cell.kind)
+        cells.setProperty(i, "output", out)
+        var m = /^\[(\d+)\]/.exec(out)
+        if (m) cells.setProperty(i, "exec", parseInt(m[1]))
     }
 
     function checkCell(i) {
@@ -46,12 +55,17 @@ Window {
         for (var i = 0; i < cells.count; i++) runCell(i)
     }
 
-    // Notebook file: cells separated by "---cell--- <kind>" lines.
+    // Notebook file: "---cell--- <kind>[ exec=N]" then the code, optionally
+    // followed by "---out--- <JSON string>" (the saved kernel output).
     function serialize() {
         var parts = []
         for (var i = 0; i < cells.count; i++) {
             var c = cells.get(i)
-            parts.push("---cell--- " + c.kind + "\n" + c.code)
+            var head = "---cell--- " + c.kind
+            if (c.exec > 0) head += " exec=" + c.exec
+            var block = head + "\n" + c.code
+            if (c.output.length > 0) block += "\n---out--- " + JSON.stringify(c.output)
+            parts.push(block)
         }
         return parts.join("\n")
     }
@@ -62,30 +76,40 @@ Window {
         var kind = "normal"
         var legacy = true
         var code = []
+        var output = ""
+        var exec = 0
         var started = false
         for (var i = 0; i < lines.length; i++) {
             var ln = lines[i]
             if (ln.indexOf("---cell---") === 0) {
-                if (started) addLegacyCell(code.join("\n"), kind, legacy)
-                var k = ln.substring(10).trim()
-                legacy = (k === "")        // old separator: no cell kind at all
-                kind = (k === "main" || k === "markdown") ? k : "normal"
+                if (started) addLegacyCell(code.join("\n"), kind, legacy, output, exec)
+                var rest = ln.substring(10).trim()
+                var parts = rest.length > 0 ? rest.split(" ") : []
+                legacy = (parts.length === 0)   // old separator: no cell kind at all
+                kind = (parts.length > 0 && (parts[0] === "main" || parts[0] === "markdown")) ? parts[0] : "normal"
+                exec = 0
+                for (var j = 1; j < parts.length; j++) {
+                    if (parts[j].indexOf("exec=") === 0) exec = parseInt(parts[j].substring(5))
+                }
                 code = []
+                output = ""
                 started = true
+            } else if (started && ln.indexOf("---out--- ") === 0) {
+                try { output = JSON.parse(ln.substring(10)) } catch (e) { code.push(ln) }
             } else {
                 if (!started) started = true   // legacy file: no kind markers
                 code.push(ln)
             }
         }
-        if (started) addLegacyCell(code.join("\n"), kind, legacy)
+        if (started) addLegacyCell(code.join("\n"), kind, legacy, output, exec)
         if (cells.count === 0) addCell("", "main")
     }
 
     // Old notebooks can hold a whole program with its own main(): keep it as
     // a Normal cell and warn instead of silently doing nothing on Run.
-    function addLegacyCell(code, kind, legacy) {
-        if (legacy) addCell(code, "normal", ijr.LegacyNote(code))
-        else addCell(code, kind)
+    function addLegacyCell(code, kind, legacy, output, exec) {
+        if (legacy) addCell(code, "normal", ijr.LegacyNote(code), output, exec)
+        else addCell(code, kind, "", output, exec)
     }
 
     ListModel {
@@ -290,8 +314,8 @@ Window {
                         onTextChanged: if (model.code !== text) { model.code = text; cells.setProperty(index, "note", "") }
                     }
 
-                    // Simple markdown preview: the raw text in a label, no
-                    // headings/links/emphasis rendering.
+                    // Markdown preview: Qt's Text.MarkdownText renders the
+                    // common Markdown subset (headings, emphasis, links, code).
                     Rectangle {
                         visible: model.kind === "markdown"
                         Layout.fillWidth: true
@@ -305,6 +329,7 @@ Window {
                             anchors.fill: parent
                             anchors.margins: 8
                             text: model.code
+                            textFormat: Text.MarkdownText
                             color: "#f0e6c8"
                             font.pixelSize: 14
                             wrapMode: Text.Wrap
