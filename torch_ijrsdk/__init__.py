@@ -75,6 +75,20 @@ lib.ijrsdk_sqrt_f64.argtypes = [PD, PD, ctypes.c_int]
 lib.ijrsdk_sqrt_f64.restype = ctypes.c_int
 lib.ijrsdk_exp_f64.argtypes = [PD, PD, ctypes.c_int]
 lib.ijrsdk_exp_f64.restype = ctypes.c_int
+lib.ijrsdk_neg_f64.argtypes = [PD, PD, ctypes.c_int]
+lib.ijrsdk_neg_f64.restype = ctypes.c_int
+lib.ijrsdk_log_f64.argtypes = [PD, PD, ctypes.c_int]
+lib.ijrsdk_log_f64.restype = ctypes.c_int
+lib.ijrsdk_relu_f64.argtypes = [PD, PD, ctypes.c_int]
+lib.ijrsdk_relu_f64.restype = ctypes.c_int
+lib.ijrsdk_softmax_f64.argtypes = [PD, PD, ctypes.c_int]
+lib.ijrsdk_softmax_f64.restype = ctypes.c_int
+lib.ijrsdk_scale_f64.argtypes = [PD, PD, ctypes.c_int, D]
+lib.ijrsdk_scale_f64.restype = ctypes.c_int
+lib.ijrsdk_dot_f64.argtypes = [PD, PD, ctypes.c_int]
+lib.ijrsdk_dot_f64.restype = ctypes.c_double
+lib.ijrsdk_sum_f64.argtypes = [PD, ctypes.c_int]
+lib.ijrsdk_sum_f64.restype = ctypes.c_double
 lib.ijrsdk_set_backend.argtypes = [ctypes.c_int]
 lib.ijrsdk_set_backend.restype = ctypes.c_int
 lib.ijrsdk_backend.restype = ctypes.c_int
@@ -307,6 +321,54 @@ def exp64(a, n):
     if st != 0:
         raise RuntimeError("ijrsdk_exp_f64 failed: %d" % st)
     return c
+
+
+def neg64(a, n):
+    c = (D * n)()
+    st = lib.ijrsdk_neg_f64(_dptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_neg_f64 failed: %d" % st)
+    return c
+
+
+def log64(a, n):
+    c = (D * n)()
+    st = lib.ijrsdk_log_f64(_dptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_log_f64 failed: %d" % st)
+    return c
+
+
+def relu64(a, n):
+    c = (D * n)()
+    st = lib.ijrsdk_relu_f64(_dptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_relu_f64 failed: %d" % st)
+    return c
+
+
+def softmax64(a, n):
+    c = (D * n)()
+    st = lib.ijrsdk_softmax_f64(_dptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_softmax_f64 failed: %d" % st)
+    return c
+
+
+def scale64(a, n, s):
+    c = (D * n)()
+    st = lib.ijrsdk_scale_f64(_dptr(a), c, n, s)
+    if st != 0:
+        raise RuntimeError("ijrsdk_scale_f64 failed: %d" % st)
+    return c
+
+
+def dot64(a, b, n):
+    return lib.ijrsdk_dot_f64(_dptr(a), _dptr(b), n)
+
+
+def tsum64(a, n):
+    return lib.ijrsdk_sum_f64(_dptr(a), n)
 
 
 # ---- the Torch extension (registered when torch is importable) ----

@@ -267,8 +267,57 @@ def test_float64():
         close("f64 %s" % name, got.cpu(), want, tol=1e-12)
 
     # ops without an f64 bridge export still work (generic fallback)
-    close("f64 log", ad.abs().log().cpu(), a.abs().log(), tol=1e-12)
-    close("f64 neg", (-ad).cpu(), -a, tol=1e-12)
+    close("f64 abs", ad.abs().cpu(), a.abs(), tol=1e-12)
+    close("f64 tanh", ad.tanh().cpu(), a.tanh(), tol=1e-12)
+
+    # the remaining f64 bridge exports route through IjrSDK too
+    n64 = torch.tensor([1.5, -2.0, 0.25], dtype=torch.float64).to("ijrsdk")
+    rd.ROUTE_LOG = []
+    got = -n64
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 neg routed, got %r" % (routes,), "neg" in routes)
+    close("f64 neg value", got.cpu(), -n64.cpu(), tol=1e-12)
+
+    l64 = torch.tensor([1.0, 2.0, 4.0], dtype=torch.float64).to("ijrsdk")
+    rd.ROUTE_LOG = []
+    got = l64.log()
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 log routed, got %r" % (routes,), "log" in routes)
+    close("f64 log value", got.cpu(), torch.log(l64.cpu()), tol=1e-12)
+
+    r64 = torch.tensor([-1.0, 0.5, 2.0], dtype=torch.float64).to("ijrsdk")
+    rd.ROUTE_LOG = []
+    got = r64.relu()
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 relu routed, got %r" % (routes,), "relu" in routes)
+    close("f64 relu value", got.cpu(), torch.relu(r64.cpu()), tol=1e-12)
+
+    rd.ROUTE_LOG = []
+    got = ad.sum()
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 sum routed, got %r" % (routes,), "sum" in routes)
+    check("f64 sum dtype", got.dtype == torch.float64)
+    close("f64 sum value", got.cpu(), a.sum(), tol=1e-12)
+
+    rd.ROUTE_LOG = []
+    got = torch.dot(l64, l64)
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 dot routed, got %r" % (routes,), "dot" in routes)
+    close("f64 dot value", got.cpu(), torch.dot(l64.cpu(), l64.cpu()),
+          tol=1e-12)
+
+    rd.ROUTE_LOG = []
+    got = torch.softmax(l64, 0)
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 softmax routed, got %r" % (routes,), "softmax" in routes)
+    close("f64 softmax value", got.cpu(), torch.softmax(l64.cpu(), 0),
+          tol=1e-12)
 
     # autograd in double precision
     xd = a.detach().clone().to("ijrsdk").requires_grad_(True)

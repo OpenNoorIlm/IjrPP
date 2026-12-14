@@ -256,7 +256,51 @@ $export func ijrsdk_exp_f64(double*(a), double*(c), int(n)) -> int:
     Device64::open().exp(BridgeIn64(a, n), r)
     return BridgeOut64(r, c, n)
 
+` c = -a, n doubles.
+$export func ijrsdk_neg_f64(double*(a), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().neg(BridgeIn64(a, n), r)
+    return BridgeOut64(r, c, n)
+
+` c = log(a), n doubles.
+$export func ijrsdk_log_f64(double*(a), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().log(BridgeIn64(a, n), r)
+    return BridgeOut64(r, c, n)
+
+` c = max(a, 0), n doubles.
+$export func ijrsdk_relu_f64(double*(a), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().relu(BridgeIn64(a, n), r)
+    return BridgeOut64(r, c, n)
+
+` c = softmax(a), n doubles.
+$export func ijrsdk_softmax_f64(double*(a), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r = Device64::open().softmax(BridgeIn64(a, n))
+    return BridgeOut64(r, c, n)
+
+` c = s * a, n doubles.
+$export func ijrsdk_scale_f64(double*(a), double*(c), int(n), double(s)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().scale(BridgeIn64(a, n), s, r)
+    return BridgeOut64(r, c, n)
+
+` Dot product of a and b (n doubles each).
+$export func ijrsdk_dot_f64(double*(a), double*(b), int(n)) -> double:
+    return Device64::open().dot(BridgeIn64(a, n), BridgeIn64(b, n))
+
+` Sum of a (n doubles).
+$export func ijrsdk_sum_f64(double*(a), int(n)) -> double:
+    return Device64::open().sum(BridgeIn64(a, n))
+
 ` ABI version: bump when the exported signatures change.
 ` 2 added the *_f64 entry points (double buffers) next to the f32 ones.
+` 3 added the remaining *_f64 entry points (neg, log, relu, softmax, scale,
+`   dot, sum).
 $export func ijrsdk_abi_version() -> int:
-    return 2
+    return 3

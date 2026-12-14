@@ -172,6 +172,26 @@ def main():
     if close("sqrt f64", torch.ops.torch_ijrsdk.sqrt(sq64), torch.sqrt(sq64), T, T) != 0: return 56
     e64 = torch.tensor([0.0, 1.0, -1.0], dtype=torch.float64)
     if close("exp f64", torch.ops.torch_ijrsdk.exp(e64), torch.exp(e64), T, T) != 0: return 57
+    n64 = torch.tensor([1.5, -2.0, 0.25], dtype=torch.float64)
+    if close("neg f64", torch.ops.torch_ijrsdk.neg(n64), -n64, T, T) != 0: return 60
+    l64 = torch.tensor([1.0, 2.0, 4.0], dtype=torch.float64)
+    if close("log f64", torch.ops.torch_ijrsdk.log(l64), torch.log(l64), T, T) != 0: return 61
+    r64 = torch.tensor([-1.0, 0.5, 2.0], dtype=torch.float64)
+    if close("relu f64", torch.ops.torch_ijrsdk.relu(r64), torch.relu(r64), T, T) != 0: return 62
+    if close("scale f64", torch.ops.torch_ijrsdk.scale(r64, 3.0), r64 * 3.0, T, T) != 0: return 63
+    sm64 = torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64)
+    if close("softmax f64", torch.ops.torch_ijrsdk.softmax(sm64),
+             torch.softmax(sm64, 0), T, T) != 0: return 64
+    d1_64 = torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64)
+    d2_64 = torch.tensor([4.0, 5.0, 6.0], dtype=torch.float64)
+    if close("dot f64", torch.ops.torch_ijrsdk.dot(d1_64, d2_64),
+             torch.dot(d1_64, d2_64), T, T) != 0: return 65
+    m64 = torch.arange(6.0, dtype=torch.float64).reshape(2, 3)
+    if close("sum f64", torch.ops.torch_ijrsdk.sum(m64), m64.sum(), T, T) != 0: return 66
+    r64g = torch.tensor([1.0, -2.0, 3.0], dtype=torch.float64, requires_grad=True)
+    torch.ops.torch_ijrsdk.relu(r64g).sum().backward()
+    if not torch.equal(r64g.grad,
+                       torch.tensor([1.0, 0.0, 1.0], dtype=torch.float64)): return 67
 
     # autograd in double precision
     x64 = a.double().requires_grad_(True)
@@ -191,7 +211,7 @@ def main():
         pass
     # ... and an op without an f64 kernel still refuses float64
     try:
-        torch.ops.torch_ijrsdk.relu(torch.ones(3, dtype=torch.float64))
+        torch.ops.torch_ijrsdk.abs(torch.ones(3, dtype=torch.float64))
         return 31
     except TypeError:
         pass

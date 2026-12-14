@@ -265,11 +265,8 @@ def _fallback(op, *args, **kwargs):
 # The bridge exports f64 entry points for these ops (ABI 2); the rest are
 # float32 only and fall back to the generic path for double tensors.
 _F64_BINARY = {"ijrsdk_vecadd", "ijrsdk_mul", "ijrsdk_sub", "ijrsdk_div"}
-_F64_UNARY = {"ijrsdk_sqrt", "ijrsdk_exp"}
-
-
-def _float32(*ts):
-    return all(t.dtype == torch.float32 for t in ts)
+_F64_UNARY = {"ijrsdk_sqrt", "ijrsdk_exp", "ijrsdk_neg", "ijrsdk_log",
+              "ijrsdk_relu"}
 
 
 def _same_float_dtype(*ts):
@@ -375,10 +372,12 @@ def _mul(a, b):
 
 
 def _sum(a, dtype=None):
-    if _float32(a) and (dtype is None or dtype == torch.float32) and a.numel() > 0:
+    if _same_float_dtype(a) and (dtype is None or dtype == a.dtype) \
+            and a.numel() > 0:
         a = a.contiguous()
-        value = _ijr().lib.ijrsdk_sum(_ptr(a), a.numel())
-        out = torch.empty((), dtype=torch.float32, device=a.device)
+        func = "ijrsdk_sum_f64" if a.dtype == torch.float64 else "ijrsdk_sum"
+        value = getattr(_ijr().lib, func)(_ptr(a), a.numel())
+        out = torch.empty((), dtype=a.dtype, device=a.device)
         _cpu_alias(out)[()] = value
         _log("sum")
         return out
@@ -386,11 +385,13 @@ def _sum(a, dtype=None):
 
 
 def _softmax(a, dim, half_to_float=False):
-    if (not half_to_float and _float32(a) and a.dim() == 1
+    if (not half_to_float and _same_float_dtype(a) and a.dim() == 1
             and dim in (0, -1) and a.numel() > 0):
         a = a.contiguous()
         out = torch.empty_like(a)
-        _status(_ijr().lib.ijrsdk_softmax(_ptr(a), _ptr(out), a.numel()),
+        func = "ijrsdk_softmax_f64" if a.dtype == torch.float64 \
+            else "ijrsdk_softmax"
+        _status(getattr(_ijr().lib, func)(_ptr(a), _ptr(out), a.numel()),
                 "softmax")
         _log("softmax")
         return out
@@ -398,10 +399,12 @@ def _softmax(a, dim, half_to_float=False):
 
 
 def _dot(a, b):
-    if _float32(a, b) and a.dim() == 1 and b.dim() == 1 and a.numel() == b.numel() and a.numel() > 0:
+    if _same_float_dtype(a, b) and a.dim() == 1 and b.dim() == 1 \
+            and a.numel() == b.numel() and a.numel() > 0:
         a, b = a.contiguous(), b.contiguous()
-        value = _ijr().lib.ijrsdk_dot(_ptr(a), _ptr(b), a.numel())
-        out = torch.empty((), dtype=torch.float32, device=a.device)
+        func = "ijrsdk_dot_f64" if a.dtype == torch.float64 else "ijrsdk_dot"
+        value = getattr(_ijr().lib, func)(_ptr(a), _ptr(b), a.numel())
+        out = torch.empty((), dtype=a.dtype, device=a.device)
         _cpu_alias(out)[()] = value
         _log("dot")
         return out

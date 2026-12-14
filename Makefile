@@ -345,16 +345,17 @@ torchsdk-bridge: ijr-compile sdk/gen_kernels.ijr
 	python3 -m torch_ijrsdk.test_bridge; \
 	echo "BRIDGE OK"
 
-# The Torch-side ops (needs PyTorch; a .venv with torch is used if present).
+# The Python used by the torch targets: TORCH_PYTHON, a local .venv, or python3.
+TORCH_PY = $(or $(TORCH_PYTHON),$(if $(wildcard .venv/bin/python),.venv/bin/python,python3))
+
+# The Torch-side ops (needs PyTorch).
 torch-ext-test: torchsdk-bridge
-	@set -e; if [ -x .venv/bin/python ]; then .venv/bin/python -m torch_ijrsdk.test_torch_ext; \
-	else python3 -m torch_ijrsdk.test_torch_ext; fi; \
+	@set -e; $(TORCH_PY) -m torch_ijrsdk.test_torch_ext; \
 	echo "TORCH EXT OK"
 
 # The pure-Python ijrsdk device (wrapper subclass over CPU storage).
 torch-device-test: torchsdk-bridge
-	@set -e; if [ -x .venv/bin/python ]; then .venv/bin/python -m torch_ijrsdk.test_device; \
-	else python3 -m torch_ijrsdk.test_device; fi; \
+	@set -e; $(TORCH_PY) -m torch_ijrsdk.test_device; \
 	echo "TORCH DEVICE OK"
 
 # The Torch-style prototype written entirely in Ijr (fast tests).
@@ -439,7 +440,5 @@ kernel-test: ijr-compile
 	echo "$$out" | grep -q "s_endpgm"; \
 	echo "KERNEL LOWERING OK"
 torch-real-device-test: torchsdk-bridge
-	@set -e; py=$${TORCH_PYTHON:-}; \
-	if [ -z "$$py" ]; then if [ -x .venv/bin/python ]; then py=.venv/bin/python; else py=python3; fi; fi; \
-	$$py -m torch_ijrsdk.test_real_device; \
+	@set -e; $(TORCH_PY) -m torch_ijrsdk.test_real_device; \
 	echo "TORCH REAL DEVICE OK"

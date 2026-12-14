@@ -202,10 +202,14 @@ class IjrLog(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
-        _f32(a)
+        dt = _dtype(a)
         import torch_ijrsdk as ti
         ctx.save_for_backward(a)
-        return _flat(ti.log(a.contiguous(), a.numel()), a.shape)
+        if dt == torch.float64:
+            c = ti.log64(a.contiguous(), a.numel())
+        else:
+            c = ti.log(a.contiguous(), a.numel())
+        return _flat(c, a.shape, dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -218,9 +222,13 @@ class IjrNeg(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
-        _f32(a)
+        dt = _dtype(a)
         import torch_ijrsdk as ti
-        return _flat(ti.neg(a.contiguous(), a.numel()), a.shape)
+        if dt == torch.float64:
+            c = ti.neg64(a.contiguous(), a.numel())
+        else:
+            c = ti.neg(a.contiguous(), a.numel())
+        return _flat(c, a.shape, dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -253,17 +261,20 @@ class IjrRelu(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
-        _f32(a)
+        dt = _dtype(a)
         import torch_ijrsdk as ti
-        c = ti.relu(a.contiguous(), a.numel())
-        y = _flat(c, a.shape)
+        if dt == torch.float64:
+            c = ti.relu64(a.contiguous(), a.numel())
+        else:
+            c = ti.relu(a.contiguous(), a.numel())
+        y = _flat(c, a.shape, dt)
         ctx.save_for_backward(y)
         return y
 
     @staticmethod
     def backward(ctx, g):
         (y,) = ctx.saved_tensors
-        return g * (y > 0).float()
+        return g * (y > 0).to(y.dtype)
 
 
 class IjrAbs(torch.autograd.Function):
@@ -365,11 +376,14 @@ class IjrScale(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, s):
-        _f32(a)
+        dt = _dtype(a)
         import torch_ijrsdk as ti
-        c = ti.scale(a.contiguous(), a.numel(), float(s))
+        if dt == torch.float64:
+            c = ti.scale64(a.contiguous(), a.numel(), float(s))
+        else:
+            c = ti.scale(a.contiguous(), a.numel(), float(s))
         ctx.s = float(s)
-        return _flat(c, a.shape)
+        return _flat(c, a.shape, dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -381,11 +395,14 @@ class IjrSoftmax(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
-        _f32(a)
+        dt = _dtype(a)
         import torch_ijrsdk as ti
         n = a.numel()
-        c = ti.softmax(a.contiguous(), n)
-        y = torch.frombuffer(c, dtype=torch.float32).reshape(a.shape).clone()
+        if dt == torch.float64:
+            c = ti.softmax64(a.contiguous(), n)
+        else:
+            c = ti.softmax(a.contiguous(), n)
+        y = _flat(c, a.shape, dt)
         ctx.save_for_backward(y)
         return y
 
@@ -401,11 +418,14 @@ class IjrDot(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
-        _f32(a, b)
+        dt = _dtype(a, b)
         import torch_ijrsdk as ti
         ctx.save_for_backward(a, b)
-        return torch.tensor(ti.dot(a.contiguous(), b.contiguous(), a.numel()),
-                            dtype=torch.float32)
+        if dt == torch.float64:
+            value = ti.dot64(a.contiguous(), b.contiguous(), a.numel())
+        else:
+            value = ti.dot(a.contiguous(), b.contiguous(), a.numel())
+        return torch.tensor(value, dtype=dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -418,10 +438,14 @@ class IjrSum(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
-        _f32(a)
+        dt = _dtype(a)
         import torch_ijrsdk as ti
         ctx.input_shape = a.shape
-        return torch.tensor(ti.tsum(a.contiguous(), a.numel()), dtype=torch.float32)
+        if dt == torch.float64:
+            value = ti.tsum64(a.contiguous(), a.numel())
+        else:
+            value = ti.tsum(a.contiguous(), a.numel())
+        return torch.tensor(value, dtype=dt)
 
     @staticmethod
     def backward(ctx, g):

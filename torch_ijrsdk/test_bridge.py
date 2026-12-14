@@ -46,6 +46,13 @@ def main():
     if check("div64", ti.div64(ad, ad, 4), [1.0, 1.0, 1.0, 1.0], 0.000000000001) != 0: return 18
     if check("sqrt64", ti.sqrt64((D * 2)(4.0, 9.0), 2), [2.0, 3.0], 0.000000000001) != 0: return 19
     if check("exp64", ti.exp64((D * 2)(0.0, 1.0), 2), [1.0, 2.718281828459045], 0.000000000001) != 0: return 20
+    if check("neg64", ti.neg64(ad, 4), [-1.0, -2.0, -3.0, -4.0], 0.000000000001) != 0: return 21
+    if check("log64", ti.log64((D * 2)(1.0, 2.718281828459045), 2), [0.0, 1.0], 0.000000000001) != 0: return 22
+    if check("relu64", ti.relu64((D * 3)(-1.0, 0.5, 2.0), 3), [0.0, 0.5, 2.0], 0.000000000001) != 0: return 23
+    if check("scale64", ti.scale64(ad, 4, 2.0), [2.0, 4.0, 6.0, 8.0], 0.000000000001) != 0: return 24
+    if check("softmax64", ti.softmax64((D * 2)(0.0, 0.0), 2), [0.5, 0.5], 0.000000000001) != 0: return 25
+    if abs(ti.dot64(ad, ad, 4) - 30.0) > 0.000000000001: return 26
+    if abs(ti.tsum64(ad, 4) - 10.0) > 0.000000000001: return 27
     # the AMD GPU backend, when this machine has the device
     if ti.set_backend(1) == 0:
         try:

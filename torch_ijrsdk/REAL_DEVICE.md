@@ -56,17 +56,23 @@ for the ops of `torch_ext.py`:
 | `div` | `div.Tensor` | `ijrsdk_div` / `ijrsdk_div_f64` |
 | `sqrt` | `sqrt` | `ijrsdk_sqrt` / `ijrsdk_sqrt_f64` |
 | `exp` | `exp` | `ijrsdk_exp` / `ijrsdk_exp_f64` |
-| `neg` | `neg` | `ijrsdk_neg` (f32 only) |
-| `relu` | `relu` | `ijrsdk_relu` (f32 only) |
-| `log` | `log` | `ijrsdk_log` (f32 only) |
-| `sum` | `sum` | `ijrsdk_sum` (f32 only) |
-| `softmax` | `_softmax` | `ijrsdk_softmax` (f32 only) |
-| `dot` | `dot` | `ijrsdk_dot` (f32 only) |
+| `neg` | `neg` | `ijrsdk_neg` / `ijrsdk_neg_f64` |
+| `relu` | `relu` | `ijrsdk_relu` / `ijrsdk_relu_f64` |
+| `log` | `log` | `ijrsdk_log` / `ijrsdk_log_f64` |
+| `sum` | `sum` | `ijrsdk_sum` / `ijrsdk_sum_f64` |
+| `softmax` | `_softmax` | `ijrsdk_softmax` / `ijrsdk_softmax_f64` |
+| `dot` | `dot` | `ijrsdk_dot` / `ijrsdk_dot_f64` |
 
 `scale` has no aten equivalent and stays a `torch.ops.torch_ijrsdk` op.
 `matmul` and `softmax.int` are CompositeImplicitAutograd and are deliberately
 not overridden: their decomposition *is* their autograd formula, so the
 IjrSDK routing lives on their primitives (`mm`, `mv`, `_softmax`).
+
+The bridge exports f64 entry points for every op above (`*_f64`, ABI 3), so
+float64 tensors are routed through IjrSDK exactly like float32 ones.  The
+remaining bridge ops (`abs`, `max`, `min`, `tanh`, `sigmoid`) have no f64
+export yet and stay float32-only; float64 tensors still work for them through
+the generic fallback.
 
 The kernels write straight into the device tensor's memory (the pointers go to
 `libijrsdk.so`), and autograd is the normal PyTorch autograd above them - the
@@ -98,8 +104,8 @@ ok  test_copy_from_and_resize  # device tensor resized and filled from cpu, and 
 ok  test_resize          # same-shape resize_ keeps strides, new shape is contiguous
 ok  test_device_rng      # device generator: seed, state round-trip, independence
                          #   from CPU RNG, explicit torch.Generator(device="ijrsdk")
-ok  test_float64         # f64 mm/add routed to *_f64, other ops fall back,
-                         #   always correct values, f64 autograd
+ok  test_float64         # every bridge op with an f64 export routed to *_f64
+                         #   (ROUTE_LOG), correct values, f64 autograd
 ```
 
 Beyond the test: `nn.Linear` forward/backward, SGD and Adam updates match the
@@ -139,9 +145,10 @@ runs the CPU kernel.  When converting results back:
 * **A native kernel set.**  Unregistered aten ops go through the CPU-alias
   fallback (correct values, but it copies).
 * **f64 acceleration.**  The bridge's `*_f64` entry points run on the CPU
-  `Device64` kernels (IjrSDK's AMD backend is 32-bit float only), so double
-  tensors are correct but not GPU-accelerated.  Only 7 ops have f64 exports;
-  the others use the generic fallback.
+  `Device64` kernels (IjrSDK's AMD backend for f64 is being brought up
+  separately), so double tensors are correct but not GPU-accelerated.  Every
+  Device64 op has an f64 export now; `abs`, `max`, `min`, `tanh` and `sigmoid`
+  are the bridge ops without one and use the generic fallback in f64.
 * **`torch.manual_seed` does not seed the device** (use
   `torch.ijrsdk.manual_seed_all`); the device RNG engine is host-side.
 * **Non-contiguous random fills** (`uniform_`/`normal_` on a non-contiguous
