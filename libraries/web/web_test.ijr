@@ -1,11 +1,8 @@
-` web framework tests: parsing, routing, response formatting, then a real
-` end-to-end request against a server running in a $thread.
+` web framework tests: parsing, routing, response formatting, URL coding,
+` keep-alive, HEAD/OPTIONS, chunked bodies, middleware, then real end-to-end
+` requests against a server running in a $thread.
+` No C header imports here on purpose: ijr::web brings its own.
 import ijr::web
-import c::sys::socket <h>
-import c::netinet::in <h>
-import c::arpa::inet <h>
-import c::unistd <h>
-import c::stdlib <h>
 
 func HandleHome(HttpRequest(req)) -> HttpResponse:
     return web_text("home")
@@ -16,18 +13,31 @@ func HandleUser(HttpRequest(req)) -> HttpResponse:
 func HandleEcho(HttpRequest(req)) -> HttpResponse:
     return web_text("echo:" + req.body)
 
-` GET path from the loopback server; returns the raw response ("" on error).
-func HttpGet(int(port), str(path)) -> str:
+func HandlePing(HttpRequest(req)) -> HttpResponse:
+    return web_text("pong")
+
+` Pre-handler: 401 for /admin, status 0 (continue) everywhere else.
+func GuardAdmin(HttpRequest(req)) -> HttpResponse:
+    if web_starts_with(req.path, "/admin"):
+        return web_status(401, "401 Unauthorized")
+    HttpResponse pass
+    pass.status = 0
+    return pass
+
+` Open a TCP connection to the loopback server, -1 on failure.
+func Connect(int(port)) -> int:
     int fd = socket(AF_INET, SOCK_STREAM, 0)
-    if fd < 0: return ""
+    if fd < 0: return -1
     sockaddr_in addr = web_sockaddr("127.0.0.1", port)
     void* ap = &addr
     sockaddr* sa = ap
     if connect(fd, sa, sizeof(sockaddr_in)) != 0:
         close(fd)
-        return ""
-    str req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
-    send(fd, req.c_str(), req.size(), 0)
+        return -1
+    return fd
+
+` Read until the peer closes the connection.
+func ReadAll(int(fd)) -> str:
     char* buf = malloc(8192)
     str resp = ""
     int n = recv(fd, buf, 8192, 0)
@@ -35,6 +45,40 @@ func HttpGet(int(port), str(path)) -> str:
         resp.append(buf, n)
         n = recv(fd, buf, 8192, 0)
     free(buf)
+    return resp
+
+` Read one Content-Length framed response, keeping leftovers in pending.
+func ReadResponse(int(fd), ref str(pending)) -> str:
+    while true:
+        int sep = web_find(pending, "\r\n\r\n")
+        if sep >= 0:
+            int want = 0
+            str head = web_lower(pending.substr(0, sep))
+            int cl = web_find(head, "content-length:")
+            if cl >= 0:
+                int eol = web_find_from(head, "\r\n", cl)
+                if eol < 0: eol = head.size()
+                want = web_to_int(head.substr(cl + 15, eol - cl - 15))
+            if pending.size() >= sep + 4 + want:
+                str resp = pending.substr(0, sep + 4 + want)
+                pending = pending.substr(sep + 4 + want, pending.size() - (sep + 4 + want))
+                return resp
+        char* buf = malloc(8192)
+        int n = recv(fd, buf, 8192, 0)
+        if n > 0: pending.append(buf, n)
+        free(buf)
+        if n <= 0:
+            str resp = pending
+            pending = ""
+            return resp
+
+` GET path, reading until close (sends Connection: close).
+func HttpGet(int(port), str(path)) -> str:
+    int fd = Connect(port)
+    if fd < 0: return ""
+    str req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    web_send(fd, req)
+    str resp = ReadAll(fd)
     close(fd)
     return resp
 
@@ -118,7 +162,73 @@ func main() -> int:
     if web_find(cf, "X-Custom: no") < 0: return 36
     if web_find(cf, "X-Custom: yes") >= 0: return 37
 
-    ` ---- end to end: server in a thread, real socket client ----
+    ` ---- percent-decoding and encoding ----
+    if web_url_decode("a%20b") != "a b": return 60
+    if web_url_decode("a+b") != "a+b": return 61
+    if web_url_decode("a+b", true) != "a b": return 62
+    if web_url_encode("a b") != "a%20b": return 63
+    str enc = web_url_encode("x y&z=1/?")
+    if web_url_decode(enc) != "x y&z=1/?": return 64
+    if web_url_decode("%zz") != "%zz": return 65
+    HttpRequest pdec = web_parse_request("GET /user/a%20b?q=1%202 HTTP/1.1\r\n\r\n")
+    if pdec.path != "/user/a b": return 66
+    if web_query_param(pdec, "q") != "1 2": return 67
+    HttpRequest pplus = web_parse_request("GET /?q=a+b HTTP/1.1\r\n\r\n")
+    if web_query_param(pplus, "q") != "a b": return 68
+
+    ` ---- chunked request bodies ----
+    HttpRequest ch = web_parse_request("POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwiki\r\n5\r\npedia\r\n0\r\n\r\n")
+    if ch.body != "wikipedia": return 69
+    HttpRequest cx = web_parse_request("POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4;ext=1\r\nwiki\r\n0\r\n\r\n")
+    if cx.body != "wiki": return 70
+    if not web_is_chunked(ch): return 71
+    if web_is_chunked(req): return 72
+
+    ` ---- keep-alive decision ----
+    HttpRequest ka1 = web_parse_request("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    if not ka1.keep_alive: return 73
+    HttpRequest ka2 = web_parse_request("GET / HTTP/1.1\r\nConnection: close\r\n\r\n")
+    if ka2.keep_alive: return 74
+    HttpRequest ka3 = web_parse_request("GET / HTTP/1.0\r\n\r\n")
+    if ka3.keep_alive: return 75
+    HttpRequest ka4 = web_parse_request("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
+    if not ka4.keep_alive: return 76
+
+    ` ---- HEAD and OPTIONS ----
+    HttpRequest hd = web_parse_request("HEAD / HTTP/1.1\r\n\r\n")
+    HttpResponse rhd = web_dispatch(router, hd)
+    if rhd.status != 200 or rhd.body != "home": return 77
+    str hf = web_format_head(rhd)
+    if web_find(hf, "Content-Length: 4") < 0: return 78
+    if not web_ends_with(hf, "\r\n\r\n"): return 79
+
+    HttpRequest op = web_parse_request("OPTIONS /user/5 HTTP/1.1\r\n\r\n")
+    HttpResponse rop = web_dispatch(router, op)
+    if rop.status != 204: return 80
+    str allow = web_response_header(rop, "Allow")
+    if web_find(allow, "GET") < 0: return 81
+    if web_find(allow, "OPTIONS") < 0: return 82
+    if web_find(web_format_response(rop), "Allow:") < 0: return 83
+    if not web_ends_with(web_format_response(rop), "\r\n\r\n"): return 84
+
+    web_route(router, "OPTIONS", "/ping", HandlePing)
+    HttpRequest op2 = web_parse_request("OPTIONS /ping HTTP/1.1\r\n\r\n")
+    HttpResponse rop2 = web_dispatch(router, op2)
+    if rop2.status != 200 or rop2.body != "pong": return 85
+
+    ` ---- middleware-style pre-handler ----
+    Router guarded
+    web_before(guarded, GuardAdmin)
+    web_route(guarded, "GET", "/", HandleHome)
+    web_route(guarded, "GET", "/admin/panel", HandleHome)
+    HttpRequest ga = web_parse_request("GET /admin/panel HTTP/1.1\r\n\r\n")
+    HttpResponse rga = web_dispatch(guarded, ga)
+    if rga.status != 401: return 86
+    HttpRequest gp = web_parse_request("GET / HTTP/1.1\r\n\r\n")
+    HttpResponse rgp = web_dispatch(guarded, gp)
+    if rgp.status != 200 or rgp.body != "home": return 87
+
+    ` ---- end to end 1: one request, real socket ----
     Server srv
     int bound = -1
     for (int p = 8137; p < 8160; p++):
@@ -138,6 +248,64 @@ func main() -> int:
     if srv.requests != 1: return 53
     if srv.listen_fd != -1: return 54
     if srv.running != 0: return 55
+
+    ` ---- end to end 2: keep-alive, HEAD, OPTIONS, chunked, timeout ----
+    Server srv2
+    int bound2 = -1
+    for (int p = 8140; p < 8170; p++):
+        srv2.port = p
+        if web_bind(&srv2) == 0:
+            bound2 = p
+            break
+    if bound2 < 0: return 90
+    srv2.timeout_ms = 300
+    web_route(srv2.router, "GET", "/", HandleHome)
+    web_route(srv2.router, "GET", "/user/:id", HandleUser)
+    web_route(srv2.router, "POST", "/echo", HandleEcho)
+    $thread srv_thread = web_run(&srv2)
+
+    ` two requests over one keep-alive connection
+    int fd1 = Connect(srv2.port)
+    str pend = ""
+    web_send(fd1, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    str k1 = ReadResponse(fd1, pend)
+    web_send(fd1, "GET /user/9 HTTP/1.1\r\nHost: x\r\n\r\n")
+    str k2 = ReadResponse(fd1, pend)
+    close(fd1)
+
+    ` HEAD: headers only, Content-Length of the would-be body
+    int fd2 = Connect(srv2.port)
+    web_send(fd2, "HEAD / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    str h = ReadAll(fd2)
+
+    ` OPTIONS: automatic Allow
+    int fd3 = Connect(srv2.port)
+    web_send(fd3, "OPTIONS /user/5 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    str o = ReadAll(fd3)
+
+    ` chunked request body
+    int fd4 = Connect(srv2.port)
+    web_send(fd4, "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nwiki\r\n5\r\npedia\r\n0\r\n\r\n")
+    str c = ReadAll(fd4)
+
+    ` stalled client: the 300 ms recv timeout must unblock the accept loop
+    int stalled = Connect(srv2.port)
+    str z = HttpGet(srv2.port, "/")
+    close(stalled)
+
+    web_stop(&srv2)
+    $join srv_thread
+
+    if web_find(k1, "HTTP/1.1 200 OK") != 0: return 91
+    if web_find(k1, "Connection: keep-alive") < 0: return 92
+    if web_find(k2, "user 9") < 0: return 93
+    if web_find(h, "HTTP/1.1 200 OK") != 0: return 94
+    if web_find(h, "Content-Length: 4") < 0: return 95
+    if not web_ends_with(h, "\r\n\r\n"): return 96
+    if web_find(o, "HTTP/1.1 204") != 0: return 97
+    if web_find(o, "Allow:") < 0: return 98
+    if web_find(c, "echo:wikipedia") < 0: return 99
+    if web_find(z, "home") < 0: return 100
 
     printl("web ok")
     return 0

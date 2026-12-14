@@ -1,0 +1,49 @@
+` web_app.ijr - a tiny demo for ijr::web. Build and run:
+`   ./ijr-compile libraries/web/web_app.ijr -o /tmp/web_app && /tmp/web_app
+`   /tmp/web_app 9000        ` any port, 8080 by default
+` then, from another terminal:
+`   curl http://127.0.0.1:8080/
+`   curl http://127.0.0.1:8080/json
+`   curl http://127.0.0.1:8080/user/42
+`   curl -d 'hello' http://127.0.0.1:8080/echo
+`   curl -I http://127.0.0.1:8080/               ` HEAD: headers only
+`   curl -i -X OPTIONS http://127.0.0.1:8080/user/42
+import ijr::web
+
+` Pre-handler (middleware): log every request, then continue.
+func LogRequest(HttpRequest(req)) -> HttpResponse:
+    printl(req.method, " ", req.path)
+    HttpResponse pass
+    pass.status = 0
+    return pass
+
+func Home(HttpRequest(req)) -> HttpResponse:
+    return web_text("Hello from Ijr++ web!")
+
+func Json(HttpRequest(req)) -> HttpResponse:
+    return web_json("{\"ok\": true, \"lang\": \"Ijr++\"}")
+
+func User(HttpRequest(req)) -> HttpResponse:
+    return web_text("user " + web_param(req, "id"))
+
+func Echo(HttpRequest(req)) -> HttpResponse:
+    return web_text("echo:" + req.body)
+
+func main(args : array[str]) -> int:
+    int port = 8080
+    if args.size() > 0: port = web_to_int(args[0])
+
+    Server srv
+    srv.port = port
+    web_before(srv.router, LogRequest)
+    web_route(srv.router, "GET", "/", Home)
+    web_route(srv.router, "GET", "/json", Json)
+    web_route(srv.router, "GET", "/user/:id", User)
+    web_route(srv.router, "POST", "/echo", Echo)
+
+    if web_bind(&srv) != 0:
+        printl("cannot bind ", srv.host, ":", srv.port)
+        return 1
+    printl("listening on http://", srv.host, ":", srv.port)
+    web_run(&srv)
+    return 0
