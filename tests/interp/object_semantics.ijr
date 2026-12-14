@@ -119,5 +119,22 @@ func main() -> int:
     fromArr.n = 50
     if cs[0].n != 1: return 24
 
+    ` 25-26: assigning one pointer variable to another aliases the pointee
+    Node* n4 = new Node()
+    Node* n5 = new Node()
+    n5 = n4
+    n5->&value = 9
+    if n4->&value != 9: return 25
+    if n5->&value != 9: return 26
+
+    ` 27-28: array[T*] elements store the pointer, not a copy of the pointee
+    array[Node*] ptrs
+    Node* n6 = new Node()
+    ptrs.push_back(n6)
+    n6->&value = 10
+    if ptrs[0]->&value != 10: return 27
+    ptrs[0]->&value = 11
+    if n6->&value != 11: return 28
+
     printl("object semantics ok")
     return 0

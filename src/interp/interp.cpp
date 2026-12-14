@@ -49,6 +49,12 @@ struct Value {
     std::shared_ptr<Object> obj;
     std::shared_ptr<FuncVal> fn;
     Cell ref;   // VK::Ref: a pointer to a variable cell (&x)
+    // This value is a pointer (or reference) to its payload, not the payload
+    // itself: storing it into another location copies the address, so the two
+    // locations keep aliasing the same object. Set wherever a value is stored
+    // in a pointer-typed spot (declaration, parameter, field, element, return)
+    // and cleared by dereference. Values that are not pointers never carry it.
+    bool ptr = false;
 };
 
 struct Env {
@@ -262,6 +268,9 @@ struct InterpImpl {
 
     Value cloneValue(const Value& v, int depth = 0) {
         if (depth > 4096) return v;   // pathological nesting: stop copying
+        // A pointer value aliases its pointee: copying the pointer must not
+        // copy the object it points at (that is what a dereference is for).
+        if (v.ptr) return v;
         if (v.k == VK::Array && v.arr) {
             auto it = cloning.find(v.arr.get());
             if (it != cloning.end()) return it->second;
@@ -512,6 +521,7 @@ struct InterpImpl {
         // $SIMD bindings keep their vector layout; everything else is stored
         // by value like the compiled backend.
         bool aliases = v.is_simd || v.type.pointer || dynamic_cast<const RefDecl*>(&v) != nullptr;
+        if (v.type.pointer) val.ptr = true;   // the cell now holds a pointer
         env->declare(v.name, aliases ? val : cloneValue(val));
         return mkNull();
     }
@@ -606,7 +616,7 @@ struct InterpImpl {
                     Value v = ai < args.size() ? args[ai] : (p.default_value ? eval(*p.default_value, env) : defaultForType(p.type));
                     if (ai < args.size() || !p.default_value) ai++;
                     if (p.is_ref && v.k == VK::Ref && v.ref) env->vars[g] = v.ref;
-                    else if (p.type.pointer) env->declare(g, v);
+                    else if (p.type.pointer) { v.ptr = true; env->declare(g, v); }
                     else env->declare(g, cloneValue(v));
                 }
                 continue;
@@ -614,7 +624,8 @@ struct InterpImpl {
             if (p.is_variadic) {
                 Value rest = mkArray();
                 while (ai < args.size()) {
-                    rest.arr->push_back(p.type.pointer ? args[ai] : cloneValue(args[ai]));
+                    if (p.type.pointer) { args[ai].ptr = true; rest.arr->push_back(args[ai]); }
+                    else rest.arr->push_back(cloneValue(args[ai]));
                     ai++;
                 }
                 env->declare(p.name, rest);
@@ -627,6 +638,7 @@ struct InterpImpl {
             if (p.is_ref && v.k == VK::Ref && v.ref) {
                 env->vars[p.name] = v.ref;   // alias the caller's variable
             } else if (p.type.pointer) {
+                v.ptr = true;
                 env->declare(p.name, v);    // pointer: alias the pointee
             } else {
                 env->declare(p.name, cloneValue(v));
@@ -636,7 +648,8 @@ struct InterpImpl {
         try {
             execBlock(f.body, env);
         } catch (ReturnSig& r) {
-            return f.ret.pointer ? r.v : cloneValue(r.v);
+            if (f.ret.pointer) { Value v = r.v; v.ptr = true; return v; }
+            return cloneValue(r.v);
         } catch (RuntimeErr& err) {
             // @Risk Try propagates (an `else` arm can catch it);
             // @Risk Except converts it into an error value.
@@ -647,7 +660,8 @@ struct InterpImpl {
             Value tup = mkArray();
             for (auto& nr : f.named_rets) {
                 Value rv = *env->find(nr.name);
-                tup.arr->push_back(nr.type.pointer ? rv : cloneValue(rv));
+                if (nr.type.pointer) { rv.ptr = true; tup.arr->push_back(rv); }
+                else tup.arr->push_back(cloneValue(rv));
             }
             return tup;
         }
@@ -705,7 +719,8 @@ struct InterpImpl {
                 if (f->init) {
                     auto e = std::make_shared<Env>();
                     Value iv = eval(*f->init, e);
-                    *c = f->type.pointer ? iv : cloneValue(iv);
+                    if (f->type.pointer) { iv.ptr = true; *c = iv; }
+                    else *c = cloneValue(iv);
                 }
                 else *c = defaultForType(f->type);
                 o->fields[f->name] = c;
@@ -749,13 +764,15 @@ struct InterpImpl {
                 for (auto& g : p.group) {
                     if (ai < args.size()) {
                         Value av = args[ai++];
-                        *o->field(g) = p.type.pointer ? av : cloneValue(av);
+                        if (p.type.pointer) { av.ptr = true; *o->field(g) = av; }
+                        else *o->field(g) = cloneValue(av);
                     } else if (p.default_value) *o->field(g) = eval(*p.default_value, env);
                 }
             } else {
                 if (ai < args.size()) {
                     Value av = args[ai++];
-                    *o->field(p.name) = p.type.pointer ? av : cloneValue(av);
+                    if (p.type.pointer) { av.ptr = true; *o->field(p.name) = av; }
+                    else *o->field(p.name) = cloneValue(av);
                 } else if (p.default_value) *o->field(p.name) = eval(*p.default_value, env);
             }
         }
@@ -928,15 +945,18 @@ struct InterpImpl {
                 auto env = child(globals);
                 env->declare("self", obj);
                 if (hasArgs) {
-                    env->declare(pr->set_param, pr->type.pointer ? args[0] : cloneValue(args[0]));
+                    if (pr->type.pointer) { Value av = args[0]; av.ptr = true; env->declare(pr->set_param, av); }
+                    else env->declare(pr->set_param, cloneValue(args[0]));
                     execBlock(pr->set_body, env);
                     return mkNull();
                 }
                 try {
                     Value r = execBlock(pr->get_body, env);
-                    return pr->type.pointer ? r : cloneValue(r);
+                    if (pr->type.pointer) { r.ptr = true; return r; }
+                    return cloneValue(r);
                 } catch (ReturnSig& r) {
-                    return pr->type.pointer ? r.v : cloneValue(r.v);
+                    if (pr->type.pointer) { r.v.ptr = true; return r.v; }
+                    return cloneValue(r.v);
                 }
             }
             auto c = obj.obj->field(name);
@@ -1117,6 +1137,7 @@ struct InterpImpl {
         if (auto* x = dynamic_cast<const DerefExpr*>(&e)) {
             Value v = eval(*x->operand, env);
             if (v.k == VK::Ref && v.ref) return *v.ref;
+            v.ptr = false;   // *p is the pointee, not the pointer
             return v;
         }
         if (auto* x = dynamic_cast<const IndexExpr*>(&e)) {
@@ -1157,11 +1178,17 @@ struct InterpImpl {
                 (void)fake;
                 return mkError(name + "()");
             }
-            return instantiate(name, args, env, e.line);
+            Value r = instantiate(name, args, env, e.line);
+            r.ptr = true;   // new T yields a T*
+            return r;
         }
         if (auto* x = dynamic_cast<const AllocExpr*>(&e)) {
             std::string name = x->type.names.empty() ? "" : x->type.names[0];
-            if (classes.count(name)) return instantiate(name, {}, env, e.line);
+            if (classes.count(name)) {
+                Value r = instantiate(name, {}, env, e.line);
+                r.ptr = true;   // alloc(T) yields a T*
+                return r;
+            }
             return mkNull();
         }
         if (auto* x = dynamic_cast<const ArrayLit*>(&e)) {
@@ -1268,6 +1295,96 @@ struct InterpImpl {
                dynamic_cast<const IndexExpr*>(&e) || dynamic_cast<const DerefExpr*>(&e);
     }
 
+    // A resolved lvalue: the storage an expression names, readable and
+    // writable through captured state. Subexpressions are evaluated when the
+    // slot is resolved, exactly once, so writing a value type (str) back does
+    // not evaluate the container again. `valid` is false when the expression
+    // has no direct storage (a call, a template argument, ...): callers then
+    // fall back to the ordinary evaluate-then-assign path.
+    struct LValue {
+        bool valid = false;
+        std::function<Value()> get;
+        std::function<void(Value)> set;
+    };
+
+    LValue lvalueSlot(const Expr& e, std::shared_ptr<Env> env) {
+        LValue r;
+        if (auto* id = dynamic_cast<const IdentExpr*>(&e)) {
+            Cell c = env->find(id->name);
+            if (c) {
+                r.valid = true;
+                r.get = [c] { return *c; };
+                r.set = [c](Value v) { *c = std::move(v); };
+                return r;
+            }
+            size_t p = id->name.find("::");
+            if (p != std::string::npos) {
+                std::string type = id->name.substr(0, p);
+                std::string member = id->name.substr(p + 2);
+                auto ci = classes.find(type);
+                if (ci != classes.end())
+                    for (auto& f : ci->second->fields)
+                        if (f->name == member && f->is_static) {
+                            auto it = staticFields.find(id->name);
+                            if (it == staticFields.end())
+                                it = staticFields.emplace(id->name, f->init ? eval(*f->init, globals)
+                                                                            : defaultForType(f->type)).first;
+                            Value* s = &it->second;
+                            r.valid = true;
+                            r.get = [s] { return *s; };
+                            r.set = [s](Value v) { *s = std::move(v); };
+                            return r;
+                        }
+            }
+            return r;
+        }
+        if (auto* m = dynamic_cast<const MemberExpr*>(&e)) {
+            Value obj = eval(*m->obj, env);          // once
+            if (obj.k == VK::Object && obj.obj) {
+                if (findProp(obj.obj->cls, m->member)) {
+                    // property: go through its getter/setter with this object
+                    std::string name = m->member;
+                    r.valid = true;
+                    r.get = [this, obj, name]() mutable { return nativeMember(obj, name, {}, false); };
+                    r.set = [this, obj, name](Value v) mutable { nativeMember(obj, name, {std::move(v)}, true); };
+                    return r;
+                }
+                Cell c = obj.obj->field(m->member);
+                r.valid = true;
+                r.get = [c] { return *c; };
+                r.set = [c](Value v) { *c = std::move(v); };
+            }
+            return r;
+        }
+        if (auto* ix = dynamic_cast<const IndexExpr*>(&e)) {
+            if (ix->args.size() != 1) return r;
+            LValue base = lvalueSlot(*ix->obj, env);
+            Value obj = base.valid ? base.get() : eval(*ix->obj, env);
+            Value idx = eval(*ix->args[0], env);     // once
+            if (obj.k == VK::Array && obj.arr) {
+                long long i = asInt(idx);
+                if (i < 0 || (size_t)i >= obj.arr->size()) return r;
+                auto arr = obj.arr;
+                size_t at = (size_t)i;
+                r.valid = true;
+                r.get = [arr, at] { return (*arr)[at]; };
+                r.set = [arr, at](Value v) { (*arr)[at] = std::move(v); };
+            }
+            return r;
+        }
+        if (auto* d = dynamic_cast<const DerefExpr*>(&e)) {
+            Value pv = eval(*d->operand, env);       // once
+            if (pv.k == VK::Ref && pv.ref) {
+                Cell c = pv.ref;
+                r.valid = true;
+                r.get = [c] { return *c; };
+                r.set = [c](Value v) { *c = std::move(v); };
+            }
+            return r;
+        }
+        return r;
+    }
+
     void assign(const Expr& target, Value v, std::shared_ptr<Env> env) {
         if (auto* id = dynamic_cast<const IdentExpr*>(&target)) {
             Cell c = env->find(id->name);
@@ -1295,18 +1412,21 @@ struct InterpImpl {
                 if (auto* pr = findProp(obj.obj->cls, m->member)) {
                     auto e = child(globals);
                     e->declare("self", obj);
-                    e->declare(pr->set_param, pr->type.pointer ? v : cloneValue(v));
+                    if (pr->type.pointer) { v.ptr = true; e->declare(pr->set_param, v); }
+                    else e->declare(pr->set_param, cloneValue(v));
                     execBlock(pr->set_body, e);
                     return;
                 }
-                *obj.obj->field(m->member) = fieldIsPointer(*obj.obj, m->member) ? v : cloneValue(v);
+                if (fieldIsPointer(*obj.obj, m->member)) { v.ptr = true; *obj.obj->field(m->member) = v; }
+                else *obj.obj->field(m->member) = cloneValue(v);
                 return;
             }
             fail("cannot assign member on this value");
         }
         if (auto* ix = dynamic_cast<const IndexExpr*>(&target)) {
-            Value obj = eval(*ix->obj, env);
-            Value idx = ix->args.empty() ? mkNull() : eval(*ix->args[0], env);
+            Value idx = ix->args.empty() ? mkNull() : eval(*ix->args[0], env);   // once
+            LValue slot = ix->args.size() == 1 ? lvalueSlot(*ix->obj, env) : LValue{};
+            Value obj = slot.valid ? slot.get() : eval(*ix->obj, env);
             if (obj.k == VK::Array && obj.arr) {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
@@ -1317,7 +1437,8 @@ struct InterpImpl {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.s.size()) fail("string assignment out of range");
                 obj.s[(size_t)i] = v.k == VK::Str && !v.s.empty() ? v.s[0] : (char)asInt(v);
-                assign(*ix->obj, obj, env);   // str is a value type - write it back
+                if (slot.valid) slot.set(obj);   // str is a value type - write it back
+                else assign(*ix->obj, obj, env);
                 return;
             }
             fail("cannot index-assign this value");
@@ -1372,15 +1493,17 @@ struct InterpImpl {
                 }
                 Cell c = obj.obj->field(m->member);
                 Value nv = applyBinary(bop, *c, rhs);
-                *c = fieldIsPointer(*obj.obj, m->member) ? nv : cloneValue(nv);
+                if (fieldIsPointer(*obj.obj, m->member)) { nv.ptr = true; *c = nv; }
+                else *c = cloneValue(nv);
                 return nv;
             }
             fail("cannot assign member on this value");
         }
         if (auto* ix = dynamic_cast<const IndexExpr*>(&target)) {
             if (ix->args.size() != 1) fail("template arguments cannot be assigned");
-            Value obj = eval(*ix->obj, env);         // once
             Value idx = eval(*ix->args[0], env);     // once
+            LValue slot = lvalueSlot(*ix->obj, env); // once
+            Value obj = slot.valid ? slot.get() : eval(*ix->obj, env);
             if (obj.k == VK::Array && obj.arr) {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
@@ -1393,7 +1516,8 @@ struct InterpImpl {
                 if (i < 0 || (size_t)i >= obj.s.size()) fail("string assignment out of range");
                 Value nv = applyBinary(bop, mkChar((long long)obj.s[(size_t)i]), rhs);
                 obj.s[(size_t)i] = (char)asInt(nv);
-                assign(*ix->obj, obj, env);   // str is a value type - write it back
+                if (slot.valid) slot.set(obj);   // str is a value type - write it back
+                else assign(*ix->obj, obj, env);
                 return nv;
             }
             fail("cannot index-assign this value");
