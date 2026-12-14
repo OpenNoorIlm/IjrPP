@@ -101,6 +101,12 @@ struct RuntimeErr { Value err; int line = 0; };
 
 // ---------------------------------------------------------------- helpers
 
+// The language's int is C++ int (32-bit): wrap results the way the compiled
+// backend does, so overflow behaves identically in both backends.
+long long wrap32(long long v) {
+    unsigned long long u = (unsigned long long)v & 0xFFFFFFFFULL;
+    return u >= 0x80000000ULL ? (long long)u - 0x100000000LL : (long long)u;
+}
 Value mkInt(long long v) { Value x; x.k = VK::Int; x.i = v; return x; }
 Value mkFloat(double v) { Value x; x.k = VK::Float; x.f = v; return x; }
 Value mkBool(bool v) { Value x; x.k = VK::Bool; x.b = v; return x; }
@@ -884,7 +890,7 @@ struct InterpImpl {
     // ---- expressions ----
     Value eval(const Expr& e, std::shared_ptr<Env> env) {
         curLine = e.line;
-        if (auto* x = dynamic_cast<const IntLit*>(&e)) return mkInt(x->value);
+        if (auto* x = dynamic_cast<const IntLit*>(&e)) return mkInt(wrap32(x->value));
         if (auto* x = dynamic_cast<const FloatLit*>(&e)) return mkFloat(x->value);
         if (auto* x = dynamic_cast<const BoolLit*>(&e)) return mkBool(x->value);
         if (auto* x = dynamic_cast<const StrLit*>(&e))
@@ -903,11 +909,11 @@ struct InterpImpl {
             Value v = eval(*x->operand, env);
             if (x->op == UnOp::Neg) {
                 if (v.k == VK::Float) return mkFloat(-v.f);
-                if (v.k == VK::Int) return mkInt(-v.i);
-                return mkInt(-asInt(v));
+                if (v.k == VK::Int) return mkInt(wrap32(-v.i));
+                return mkInt(wrap32(-asInt(v)));
             }
             if (x->op == UnOp::Not) return mkBool(!truthy(v));
-            if (x->op == UnOp::BitNot) return mkInt(~asInt(v));
+            if (x->op == UnOp::BitNot) return mkInt(wrap32(~asInt(v)));
             if (x->op == UnOp::AddrOf) {
                 if (auto* id = dynamic_cast<const IdentExpr*>(x->operand.get())) {
                     Cell c = env->find(id->name);
@@ -1047,26 +1053,26 @@ struct InterpImpl {
             case BinOp::Add:
                 if (l.k == VK::Str || r.k == VK::Str) return mkStr(toStr(l) + toStr(r));
                 if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) + asFloat(r));
-                return mkInt(asInt(l) + asInt(r));
+                return mkInt(wrap32(asInt(l) + asInt(r)));
             case BinOp::Sub:
                 if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) - asFloat(r));
-                return mkInt(asInt(l) - asInt(r));
+                return mkInt(wrap32(asInt(l) - asInt(r)));
             case BinOp::Mul:
                 if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) * asFloat(r));
-                return mkInt(asInt(l) * asInt(r));
+                return mkInt(wrap32(asInt(l) * asInt(r)));
             case BinOp::Div:
             case BinOp::IntDiv:
                 if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) / asFloat(r));
                 if (asInt(r) == 0) fail("division by zero");
-                return mkInt(asInt(l) / asInt(r));
+                return mkInt(wrap32(asInt(l) / asInt(r)));
             case BinOp::Mod:
                 if (asInt(r) == 0) fail("modulo by zero");
-                return mkInt(asInt(l) % asInt(r));
-            case BinOp::BitAnd: return mkInt(asInt(l) & asInt(r));
-            case BinOp::BitOr: return mkInt(asInt(l) | asInt(r));
-            case BinOp::BitXor: return mkInt(asInt(l) ^ asInt(r));
-            case BinOp::Shl: return mkInt(asInt(l) << asInt(r));
-            case BinOp::Shr: return mkInt(asInt(l) >> asInt(r));
+                return mkInt(wrap32(asInt(l) % asInt(r)));
+            case BinOp::BitAnd: return mkInt(wrap32(asInt(l) & asInt(r)));
+            case BinOp::BitOr: return mkInt(wrap32(asInt(l) | asInt(r)));
+            case BinOp::BitXor: return mkInt(wrap32(asInt(l) ^ asInt(r)));
+            case BinOp::Shl: return mkInt(wrap32(asInt(l) << (asInt(r) & 63)));
+            case BinOp::Shr: return mkInt(wrap32(asInt(l) >> (asInt(r) & 63)));
             case BinOp::Eq: return mkBool(equals(l, r));
             case BinOp::Ne: return mkBool(!equals(l, r));
             case BinOp::Lt: return mkBool(less(l, r));

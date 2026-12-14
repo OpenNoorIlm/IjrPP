@@ -251,6 +251,9 @@ func main() -> int:
 - Array literals `[1, 2, 3]`, tuples `(a, b)`
 
 `/` on integers is C++ integer division; `//` is the same. `%` is modulo.
+`int` is 32-bit in both backends (compiled and interpreted): arithmetic
+wraps two's-complement on overflow, exactly like C++ `int` on gcc
+(`tests/grammar/int32.ijr` pins this; `IjrBig` is the arbitrary-width type).
 
 ---
 

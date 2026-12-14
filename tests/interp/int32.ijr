@@ -1,0 +1,21 @@
+` int32.ijr - the language's int is 32-bit: arithmetic wraps like C++ int
+` in BOTH backends (compiled here; tests/interp/int32.ijr runs the same
+` checks through the interpreter).
+func main() -> int:
+    int maxi = 2147483647
+    int mini = -2147483647 - 1
+    if maxi + 1 != mini: return 1
+    if mini - 1 != maxi: return 2
+    int big = 65536
+    if big * big != 0: return 3
+    int r = 46341
+    if r * r != -2147479015: return 4
+    if (1 << 31) != mini: return 5
+    if -7 / 2 != -3: return 6
+    if -7 % 2 != -1: return 7
+    if ~0 != -1: return 8
+    if (0x7FFFFFFF & 0x80000000) != 0: return 9
+    if int(0x80000000) != mini: return 10
+    if (mini >> 1) != -1073741824: return 11
+    printl("int32 ok (min ", mini, ", max ", maxi, ")")
+    return 0
