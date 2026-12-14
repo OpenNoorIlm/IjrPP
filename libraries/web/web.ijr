@@ -34,9 +34,12 @@
 `   HTTP/2 (h2c, prior knowledge): set Server.h2 to serve the binary protocol
 `   on every connection. The server checks the connection preface, exchanges
 `   SETTINGS (and ACKs), then decodes HEADERS/DATA streams with HPACK (static
-`   table + plain literals), dispatches them through the same Router and
-`   answers with HEADERS + DATA frames. WINDOW_UPDATE, PING, GOAWAY,
-`   CONTINUATION and RST_STREAM are handled.
+`   table, plain and Huffman-coded strings), dispatches them through the same
+`   Router and answers with HEADERS + DATA frames. Streams are multiplexed
+`   (per-stream state in Http2Stream), trailers are appended to the request,
+`   PRIORITY frames are consumed and ignored, and DATA is flow-controlled in
+`   both directions (WINDOW_UPDATE, SETTINGS_INITIAL_WINDOW_SIZE). PING,
+`   GOAWAY, CONTINUATION and RST_STREAM are handled.
 `   Connections are persistent (keep-alive) by default: each accepted socket
 `   serves requests until the peer closes, asks for Connection: close, or
 `   goes idle for Server.timeout_ms (SO_RCVTIMEO), so a stalled client can
@@ -47,11 +50,10 @@
 ` Limits
 `   - HTTP/1.1 and h2c (cleartext, prior knowledge) only; no TLS/ALPN (out
 `     of scope). HTTP/2 needs Server.h2 - there is no Upgrade: h2c dance.
-`   - HTTP/2 is minimal: one stream at a time (no multiplexing), no server
-`     push, no Huffman-coded HPACK strings (such blocks are rejected), no
-`     HPACK dynamic table (static table only), and flow control is only
-`     given back for received DATA (WINDOW_UPDATE) - responses assume the
-`     peer's initial 64 KiB window.
+`   - HTTP/2 is minimal: no server push, no HPACK dynamic table (static
+`     table only), no PRIORITY scheduling (frames are consumed and
+`     ignored). Flow control uses the default windows plus WINDOW_UPDATE;
+`     SETTINGS_INITIAL_WINDOW_SIZE is honoured.
 `   - Requests may be chunked; responses are Content-Length framed unless
 `     marked with web_chunked.
 `   - Pipelined requests are buffered per connection; the buffer is capped
@@ -155,6 +157,19 @@ class Http2Frame():
     Public int flags = 0
     Public int stream = 0
     Public str payload = ""
+
+` Per-stream HTTP/2 state: the request being assembled, whether its header
+` block is decoded, whether END_STREAM is pending, queued response bytes
+` waiting for a flow-control window, and the peer's window for this stream.
+class Http2Stream():
+    Public int id = 0
+    Public bool headers_done = false
+    Public bool end_pending = false
+    Public bool closed = false
+    Public HttpRequest req
+    Public str header_block = ""
+    Public str pending = ""
+    Public int send_window = 65535
 
 ` One WebSocket frame (opcode -1 on EOF/error).
 class WebSocketFrame():
@@ -474,6 +489,69 @@ func web_base64_encode(str(text)) -> str:
         else:
             r = r + "="
         i = i + 3
+    return r
+
+` Huffman code per symbol (RFC 7541 Appendix B; symbol 256 is EOS).
+func web_huff_codes() -> array[int]:
+    return [8184, 8388568, 268435426, 268435427, 268435428, 268435429, 268435430, 268435431, 268435432, 16777194, 1073741820, 268435433, 268435434, 1073741821, 268435435, 268435436, 268435437, 268435438, 268435439, 268435440, 268435441, 268435442, 1073741822, 268435443, 268435444, 268435445, 268435446, 268435447, 268435448, 268435449, 268435450, 268435451, 20, 1016, 1017, 4090, 8185, 21, 248, 2042, 1018, 1019, 249, 2043, 250, 22, 23, 24, 0, 1, 2, 25, 26, 27, 28, 29, 30, 31, 92, 251, 32764, 32, 4091, 1020, 8186, 33, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 252, 115, 253, 8187, 524272, 8188, 16380, 34, 32765, 3, 35, 4, 36, 5, 37, 38, 39, 6, 116, 117, 40, 41, 42, 7, 43, 118, 44, 8, 9, 45, 119, 120, 121, 122, 123, 32766, 2044, 16381, 8189, 268435452, 1048550, 4194258, 1048551, 1048552, 4194259, 4194260, 4194261, 8388569, 4194262, 8388570, 8388571, 8388572, 8388573, 8388574, 16777195, 8388575, 16777196, 16777197, 4194263, 8388576, 16777198, 8388577, 8388578, 8388579, 8388580, 2097116, 4194264, 8388581, 4194265, 8388582, 8388583, 16777199, 4194266, 2097117, 1048553, 4194267, 4194268, 8388584, 8388585, 2097118, 8388586, 4194269, 4194270, 16777200, 2097119, 4194271, 8388587, 8388588, 2097120, 2097121, 4194272, 2097122, 8388589, 4194273, 8388590, 8388591, 1048554, 4194274, 4194275, 4194276, 8388592, 4194277, 4194278, 8388593, 67108832, 67108833, 1048555, 524273, 4194279, 8388594, 4194280, 33554412, 67108834, 67108835, 67108836, 134217694, 134217695, 67108837, 16777201, 33554413, 524274, 2097123, 67108838, 134217696, 134217697, 67108839, 134217698, 16777202, 2097124, 2097125, 67108840, 67108841, 268435453, 134217699, 134217700, 134217701, 1048556, 16777203, 1048557, 2097126, 4194281, 2097127, 2097128, 8388595, 4194282, 4194283, 33554414, 33554415, 16777204, 16777205, 67108842, 8388596, 67108843, 134217702, 67108844, 67108845, 134217703, 134217704, 134217705, 134217706, 134217707, 268435454, 134217708, 134217709, 134217710, 134217711, 134217712, 67108846, 1073741823]
+
+` Huffman code length per symbol (RFC 7541 Appendix B).
+func web_huff_lens() -> array[int]:
+    return [13, 23, 28, 28, 28, 28, 28, 28, 28, 24, 30, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 30, 28, 28, 28, 28, 28, 28, 28, 28, 28, 6, 10, 10, 12, 13, 6, 8, 11, 10, 10, 8, 11, 8, 6, 6, 6, 5, 5, 5, 6, 6, 6, 6, 6, 6, 6, 7, 8, 15, 6, 12, 10, 13, 6, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 8, 7, 8, 13, 19, 13, 14, 6, 15, 5, 6, 5, 6, 5, 6, 6, 6, 5, 7, 7, 6, 6, 6, 5, 6, 7, 6, 5, 5, 6, 7, 7, 7, 7, 7, 15, 11, 14, 13, 28, 20, 22, 20, 20, 22, 22, 22, 23, 22, 23, 23, 23, 23, 23, 24, 23, 24, 24, 22, 23, 24, 23, 23, 23, 23, 21, 22, 23, 22, 23, 23, 24, 22, 21, 20, 22, 22, 23, 23, 21, 23, 22, 22, 24, 21, 22, 23, 23, 21, 21, 22, 21, 23, 22, 23, 23, 20, 22, 22, 22, 23, 22, 22, 23, 26, 26, 20, 19, 22, 23, 22, 25, 26, 26, 26, 27, 27, 26, 24, 25, 19, 21, 26, 27, 27, 26, 27, 24, 21, 21, 26, 26, 28, 27, 27, 27, 20, 24, 20, 21, 22, 21, 21, 23, 22, 22, 25, 25, 24, 24, 26, 23, 26, 27, 26, 26, 27, 27, 27, 27, 27, 28, 27, 27, 27, 27, 27, 26, 30]
+
+` Huffman-encode s (RFC 7541 Appendix B), padding with EOS bits.
+func web_huffman_encode(str(s)) -> str:
+    array[int] codes = web_huff_codes()
+    array[int] lens = web_huff_lens()
+    str r = ""
+    int acc = 0
+    int nbits = 0
+    for (int i = 0; i < s.size(); i++):
+        int b = web_byte_at(s, i)
+        int code = codes[b]
+        int n = lens[b]
+        for (int k = n - 1; k >= 0; k--):
+            acc = (acc << 1) | ((code >> k) & 1)
+            nbits = nbits + 1
+            if nbits == 8:
+                r = r + web_byte_str(acc)
+                acc = 0
+                nbits = 0
+    if nbits > 0:
+        int pad = 8 - nbits
+        acc = (acc << pad) | ((1 << pad) - 1)
+        r = r + web_byte_str(acc)
+    return r
+
+` Huffman-decode s. ok is false on a bad code, the EOS symbol or bad padding.
+func web_huffman_decode(str(s), ref bool(ok)) -> str:
+    array[int] codes = web_huff_codes()
+    array[int] lens = web_huff_lens()
+    str r = ""
+    int cur = 0
+    int nbits = 0
+    for (int i = 0; i < s.size(); i++):
+        int b = web_byte_at(s, i)
+        for (int k = 7; k >= 0; k--):
+            cur = (cur << 1) | ((b >> k) & 1)
+            nbits = nbits + 1
+            int sym = -1
+            for (int j = 0; j < 257; j++):
+                if lens[j] == nbits and codes[j] == cur:
+                    sym = j
+                    break
+            if sym == 256 or nbits > 30:
+                ok = false
+                return ""
+            if sym >= 0:
+                r = r + web_byte_str(sym)
+                cur = 0
+                nbits = 0
+    if nbits > 0:
+        if nbits > 7 or cur != (1 << nbits) - 1:
+            ok = false
+            return ""
+    ok = true
     return r
 
 ` Percent-decode a URL component: %XX -> byte. With plus == true, "+"
@@ -1207,6 +1285,16 @@ func web_h2_header_block(Http2Frame(f)) -> str:
     if end < off: return ""
     return p.substr(off, end - off)
 
+` Stream dependency of a PRIORITY frame (0 when the payload is short).
+func web_h2_priority_dep(Http2Frame(f)) -> int:
+    if f.payload.size() < 4: return 0
+    return (web_byte_at(f.payload, 0) & 127) * 16777216 + web_byte_at(f.payload, 1) * 65536 + web_byte_at(f.payload, 2) * 256 + web_byte_at(f.payload, 3)
+
+` Weight (1..256) of a PRIORITY frame (0 when the payload is short).
+func web_h2_priority_weight(Http2Frame(f)) -> int:
+    if f.payload.size() < 5: return 0
+    return web_byte_at(f.payload, 4) + 1
+
 ` ---- HPACK (RFC 7541): static table, plain literals, integer coding ----
 
 ` Static table name at idx (1-based), or "".
@@ -1248,20 +1336,27 @@ func web_hpack_int(str(s), int(n), ref int(pos)) -> int:
         if (b & 128) == 0: break
     return v
 
-` HPACK string literal at pos. Huffman-coded strings are rejected
-` (ok = false): decoding them needs the static Huffman table.
+` HPACK string literal at pos. Huffman-coded strings are decoded; ok is
+` false on a malformed code or padding.
 func web_hpack_str(str(s), ref int(pos), ref bool(ok)) -> str:
     if pos >= s.size():
         ok = false
         return ""
     bool huff = (web_byte_at(s, pos) & 128) != 0
     int len = web_hpack_int(s, 7, pos)
-    if huff or len < 0 or pos + len > s.size():
+    if len < 0 or pos + len > s.size():
         ok = false
         return ""
-    str r = s.substr(pos, len)
+    str raw = s.substr(pos, len)
     pos = pos + len
-    return r
+    if huff:
+        bool hok = true
+        str dec = web_huffman_decode(raw, hok)
+        if not hok:
+            ok = false
+            return ""
+        return dec
+    return raw
 
 ` Decode an HPACK block into parallel name/value arrays. Supports indexed
 ` fields from the static table, literals with a static or literal name, and
@@ -1363,6 +1458,24 @@ func web_hpack_string(str(s)) -> str:
         return web_byte_str(n) + s
     return web_byte_str(127) + web_hpack_int_rest(n - 127) + s
 
+` HPACK string literal, always Huffman-coded (H bit set).
+func web_hpack_string_huff(str(s)) -> str:
+    str h = web_huffman_encode(s)
+    int n = h.size()
+    if n < 127:
+        return web_byte_str(128 | n) + h
+    return web_byte_str(128 | 127) + web_hpack_int_rest(n - 127) + h
+
+` HPACK string literal, Huffman-coded only when that is shorter.
+func web_hpack_string_best(str(s)) -> str:
+    str h = web_huffman_encode(s)
+    if h.size() < s.size():
+        int n = h.size()
+        if n < 127:
+            return web_byte_str(128 | n) + h
+        return web_byte_str(128 | 127) + web_hpack_int_rest(n - 127) + h
+    return web_hpack_string(s)
+
 ` Indexed header field.
 func web_hpack_indexed(int(idx)) -> str:
     if idx < 127:
@@ -1370,17 +1483,18 @@ func web_hpack_indexed(int(idx)) -> str:
     return web_byte_str(255) + web_hpack_int_rest(idx - 127)
 
 ` Literal without indexing: static name index (0 = literal name follows).
+` Values are Huffman-coded when that is shorter.
 func web_hpack_literal(int(name_idx), str(value)) -> str:
     str r = ""
     if name_idx < 15:
         r = web_byte_str(name_idx)
     else:
         r = web_byte_str(15) + web_hpack_int_rest(name_idx - 15)
-    return r + web_hpack_string(value)
+    return r + web_hpack_string_best(value)
 
 ` Literal without indexing with a literal name.
 func web_hpack_literal_name(str(name), str(value)) -> str:
-    return web_byte_str(0) + web_hpack_string(name) + web_hpack_string(value)
+    return web_byte_str(0) + web_hpack_string_best(name) + web_hpack_string_best(value)
 
 ` HPACK-encode a response: :status, then each header mapped onto the static
 ` table (connection-specific headers are dropped, as h2 forbids them).
@@ -1409,37 +1523,87 @@ func web_h2_request(str(block)) -> HttpRequest:
         req.ok = false
     return req
 
-` Send one response on a stream: HEADERS (+ DATA unless HEAD).
-func web_h2_respond(int(fd), int(stream), HttpResponse(resp), bool(head)) -> nothing:
+` Send response headers (END_STREAM when head or no body) and return the
+` body bytes still to send (flow-controlled by the caller).
+func web_h2_respond(int(fd), int(stream), HttpResponse(resp), bool(head)) -> str:
     web_header_set(resp, "Content-Length", str(resp.body.size()))
     str block = web_hpack_encode_response(resp)
     int flags = Http2Frame::FLAG_END_HEADERS
     if head or resp.body.size() == 0: flags = flags | Http2Frame::FLAG_END_STREAM
     web_send(fd, web_h2_frame(Http2Frame::HEADERS, flags, stream, block))
-    if head or resp.body.size() == 0: return
-    int off = 0
-    while off < resp.body.size():
-        int n = resp.body.size() - off
-        if n > 16384: n = 16384
-        int df = 0
-        if off + n >= resp.body.size(): df = Http2Frame::FLAG_END_STREAM
-        web_send(fd, web_h2_frame(Http2Frame::DATA, df, stream, resp.body.substr(off, n)))
-        off = off + n
+    if head: return ""
+    return resp.body
 
-` Dispatch one h2 request and write the response.
-func web_h2_serve(Server*(s), int(fd), int(stream), HttpRequest(req)) -> nothing:
+` Index of a stream id in streams, or -1.
+func web_h2_find(ref array[Http2Stream](streams), int(id)) -> int:
+    for (int i = 0; i < streams.size(); i++):
+        if streams[i].id == id: return i
+    return -1
+
+` Stream index, creating the stream when absent.
+func web_h2_stream(ref array[Http2Stream](streams), int(id), int(initial_window)) -> int:
+    int i = web_h2_find(streams, id)
+    if i >= 0: return i
+    Http2Stream st
+    st.id = id
+    st.send_window = initial_window
+    streams.push_back(st)
+    return streams.size() - 1
+
+` Decode the stream's buffered header block: request headers the first time,
+` trailers (appended to the request) afterwards.
+func web_h2_apply_headers(ref Http2Stream(st)) -> nothing:
+    if st.headers_done:
+        array[str] names
+        array[str] values
+        if web_hpack_fields(st.header_block, names, values):
+            for (int i = 0; i < names.size(); i++):
+                if names[i].size() > 0 and names[i].substr(0, 1) != ":":
+                    st.req.header_names.push_back(names[i])
+                    st.req.header_values.push_back(values[i])
+    else:
+        HttpRequest req
+        req.version = "HTTP/2.0"
+        if not web_hpack_decode(st.header_block, req):
+            req.ok = false
+        st.req = req
+        st.headers_done = true
+    st.header_block = ""
+
+` Send queued response DATA while both flow-control windows allow it.
+func web_h2_flush(int(fd), ref Http2Stream(st), ref int(conn_window)) -> nothing:
+    while st.pending.size() > 0 and conn_window > 0 and st.send_window > 0:
+        int n = st.pending.size()
+        if n > conn_window: n = conn_window
+        if n > st.send_window: n = st.send_window
+        if n > 16384: n = 16384
+        int flags = 0
+        if n == st.pending.size(): flags = Http2Frame::FLAG_END_STREAM
+        web_send(fd, web_h2_frame(Http2Frame::DATA, flags, st.id, st.pending.substr(0, n)))
+        st.pending = st.pending.substr(n, st.pending.size() - n)
+        conn_window = conn_window - n
+        st.send_window = st.send_window - n
+    if st.pending.size() == 0: st.closed = true
+
+` Dispatch a finished request and send its response (flow controlled).
+func web_h2_serve_stream(Server*(s), int(fd), ref Http2Stream(st), ref int(conn_window)) -> nothing:
     HttpResponse resp
-    if not req.ok:
+    if not st.req.ok:
         resp = web_status(400, "400 Bad Request")
     else:
-        resp = web_dispatch(s->router, req)
-    web_h2_respond(fd, stream, resp, req.method == "HEAD")
+        resp = web_dispatch(s->router, st.req)
     $atomic s->requests += 1
+    st.pending = web_h2_respond(fd, st.id, resp, st.req.method == "HEAD")
+    if st.pending.size() == 0:
+        st.closed = true
+        return
+    web_h2_flush(fd, st, conn_window)
 
 ` Serve one h2c (prior-knowledge) connection: preface, SETTINGS, then
-` HEADERS/DATA streams sequentially until GOAWAY, EOF or timeout.
-` WINDOW_UPDATE and PRIORITY frames are ignored (we only ever give window
-` credit back for received DATA; responses assume the initial window).
+` multiplexed HEADERS/DATA/CONTINUATION streams until GOAWAY, EOF or timeout.
+` Per-stream state lives in streams; DATA is flow-controlled in both
+` directions (WINDOW_UPDATE is sent for received DATA and honoured for queued
+` response DATA). PRIORITY frames are consumed and ignored.
 func web_handle_h2(Server*(s), int(fd)) -> nothing:
     timeval tv
     tv.tv_sec = s->timeout_ms / 1000
@@ -1450,55 +1614,79 @@ func web_handle_h2(Server*(s), int(fd)) -> nothing:
         close(fd)
         return
     web_send(fd, web_h2_frame(Http2Frame::SETTINGS, 0, 0, ""))
-    HttpRequest req
-    str header_block = ""
-    bool have_headers = false
-    int stream = 0
+    array[Http2Stream] streams
+    int conn_window = 65535
+    int initial_window = 65535
     while true:
         Http2Frame f = web_h2_read_frame(fd)
         if f.type < 0: break
         if s->running == 0:
-            web_send(fd, web_h2_goaway(stream, 0))
+            web_send(fd, web_h2_goaway(f.stream, 0))
             break
         if f.type == Http2Frame::SETTINGS:
             if (f.flags & Http2Frame::FLAG_ACK) == 0:
+                int off = 0
+                while off + 6 <= f.payload.size():
+                    int sid = web_byte_at(f.payload, off) * 256 + web_byte_at(f.payload, off + 1)
+                    int val = (web_byte_at(f.payload, off + 2) & 127) * 16777216 + web_byte_at(f.payload, off + 3) * 65536 + web_byte_at(f.payload, off + 4) * 256 + web_byte_at(f.payload, off + 5)
+                    if sid == 4:
+                        int delta = val - initial_window
+                        initial_window = val
+                        for (int i = 0; i < streams.size(); i++):
+                            streams[i].send_window = streams[i].send_window + delta
+                    off = off + 6
                 web_send(fd, web_h2_frame(Http2Frame::SETTINGS, Http2Frame::FLAG_ACK, 0, ""))
         else if f.type == Http2Frame::PING:
             if (f.flags & Http2Frame::FLAG_ACK) == 0:
                 web_send(fd, web_h2_frame(Http2Frame::PING, Http2Frame::FLAG_ACK, 0, f.payload))
         else if f.type == Http2Frame::GOAWAY:
             break
+        else if f.type == Http2Frame::WINDOW_UPDATE:
+            int inc = (web_byte_at(f.payload, 0) & 127) * 16777216 + web_byte_at(f.payload, 1) * 65536 + web_byte_at(f.payload, 2) * 256 + web_byte_at(f.payload, 3)
+            if f.stream == 0:
+                conn_window = conn_window + inc
+                for (int i = 0; i < streams.size(); i++):
+                    web_h2_flush(fd, streams[i], conn_window)
+            else:
+                int i = web_h2_find(streams, f.stream)
+                if i >= 0:
+                    streams[i].send_window = streams[i].send_window + inc
+                    web_h2_flush(fd, streams[i], conn_window)
         else if f.type == Http2Frame::RST_STREAM:
-            have_headers = false
+            int i = web_h2_find(streams, f.stream)
+            if i >= 0:
+                streams[i].closed = true
+                streams[i].pending = ""
         else if f.type == Http2Frame::HEADERS:
-            stream = f.stream
-            header_block = web_h2_header_block(f)
+            int i = web_h2_stream(streams, f.stream, initial_window)
+            streams[i].header_block = streams[i].header_block + web_h2_header_block(f)
+            if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
+                streams[i].end_pending = true
             if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
-                req = web_h2_request(header_block)
-                header_block = ""
-                have_headers = true
-                if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
-                    web_h2_serve(s, fd, stream, req)
-                    have_headers = false
+                web_h2_apply_headers(streams[i])
+                if streams[i].end_pending:
+                    web_h2_serve_stream(s, fd, streams[i], conn_window)
         else if f.type == Http2Frame::CONTINUATION:
-            header_block = header_block + f.payload
-            if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
-                req = web_h2_request(header_block)
-                header_block = ""
-                have_headers = true
+            int i = web_h2_find(streams, f.stream)
+            if i >= 0:
+                streams[i].header_block = streams[i].header_block + f.payload
+                if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
+                    web_h2_apply_headers(streams[i])
+                    if streams[i].end_pending:
+                        web_h2_serve_stream(s, fd, streams[i], conn_window)
         else if f.type == Http2Frame::DATA:
-            if have_headers:
+            int i = web_h2_find(streams, f.stream)
+            if i >= 0 and streams[i].headers_done and not streams[i].closed:
                 str chunk = f.payload
                 if (f.flags & Http2Frame::FLAG_PADDED) != 0 and chunk.size() > 0:
                     int pad = web_byte_at(chunk, 0)
                     chunk = chunk.substr(1, chunk.size() - 1 - pad)
-                req.body = req.body + chunk
+                streams[i].req.body = streams[i].req.body + chunk
                 if f.payload.size() > 0:
                     web_send(fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, 0, web_h2_window(f.payload.size())))
-                    web_send(fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, stream, web_h2_window(f.payload.size())))
+                    web_send(fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, f.stream, web_h2_window(f.payload.size())))
                 if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
-                    web_h2_serve(s, fd, stream, req)
-                    have_headers = false
+                    web_h2_serve_stream(s, fd, streams[i], conn_window)
     close(fd)
 
 ` ---- server ----
