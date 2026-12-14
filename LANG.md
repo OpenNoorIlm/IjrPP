@@ -422,13 +422,15 @@ func main() -> int:
   `ijr::AwaitSource`, `ijr::AwaitScheduler`) is part of the runtime ABI
   (`docs/runtime_abi.md`): a host such as Godot implements `poll()` or calls
   `complete()` from its event loop.
-- Async propagation is partial. Inside a coroutine an unawaited async call is
-  awaited at the call site, so even template contexts (`printl(f())`,
-  `str(f())`, containers) work there. Outside a coroutine an unawaited async
-  call converts `Task<T>` to `T` at the call site: that works where a `T` is
-  expected (declaration, assignment, arithmetic/comparison, argument, return,
-  ternary, `await f()`), but not in templates that deduce a type, `auto`, or
-  member access on the task. See `docs/await_design.md`.
+- Async propagation: a function that calls an async function for a value
+  becomes async too (transitively), and inside a coroutine an unawaited async
+  call is awaited at the call site, so even template contexts (`printl(f())`,
+  `str(f())`, containers) work there. Propagation stops at `main`, handlers,
+  lambdas, constructors/destructors and non-scalar returns; there an unawaited
+  async call converts `Task<T>` to `T` at the call site. That works where a
+  `T` is expected (declaration, assignment, arithmetic/comparison, argument,
+  return, ternary, `await f()`), but not in templates that deduce a type,
+  `auto`, or member access on the task. See `docs/await_design.md`.
 
 ---
 

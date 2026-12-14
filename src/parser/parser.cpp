@@ -227,6 +227,13 @@ std::unique_ptr<Program> Parser::parse_program() {
         else if (match(TokenKind::INCLUDE_KW)) prog->includes.push_back(std::move(parse_include()));
         else parse_top_decl();
     }
+    for (auto& cn : call_nodes_) {
+        if (cn.second->discarded) continue;
+        std::string name;
+        if (auto* id = dynamic_cast<IdentExpr*>(cn.second->callee.get())) name = id->name;
+        else if (auto* m = dynamic_cast<MemberExpr*>(cn.second->callee.get())) name = m->member;
+        if (!name.empty()) cn.first->calls.insert(name);
+    }
     return std::move(prog);
 }
 
@@ -645,8 +652,10 @@ std::unique_ptr<DataDecl> Parser::parse_data() {
 
 std::unique_ptr<FuncDecl> Parser::parse_func(Access acc, std::vector<std::string> decors,
                                              bool risk_try, bool risk_except) {
+    FuncDecl* saved_func = cur_func_;
     expect(TokenKind::FUNC_KW, "func");
     auto f = std::make_unique<FuncDecl>();
+    cur_func_ = f.get();
     f->access = acc;
     f->decorators = std::move(decors);
     f->risk_try = risk_try;
@@ -722,12 +731,16 @@ std::unique_ptr<FuncDecl> Parser::parse_func(Access acc, std::vector<std::string
         if (auto* es = dynamic_cast<ExprStmt*>(f->body[0].get())) {
             if (!es->els.has) {
                 auto r = std::make_unique<ReturnStmt>();
+                r->line = es->line;
                 r->value = std::move(es->expr);
+                // `func f() -> int: g()` is a value now, not a dropped call.
+                if (auto* c = dynamic_cast<CallExpr*>(r->value.get())) c->discarded = false;
                 f->body[0] = std::move(r);
             }
         }
     }
     pop_scope();
+    cur_func_ = saved_func;
     return f;
 }
 
@@ -782,6 +795,15 @@ void Parser::parse_else_arm(ElseExpr& el) {
 }
 
 StmtPtr Parser::parse_statement() {
+    // Record the source line on every statement: the interpreter's debugger
+    // surface and its error messages report it.
+    int line = peek().line;
+    StmtPtr s = parse_statement_inner();
+    if (s && s->line == 0) s->line = line;
+    return s;
+}
+
+StmtPtr Parser::parse_statement_inner() {
     // $SIMD x := e   (SIMD vector bind; scalar initializers broadcast)
     if (check(TokenKind::DOLLAR) && check(TokenKind::IDENT, 1) && peek(1).text == "SIMD") {
         advance(); advance();             // $ SIMD
@@ -1120,6 +1142,7 @@ StmtPtr Parser::parse_statement() {
     }
     auto e = std::make_unique<ExprStmt>();
     e->expr = parse_expr();
+    if (auto* c = dynamic_cast<CallExpr*>(e->expr.get())) c->discarded = true;
     return e;
 }
 
@@ -1395,6 +1418,7 @@ ExprPtr Parser::parse_postfix() {
             auto c = std::make_unique<CallExpr>();
             c->callee = std::move(e);
             parse_call_args(*c);
+            if (cur_func_) call_nodes_.push_back({cur_func_, c.get()});
             e = std::move(c);
         } else if (match(TokenKind::LBRACKET)) {
             auto ix = std::make_unique<IndexExpr>();
@@ -1568,6 +1592,8 @@ ExprPtr Parser::parse_primary() {
             if (!match(TokenKind::COMMA)) break;
         }
         expect(TokenKind::PIPE, "|");
+        FuncDecl* saved_func = cur_func_;
+        cur_func_ = nullptr;
         await_scope_.push_back({});
         if (match(TokenKind::COLON)) {
             lam->body = parse_block_or_inline();
@@ -1578,6 +1604,7 @@ ExprPtr Parser::parse_primary() {
         }
         lam->has_await = await_scope_.back().seen;
         await_scope_.pop_back();
+        cur_func_ = saved_func;
         // The lambda runs synchronously inside its enclosing function, and it
         // has no declared coroutine return type: the compiled transform can't
         // rewrite it, so the enclosing function stays on the blocking path.

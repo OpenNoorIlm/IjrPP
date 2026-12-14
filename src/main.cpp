@@ -484,6 +484,7 @@ int main(int argc, char** argv) {
     if (action == Action::Repl || (action == Action::Run && files.empty())) {
         Ijr::Program empty;
         Ijr::Interpreter interp;
+        interp.setSourceName("<repl>");
         // Imports typed into the REPL resolve like a file program's.
         interp.setModuleLoader(
             [](Ijr::Program& p, const std::string& dir, const std::vector<std::string>& paths) {
@@ -538,6 +539,7 @@ int main(int argc, char** argv) {
             Ijr::ModuleLoader().load(*prog, dir_of(files[0]), copts.module_paths);
             std::vector<std::string> extra(files.begin() + 1, files.end());
             Ijr::Interpreter interp;
+            interp.setSourceName(files[0]);
             return interp.run(*prog, extra);
         }
 

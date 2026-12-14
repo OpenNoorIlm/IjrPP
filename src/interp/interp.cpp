@@ -82,6 +82,15 @@ struct Env {
     }
 };
 
+// One entry of the interpreter's call stack (internal: it carries the frame's
+// environment; the public API only ever returns data).
+struct FrameRecord {
+    std::string function;
+    std::string file;
+    int line = 0;
+    std::shared_ptr<Env> env;
+};
+
 struct Object {
     std::string cls;
     const ClassDecl* decl = nullptr;
@@ -146,6 +155,7 @@ struct Fiber {
     Value result;
     std::exception_ptr error;
     bool done = false;
+    std::vector<FrameRecord> frames;   // call stack while this fiber is suspended
 };
 
 thread_local Fiber* fiber_entry = nullptr;
@@ -258,6 +268,36 @@ std::string decodeEscapes(const std::string& raw) {
         }
     }
     return out;
+}
+
+// An interpreter value as a host value (only the host-representable kinds).
+HostValue toHostValue(const Value& v) {
+    switch (v.k) {
+        case VK::Int: return HostValue((long long)v.i);
+        case VK::Float: return HostValue(v.f);
+        case VK::Bool: return HostValue(v.b);
+        case VK::Str: return HostValue(v.s);
+        default: return HostValue();
+    }
+}
+
+// The debugger's type name for a value.
+std::string valueTypeName(const Value& v) {
+    switch (v.k) {
+        case VK::Null: return "null";
+        case VK::Int: return "int";
+        case VK::Float: return "float";
+        case VK::Bool: return "bool";
+        case VK::Str: return "str";
+        case VK::Char: return "char";
+        case VK::Array: return "array";
+        case VK::Object: return v.obj ? v.obj->cls : "object";
+        case VK::Func: return "func";
+        case VK::Error: return "error";
+        case VK::Ref: return v.ref ? "ref " + valueTypeName(*v.ref) : "ref";
+        case VK::Await: return "awaitable";
+    }
+    return "?";
 }
 
 // A host callback's value, as an interpreter value.
@@ -469,6 +509,11 @@ struct InterpImpl {
     // Classes currently being default-constructed (guards recursive params).
     std::vector<std::string> constructing;
     int curLine = 0;
+    // ---- debugger surface ----
+    std::vector<FrameRecord> callStack;   // frames of the running context
+    std::string sourceName;               // reported as FrameInfo::file
+    std::function<void(const FrameInfo&)> pauseHook;
+    bool inPauseHook = false;             // keeps a hook from re-entering itself
     std::vector<Value> caught;   // #error stack
     // ---- persistent kernel session ----
     // Base program the session started from; restart() re-indexes it to drop
@@ -627,6 +672,93 @@ struct InterpImpl {
         return *c;
     }
 
+    // ---- debugger bookkeeping ----
+    // A frame is pushed for every user function/lambda body; it carries the
+    // frame's environment (never exposed) and the line being executed.
+    struct FrameGuard {
+        InterpImpl& in;
+        FrameGuard(InterpImpl& i, std::string name, std::shared_ptr<Env> env) : in(i) {
+            in.callStack.push_back({std::move(name), in.sourceName, in.curLine, std::move(env)});
+        }
+        ~FrameGuard() { if (!in.callStack.empty()) in.callStack.pop_back(); }
+    };
+    // Swap the running context's frames with a fiber's while it runs.
+    struct FrameSwap {
+        InterpImpl& in;
+        Fiber& f;
+        std::vector<FrameRecord> saved;
+        FrameSwap(InterpImpl& i, Fiber& fib) : in(i), f(fib) {
+            saved = std::move(in.callStack);
+            in.callStack = std::move(f.frames);
+        }
+        ~FrameSwap() {
+            f.frames = std::move(in.callStack);
+            in.callStack = std::move(saved);
+        }
+    };
+
+    FrameInfo frameInfo(size_t internal) const {
+        FrameInfo fi;
+        fi.index = (int)(callStack.size() - 1 - internal);
+        fi.function = callStack[internal].function;
+        fi.file = callStack[internal].file;
+        fi.line = callStack[internal].line;
+        return fi;
+    }
+
+    std::vector<FrameInfo> debugStack() const {
+        std::vector<FrameInfo> r;
+        for (size_t i = callStack.size(); i-- > 0;) r.push_back(frameInfo(i));
+        return r;
+    }
+
+    std::shared_ptr<Env> frameEnv(int frame) const {
+        if (frame < 0 || (size_t)frame >= callStack.size()) return nullptr;
+        return callStack[callStack.size() - 1 - (size_t)frame].env;
+    }
+
+    std::vector<FrameValue> debugLocals(int frame) const {
+        std::vector<FrameValue> r;
+        auto env = frameEnv(frame);
+        if (!env) return r;
+        std::vector<std::string> names;
+        for (auto& kv : env->vars) names.push_back(kv.first);
+        std::sort(names.begin(), names.end());
+        for (auto& n : names) {
+            auto it = env->vars.find(n);
+            if (it == env->vars.end() || !it->second) continue;
+            r.push_back({n, valueTypeName(*it->second), toStr(*it->second)});
+        }
+        return r;
+    }
+
+    EvalResult debugEval(int frame, const std::string& code) {
+        EvalResult r;
+        auto env = frameEnv(frame);
+        if (!env) { r.ok = false; r.error = "no such frame"; return r; }
+        int savedLine = curLine;
+        try {
+            ExprPtr e = parseSubExpr(code);
+            if (!e) {
+                r.ok = false;
+                r.error = "cannot parse expression";
+            } else {
+                Value v = eval(*e, env);
+                r.type = valueTypeName(v);
+                r.text = toStr(v);
+                r.value = toHostValue(v);
+            }
+        } catch (RuntimeErr& err) {
+            r.ok = false;
+            r.error = toStr(err.err);
+        } catch (std::exception& ex) {
+            r.ok = false;
+            r.error = ex.what();
+        }
+        curLine = savedLine;
+        return r;
+    }
+
     // ---- blocks / statements ----
     Value execBlock(const std::vector<StmtPtr>& body, std::shared_ptr<Env> env) {
         Value last;
@@ -641,6 +773,19 @@ struct InterpImpl {
 
     Value execStmt(const Stmt& s, std::shared_ptr<Env> env) {
         curLine = s.line;
+        if (!callStack.empty()) {
+            FrameRecord& fr = callStack.back();
+            if (fr.line != s.line) {
+                fr.line = s.line;
+                if (pauseHook && !inPauseHook) {
+                    inPauseHook = true;
+                    FrameInfo info = frameInfo(callStack.size() - 1);
+                    try { pauseHook(info); }
+                    catch (...) { inPauseHook = false; throw; }
+                    inPauseHook = false;
+                }
+            }
+        }
         checkDeadline();
         // Note: all statement kinds are matched by dynamic_cast below.
         if (auto* v = dynamic_cast<const VarDecl*>(&s)) {
@@ -1030,7 +1175,10 @@ struct InterpImpl {
         std::exception_ptr pending;
         int cancels = 0;
         for (;;) {
-            swapcontext(&f.caller, &f.ctx);
+            {
+                FrameSwap frames(*this, f);
+                swapcontext(&f.caller, &f.ctx);
+            }
             if (f.done) break;
             if (f.cancel) continue;   // the fiber is unwinding
             try {
@@ -1067,7 +1215,10 @@ struct InterpImpl {
             curFiber = run.fiber.get();
             globals = run.globals;
             fiber_entry = run.fiber.get();
-            swapcontext(&host, &run.fiber->ctx);
+            {
+                FrameSwap frames(*this, *run.fiber);
+                swapcontext(&host, &run.fiber->ctx);
+            }
             globals = savedGlobals;
             curFiber = savedFiber;
         }
@@ -1136,7 +1287,10 @@ struct InterpImpl {
         curFiber = &f;
         globals = run.globals;
         fiber_entry = &f;   // the fiber entry reads it when it first runs
-        swapcontext(&host, &f.ctx);
+        {
+            FrameSwap frames(*this, f);
+            swapcontext(&host, &f.ctx);
+        }
         globals = savedGlobals;
         curFiber = savedFiber;
         if (f.done) { finishCoop(run); return false; }
@@ -1230,6 +1384,7 @@ struct InterpImpl {
             auto env = child(fv.closure);
             for (size_t i = 0; i < fv.lam->params.size(); ++i)
                 env->declare(fv.lam->params[i], i < args.size() ? cloneValue(args[i]) : mkNull());
+            FrameGuard frame(*this, "lambda", env);
             try { return execBlock(fv.lam->body, env); }
             catch (ReturnSig& r) { return cloneValue(r.v); }
         }
@@ -1274,6 +1429,7 @@ struct InterpImpl {
             }
         }
         for (auto& nr : f.named_rets) env->declare(nr.name, defaultForType(nr.type));
+        FrameGuard frame(*this, f.name, env);
         try {
             execBlock(f.body, env);
         } catch (ReturnSig& r) {
@@ -3035,6 +3191,31 @@ void Interpreter::setModuleLoader(ModuleLoaderFn fn) {
 
 void Interpreter::setModulePaths(const std::vector<std::string>& paths) {
     impl_->in.modulePaths = paths;
+}
+
+// ---- debugger surface ----
+void Interpreter::setSourceName(const std::string& name) {
+    impl_->in.sourceName = name;
+}
+
+std::vector<FrameInfo> Interpreter::callStack() const {
+    return impl_->in.debugStack();
+}
+
+std::vector<FrameValue> Interpreter::frameLocals(int frame) const {
+    return impl_->in.debugLocals(frame);
+}
+
+EvalResult Interpreter::evalInFrame(int frame, const std::string& expr) {
+    return impl_->in.debugEval(frame, expr);
+}
+
+void Interpreter::setPauseHook(PauseHook hook) {
+    impl_->in.pauseHook = std::move(hook);
+}
+
+void Interpreter::clearPauseHook() {
+    impl_->in.pauseHook = nullptr;
 }
 
 CellResult Interpreter::execCell(const std::string& code, CellKind kind, int timeoutMs) {

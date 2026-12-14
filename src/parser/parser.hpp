@@ -28,6 +28,10 @@ private:
     std::vector<AwaitScope> await_scope_;
     int handler_depth_ = 0;
     int await_count_ = 0;   // awaits parsed so far (scopes a guarded expression)
+    // Async propagation: every call in the function being parsed (lambdas are
+    // separate), classified as discarded or not once the statement is built.
+    Ijr::FuncDecl* cur_func_ = nullptr;
+    std::vector<std::pair<Ijr::FuncDecl*, Ijr::CallExpr*>> call_nodes_;
     // Sub-expressions (f-string {expr}) are parsed standalone; their await
     // belongs to the enclosing body, checked by the caller.
     bool allow_bare_await_ = false;
@@ -77,6 +81,7 @@ private:
     std::vector<Ijr::StmtPtr> parse_block();          // INDENT .. DEDENT
     std::vector<Ijr::StmtPtr> parse_block_or_inline();// indented OR same-line `;` list
     Ijr::StmtPtr parse_statement();
+    Ijr::StmtPtr parse_statement_inner();
     void parse_else_arm(Ijr::ElseExpr& el);           // after `else` already consumed
     std::vector<Ijr::StmtPtr> parse_error_arm_list(); // inside ( ... ) until )
     std::vector<Ijr::StmtPtr> parse_inline_list();    // same-line `;`-separated

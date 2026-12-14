@@ -157,14 +157,36 @@ std::string CodeGen::template_arg_str(const Expr& e) {
 std::string CodeGen::emit(Program& prog) {
     prog_ = &prog;
     out.str("");
-    // Functions that become coroutines: an unawaited call to one in a coroutine
-    // is awaited at the call site (async propagation, best effort).
+    // Async propagation: a function that awaits (or calls, for a value, a
+    // function that does) becomes a coroutine. Seed with the direct awaits,
+    // then close over value-context callers to a fixpoint. Functions that
+    // cannot be coroutines (main, handlers, non-scalar returns, ...) stop the
+    // propagation and keep the blocking fallback.
     async_calls_.clear();
-    for (auto& f : prog.free_funcs)
-        if (is_async_func(*f)) async_calls_.insert(f->name);
+    std::set<std::string> candidates;
+    auto note = [&](FuncDecl& f) {
+        if (can_be_coroutine(f)) candidates.insert(f.name);
+        if (f.has_await && can_be_coroutine(f)) async_calls_.insert(f.name);
+    };
+    for (auto& f : prog.free_funcs) note(*f);
     for (auto& c : prog.classes)
-        for (auto& m : c->funcs)
-            if (is_async_func(*m)) async_calls_.insert(m->name);
+        for (auto& m : c->funcs) note(*m);
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        auto consider = [&](FuncDecl& f) {
+            if (async_calls_.count(f.name) || !candidates.count(f.name)) return;
+            for (auto& callee : f.calls)
+                if (async_calls_.count(callee)) {
+                    async_calls_.insert(f.name);
+                    changed = true;
+                    return;
+                }
+        };
+        for (auto& f : prog.free_funcs) consider(*f);
+        for (auto& c : prog.classes)
+            for (auto& m : c->funcs) consider(*m);
+    }
     // Index variadic functions so call sites can pack their tail arguments.
     variadic_params_.clear();
     auto reg_variadic = [&](FuncDecl& f) {
@@ -681,13 +703,13 @@ void CodeGen::emit_error_class(ErrorClassDecl& c) {
     out << "};\n\n";
 }
 
-// A function whose await can become a real C++20 coroutine: it has awaits the
-// transform can rewrite, a concrete scalar return type (a Task<T> is consumed
-// by converting to T at non-awaited call sites, which only works for built-in
-// operator contexts), and is not a special member. Everything else keeps the
-// blocking ijr::await_wait fallback.
-bool CodeGen::is_async_func(const FuncDecl& f) {
-    if (!f.has_await || f.await_unsupported) return false;
+// Whether a function *could* be emitted as a C++20 coroutine: a concrete
+// scalar return type (a Task<T> is consumed by converting to T at non-awaited
+// call sites, which only works for built-in operator contexts), and no
+// context that cannot hold co_await/co_return. Whether it *is* one also
+// depends on async propagation (async_calls_).
+bool CodeGen::can_be_coroutine(const FuncDecl& f) {
+    if (f.await_unsupported) return false;
     if (f.name == "main" || f.name == "InMySelf" || f.name == "Del" || f.risk_except) return false;
     if (!f.named_rets.empty()) return false;
     for (auto& d : f.decorators)
@@ -699,6 +721,11 @@ bool CodeGen::is_async_func(const FuncDecl& f) {
         "signed short", "signed long", "signed long long",
     };
     return scalar.count(type_to_str(f.ret)) != 0;
+}
+
+// A function emitted as a coroutine (Task<T>): see async_calls_ in emit().
+bool CodeGen::is_async_func(const FuncDecl& f) {
+    return can_be_coroutine(f) && async_calls_.count(f.name) != 0;
 }
 
 // The C++ return type: a coroutine returns ijr::Task<T>.
@@ -793,6 +820,7 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
     // Await in this function becomes a real coroutine (co_await/co_return).
     bool async = is_async_func(f);
     FlagGuard async_guard(async_func_, async);
+    std::string task_ret = ret;
     if (async) ret = "ijr::Task<" + ret + ">";
 
     // CLI entry point: `func main(args : array[str]) -> int` becomes
@@ -855,6 +883,7 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
         emit_named_decls();
         emit_constraint_asserts(f);
         line(stmts_str(f.body));
+        if (async) line("co_return ijr_detail::no_return<" + task_ret + ">();");
         indent--;
         line("}");
         named_rets_ = saved_named;
@@ -884,6 +913,7 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
     emit_named_decls();
     emit_constraint_asserts(f);
     line(stmts_str(f.body));
+    if (async) line("co_return ijr_detail::no_return<" + task_ret + ">();");
     indent--;
     line("}");
     named_rets_ = saved_named;
@@ -1763,6 +1793,10 @@ struct FnSource : ijr::AwaitSource {
         return true;
     }
 };
+// End of an async function that fell off its last line: it must still be a
+// coroutine (co_return), and reaching here is an error, like a missing return.
+template<class T>
+T no_return() { throw std::runtime_error("async function reached its end without returning"); }
 }
 namespace ijr {
 template<class T>

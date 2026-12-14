@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <set>
 #include <iostream>
 
 namespace Ijr {
@@ -77,7 +78,9 @@ struct DerefExpr  : Expr { ExprPtr operand;         void dump(int d) const overr
 // args is one element for ordinary indexing (a[i]); several for explicit
 // template arguments (f[T1, T2] - bound left to right at a call).
 struct IndexExpr  : Expr { ExprPtr obj; std::vector<ExprPtr> args; void dump(int d) const override; };
-struct CallExpr   : Expr { ExprPtr callee; std::vector<ExprPtr> args; std::vector<std::string> kwargs; bool forward = false; void dump(int d) const override; };
+struct CallExpr   : Expr { ExprPtr callee; std::vector<ExprPtr> args; std::vector<std::string> kwargs; bool forward = false;
+                          bool discarded = false;  // statement position: the result is dropped
+                          void dump(int d) const override; };
 
 struct AllocExpr  : Expr { TypeNode type;           void dump(int d) const override; };
 struct NewExpr    : Expr { TypeNode type; std::vector<ExprPtr> args; void dump(int d) const override; };
@@ -205,6 +208,10 @@ struct FuncDecl {
     std::vector<StmtPtr> body;
     bool has_await = false;         // body contains await: runs on a resumable fiber
     bool await_unsupported = false; // await only inside a lambda/handler: no coroutine transform
+    // Names called in a value context (not a discarded statement, not inside
+    // a nested lambda): async propagation makes the caller async when one of
+    // them is.
+    std::set<std::string> calls;
     void dump(int d) const;
 };
 

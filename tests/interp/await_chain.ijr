@@ -1,0 +1,26 @@
+` Async propagation: a function that calls an async function for a value
+` becomes async itself, and `main` converts at the root.
+func base(int(n)) -> int:
+    return await ijr::after(1, n)
+
+func mid(int(n)) -> int:
+    return base(n) + 1
+
+func top(int(n)) -> int:
+    int v = mid(n)
+    return v * 2
+
+` shout is async through propagation (it only calls mid): inside it an
+` unawaited async call is awaited where a template would deduce Task[int].
+func shout(int(n)) -> int:
+    int v = mid(n)
+    printl(base(n))
+    return v
+
+func main() -> int:
+    if mid(4) != 5: return 1
+    if top(3) != 8: return 2
+    if shout(2) != 3: return 3
+    if base(7) != 7: return 4
+    printl("propagation ok")
+    return 0

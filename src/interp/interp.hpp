@@ -51,6 +51,32 @@ struct HostValue {
     HostValue(std::string v) : kind(Kind::Str), s(std::move(v)) {}
 };
 
+// ---- debugger surface ----
+// One frame of the interpreter's call stack, innermost first (index 0).
+struct FrameInfo {
+    int index = 0;             // 0 = innermost
+    std::string function;      // function or "lambda"
+    std::string file;          // setSourceName(), empty when unknown
+    int line = 0;              // source line currently executing in it
+};
+
+// A local variable of a frame, as data (the interpreter's environment stays
+// private).
+struct FrameValue {
+    std::string name;
+    std::string type;          // "int", "str", "array", "Point", ...
+    std::string text;          // debugger rendering (the language's toStr)
+};
+
+// The result of Interpreter::evalInFrame.
+struct EvalResult {
+    bool ok = true;
+    std::string error;         // when !ok
+    std::string type;
+    std::string text;
+    HostValue value;           // set when the value maps to a HostValue
+};
+
 // Handle to an awaitable the host completes from its own callback/event loop.
 // Not thread-safe: complete() runs on the interpreter thread (e.g. inside a
 // host source poll while the Ijr program is suspended in `await`).
@@ -164,6 +190,23 @@ public:
     // loader and the extra search roots (source dir is the working dir).
     void setModuleLoader(ModuleLoaderFn fn);
     void setModulePaths(const std::vector<std::string>& paths);
+
+    // ---- debugger surface ----
+    // Source name reported in FrameInfo::file (e.g. the file being run).
+    void setSourceName(const std::string& name);
+    // The call stack of the currently executing program, innermost first.
+    // Empty when nothing runs. Safe to call from a pause hook.
+    std::vector<FrameInfo> callStack() const;
+    // Locals declared in `frame` (0 = innermost, as in callStack()).
+    std::vector<FrameValue> frameLocals(int frame) const;
+    // Evaluate one expression in `frame`'s scope (may have side effects;
+    // meant for debugger input). Errors come back in EvalResult::error.
+    EvalResult evalInFrame(int frame, const std::string& expr);
+    // Called on every new source line while a program runs, before the line
+    // executes. The host may inspect frames and eval from it. Empty disables.
+    using PauseHook = std::function<void(const FrameInfo&)>;
+    void setPauseHook(PauseHook hook);
+    void clearPauseHook();
 
 private:
     friend class CoopRun;

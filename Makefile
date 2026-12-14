@@ -308,7 +308,7 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test host-await-test coop-await-test embed-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs runtime-abi-test amd-userptr
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test host-await-test coop-await-test debug-api-test embed-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs runtime-abi-test amd-userptr
 
 # ijr-interpreter: fast debug runs + REPL, no g++ involved.
 interpreter: ijr-compile
@@ -321,13 +321,19 @@ host-await-test: $(OUT)
 	    src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp src/interp/interp.cpp
 	/tmp/ijr_host_await
 
+# Debugger surface: stack, frame locals and eval-in-frame from a pause hook.
+debug-api-test: $(OUT)
+	$(CXX) $(CXXFLAGS) -o /tmp/ijr_debug_api tests/interp/debug_api.cpp \
+	    src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp src/interp/interp.cpp
+	/tmp/ijr_debug_api
+
 # Cooperative await: the host drives the suspended program across calls.
 coop-await-test: $(OUT)
 	$(CXX) $(CXXFLAGS) -o /tmp/ijr_coop_await tests/interp/coop_await.cpp \
 	    src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp src/interp/interp.cpp
 	/tmp/ijr_coop_await
 
-interpreter-test: ijr-compile host-await-test coop-await-test
+interpreter-test: ijr-compile host-await-test coop-await-test debug-api-test
 	@set -e; \
 	for f in tests/interp/*.ijr; do \
 	  echo "=== $$f"; \
@@ -342,6 +348,8 @@ interpreter-test: ijr-compile host-await-test coop-await-test
 	/tmp/ijr_await_user; \
 	./ijr-compile tests/interp/await_prop.ijr -o /tmp/ijr_await_prop >/dev/null; \
 	/tmp/ijr_await_prop; \
+	./ijr-compile tests/interp/await_chain.ijr -o /tmp/ijr_await_chain >/dev/null; \
+	/tmp/ijr_await_chain; \
 	echo "=== await really suspends (compiled coroutine path)"; \
 	./ijr-compile tests/e2e/await_suspend.ijr -o /tmp/ijr_await_suspend >/dev/null; \
 	/tmp/ijr_await_suspend; \

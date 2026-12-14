@@ -59,6 +59,7 @@ private:
     std::string fstring_str(const std::string& text);
     ExprPtr parseSubExpr(const std::string& code);
     // await -> C++20 coroutine transform
+    bool can_be_coroutine(const FuncDecl& f);
     bool is_async_func(const FuncDecl& f);
     std::string func_return_type(FuncDecl& f);
     std::string stmts_str(std::vector<StmtPtr>& stmts);

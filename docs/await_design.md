@@ -146,36 +146,38 @@ that is landed:
 
 ## What is left after this run
 
-- Step 1 (propagation) is partially implemented:
-  - An awaited async call propagates: the parser marks the caller as awaiting,
-    and a scalar caller becomes a coroutine.
+- Step 1 (propagation) is implemented for the coroutine-capable subset:
+  - The parser records the functions each function calls in a value context.
+    Codegen seeds the async set with the direct awaits and closes over callers
+    to a fixpoint: if `f` calls an async `g` for a value, `f` is async too
+    (`tests/interp/await_chain.ijr`).
+  - Propagation stops at functions that cannot be coroutines (`main`,
+    constructors/destructors, `@Risk Except` bodies, lambdas, kernels,
+    non-scalar returns, named returns). Those keep the blocking fallback.
   - Inside a coroutine, an *unawaited* call to an async function is awaited at
     the call site (`co_await (ijr::await_or(call))`), so template contexts that
     cannot deduce through `Task<T>` (`printl(f())`, `str(f())`, array
-    literals, ...) work as long as the enclosing function is already a
-    coroutine. Contexts where an inserted `co_await` would be ill-formed are
-    excluded: a lambda body, an else-guarded value or else arm (a lambda /
-    catch), and `auto x = f()` (which keeps the task so it can be awaited
-    later).
-  - Outside a coroutine (e.g. `main`, or a function that never awaits) an
-    unawaited async call still relies on `Task<T>::operator T()` at the call
-    site (the compiled backend drives the task, the interpreter already ran it
-    on its fiber). That conversion covers the contexts the compiler emits for
-    scalar `T`: declaration/assignment, arithmetic and comparison, argument
-    passing, return, ternary and a discarded call
-    (`tests/interp/await_prop.ijr`). It does **not** cover:
+    literals, ...) work. Contexts where an inserted `co_await` would be
+    ill-formed are excluded: a lambda body, an else-guarded value or else arm
+    (a lambda / catch), and `auto x = f()` (which keeps the task so it can be
+    awaited later).
+  - Where propagation stopped, an unawaited async call relies on
+    `Task<T>::operator T()` at the call site (the compiled backend drives the
+    task, the interpreter already ran it on its fiber). That conversion covers
+    the contexts the compiler emits for scalar `T`: declaration/assignment,
+    arithmetic and comparison, argument passing, return, ternary and a
+    discarded call (`tests/interp/await_prop.ijr`). It does **not** cover:
   - template argument deduction, so `printl(f())`, `str(f())`, `fmt(f())` and
     container literals such as `[f(), 1]` do not compile;
   - `auto x = f()`, which stores a `Task<T>` (it must then be awaited, and a
     later member access or compound assignment on `x` does not see `T`);
   - member access or indexing on the task itself (`f().field`, `f()[0]`);
   - a function reference to an async function.
-  Full propagation (every caller becomes async, non-awaited async calls
-  diagnosed) would remove these; until then they are compile-time errors, not
-  silent misbehaviour. The remaining work is to make a function async because
-  it calls an async function (today only an explicit `await` in its body makes
-  it one), which in turn needs the handler/lambda exclusions above to stay on
-  the blocking fallback.
+  A call site that cannot convert is a compile-time error, not silent
+  misbehaviour. Making the stopping functions themselves coroutines (e.g. a
+  coroutine `main`, or a lambda with a declared task type) would remove these;
+  propagation is also by name, so overloads and shadowed names are treated
+  conservatively.
 - The coroutine path is disabled per function for `main`, constructors and
   destructors, `@Risk Except` bodies, lambdas, and kernels; those keep the
   blocking fallback. `await` in a lambda or handler makes the whole enclosing
