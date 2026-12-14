@@ -68,6 +68,18 @@ def main():
     torch.ops.torch_ijrsdk.exp(e).sum().backward()
     if close("exp grad", e.grad, torch.exp(e.detach())) != 0: return 17
 
+    d1 = torch.tensor([2.0, -3.0, 0.5], requires_grad=True)
+    d2 = torch.tensor([4.0, 5.0, 2.0], requires_grad=True)
+    if close("div", torch.ops.torch_ijrsdk.div(d1, d2), d1 / d2) != 0: return 18
+    torch.ops.torch_ijrsdk.div(d1, d2).sum().backward()
+    if close("div grad a", d1.grad, 1.0 / d2.detach()) != 0: return 19
+    if close("div grad b", d2.grad, -d1.detach() / d2.detach() ** 2) != 0: return 20
+
+    ng = torch.tensor([1.5, -2.0], requires_grad=True)
+    if close("neg", torch.ops.torch_ijrsdk.neg(ng), -ng) != 0: return 21
+    torch.ops.torch_ijrsdk.neg(ng).sum().backward()
+    if not torch.equal(ng.grad, torch.full_like(ng, -1.0)): return 22
+
     # the nn layers on top of the ops
     from torch_ijrsdk import nn
     net = nn.MLP([4, 8, 2])

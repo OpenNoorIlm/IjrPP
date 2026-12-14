@@ -59,6 +59,8 @@ loss.backward()
 | `matmul(a, b)` | IjrSDK | IjrSDK (both operands) |
 | `vecadd(a, b)` | IjrSDK | trivial |
 | `relu(a)` | IjrSDK | mask |
+| `div(a, b)` | IjrSDK | in Torch |
+| `neg(a)` | IjrSDK | `-g` |
 | `scale(a, s)` | IjrSDK | `s * g` |
 | `softmax(a)` | IjrSDK | in Torch |
 

@@ -42,6 +42,26 @@ func main() -> int:
         wantMul.push_back(a[i] * b[i])
     if Check("mul", GpuMap("mul", a, b, noargs, 0), wantMul) != 0: return 18
 
+    ` div: c[i] = a[i] / b2[i] (hardware reciprocal - compare with a tolerance)
+    array[float] b2
+    for (int i = 0; i < 64; i++):
+        b2.push_back(float(i + 1))
+    array[float] gotDiv = GpuMap("div", a, b2, noargs, 0)
+    if gotDiv.size() < 64: return 20
+    for (int i = 0; i < 64; i++):
+        float wantD = a[i] / b2[i]
+        float diffD = gotDiv[i] - wantD
+        if diffD < 0.0: diffD = -diffD
+        if diffD > 0.001 * (1.0 + wantD):
+            printl("div mismatch at ", i, ": ", gotDiv[i], " != ", wantD)
+            return 20
+
+    ` neg: c[i] = -a[i]
+    array[float] wantNeg
+    for (int i = 0; i < 64; i++):
+        wantNeg.push_back(-a[i])
+    if Check("neg", GpuMap("neg", a, a, noargs, 0), wantNeg) != 0: return 21
+
     ` relu: c[i] = max(a[i], 0) - feed it negative values
     array[float] neg
     array[float] wantRelu

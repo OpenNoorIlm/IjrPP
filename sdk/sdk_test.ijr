@@ -33,6 +33,13 @@ func main() -> int:
     d.relu(s, r)
     if not near(r.get(0), 2.5, 0.0001): return 8
 
+    Tensor dv = d.tensor(0)
+    d.div(a, s, dv)              ` s = 2.5 5 7.5 10 -> every a[i]/s[i] = 0.4
+    if not near(dv.get(2), 0.4, 0.0001): return 22
+    Tensor ng = d.tensor(0)
+    d.neg(a, ng)
+    if not near(ng.get(1), -2.0, 0.0001): return 23
+
     ` 2x3 * 3x2 = 2x2
     Tensor m1 = d.tensor(6)        ` [[1,2,3],[4,5,6]]
     Tensor m2 = d.tensor(6)        ` [[7,8],[9,10],[11,12]]

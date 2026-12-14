@@ -281,6 +281,10 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
         shader = Isa_mul(at)
     else if kind == "exp":
         shader = Isa_expk(at)
+    else if kind == "div":
+        shader = Isa_divk(at)
+    else if kind == "neg":
+        shader = Isa_negk(at)
     else if kind == "copy":
         shader = Isa_copy(at)
     else if kind == "relu":
@@ -443,6 +447,34 @@ func GpuMatmulT(Tensor(a), Tensor(b), int(rows), int(inner), int(cols)) -> Tenso
     Tensor t
     t.resize(rows * cols)
     for (int i = 0; i < rows * cols; i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level a / b on the GPU.
+func GpuDivT(Tensor(a), Tensor(b)) -> Tensor:
+    array[float] av
+    array[float] bv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+        bv.push_back(b.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("div", av, bv, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level negation on the GPU.
+func GpuNegT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("neg", av, av, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
         t.set(i, c[i])
     return t
 

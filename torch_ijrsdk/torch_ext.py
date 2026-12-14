@@ -75,6 +75,34 @@ class IjrMul(torch.autograd.Function):
         return da, db
 
 
+class IjrDiv(torch.autograd.Function):
+    """a / b computed by IjrSDK; the elementwise backward is in Torch."""
+
+    @staticmethod
+    def forward(ctx, a, b):
+        import torch_ijrsdk as ti
+        ctx.save_for_backward(a, b)
+        return _flat(ti.div(a.contiguous(), b.contiguous(), a.numel()), a.shape)
+
+    @staticmethod
+    def backward(ctx, g):
+        a, b = ctx.saved_tensors
+        return g / b, -g * a / (b * b)
+
+
+class IjrNeg(torch.autograd.Function):
+    """-a computed by IjrSDK; backward is -g."""
+
+    @staticmethod
+    def forward(ctx, a):
+        import torch_ijrsdk as ti
+        return _flat(ti.neg(a.contiguous(), a.numel()), a.shape)
+
+    @staticmethod
+    def backward(ctx, g):
+        return -g
+
+
 class IjrExp(torch.autograd.Function):
     """e^x computed by IjrSDK; backward is g * out."""
 
@@ -157,6 +185,8 @@ def register():
     lib.define("relu(Tensor a) -> Tensor")
     lib.define("mul(Tensor a, Tensor b) -> Tensor")
     lib.define("exp(Tensor a) -> Tensor")
+    lib.define("div(Tensor a, Tensor b) -> Tensor")
+    lib.define("neg(Tensor a) -> Tensor")
     lib.define("scale(Tensor a, float s) -> Tensor")
     lib.impl("matmul", IjrMatmul.apply)
     lib.impl("vecadd", IjrVecadd.apply)
@@ -164,6 +194,8 @@ def register():
     lib.impl("relu", IjrRelu.apply)
     lib.impl("mul", IjrMul.apply)
     lib.impl("exp", IjrExp.apply)
+    lib.impl("div", IjrDiv.apply)
+    lib.impl("neg", IjrNeg.apply)
     lib.impl("scale", IjrScale.apply)
     _registered = lib
     return lib

@@ -103,6 +103,8 @@ class Device():
     Public func(Tensor, Tensor) -> Tensor gpuVecadd = null
     Public func(Tensor, Tensor) -> Tensor gpuMul = null
     Public func(Tensor) -> Tensor gpuExp = null
+    Public func(Tensor, Tensor) -> Tensor gpuDiv = null
+    Public func(Tensor) -> Tensor gpuNeg = null
     Public func(Tensor) -> Tensor gpuRelu = null
     Public func(Tensor, float) -> Tensor gpuScale = null
 
@@ -189,6 +191,30 @@ class Device():
         c.resize(a.size())
         for (int i = 0; i < a.size(); i++):
             c.set(i, sdk_exp(a.get(i)))
+
+    ` Elementwise a / b, routed to the GPU backend when it has one.
+    Public func div(child: self, Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuDiv != null:
+                c.copy_from(self.gpuDiv(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, a.get(i) / b.get(i))
+
+    ` Elementwise negation, routed to the GPU backend when it has one.
+    Public func neg(child: self, Tensor(a), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuNeg != null:
+                c.copy_from(self.gpuNeg(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, -a.get(i))
 
     ` Elementwise product, routed to the GPU backend when it has one.
     Public func mul(child: self, Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:

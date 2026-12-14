@@ -14,6 +14,12 @@ $kernel func mul(array[float](a), array[float](b), ref array[float](c), int(i)) 
 $kernel func expk(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = exp(a[i])
 
+$kernel func divk(array[float](a), array[float](b), ref array[float](c), int(i)) -> nothing:
+    c[i] = a[i] / b[i]
+
+$kernel func negk(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = -a[i]
+
 $kernel func relu(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] > 0.0 ? a[i] : 0.0
 
@@ -89,6 +95,12 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         expk(a, c, i)
     if c[0] < 2.718 or c[0] > 2.719 or c[1] < 7.388 or c[1] > 7.391: return 18
+    for (int i = 0; i < 2; i++):
+        divk(a, b, c, i)
+    if c[0] < 0.3333 or c[0] > 0.3334 or c[1] != 0.5: return 19
+    for (int i = 0; i < 2; i++):
+        negk(a, c, i)
+    if c[0] != -1.0 or c[1] != -2.0: return 20
     for (int i = 0; i < 2; i++):
         scale(a, 2.0, c, i)
     if c[0] != 2.0 or c[1] != 4.0: return 2
