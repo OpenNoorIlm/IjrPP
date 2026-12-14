@@ -1,0 +1,13 @@
+` value_semantics.ijr - arrays are value types like std::vector: storing
+` one copies it, so mutating the original does not change the stored one.
+func main() -> int:
+    array[int] inner = [1, 2]
+    array[array[int]] outer
+    outer.push_back(inner)
+    inner.push_back(3)
+    if outer[0].size() != 2: return 1
+    array[array[int]] lit = [inner]
+    inner.push_back(4)
+    if lit[0].size() != 3: return 2
+    printl("value semantics ok")
+    return 0

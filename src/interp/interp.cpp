@@ -796,7 +796,7 @@ struct InterpImpl {
             auto& a = *obj.arr;
             if (name == "size" || name == "length") return mkInt((long long)a.size());
             if (name == "empty") return mkBool(a.empty());
-            if (name == "push_back") { if (hasArgs) a.push_back(args[0]); return mkNull(); }
+            if (name == "push_back") { if (hasArgs) a.push_back(cloneValue(args[0])); return mkNull(); }
             if (name == "pop_back") { if (!a.empty()) a.pop_back(); return mkNull(); }
             if (name == "clear") { a.clear(); return mkNull(); }
             if (name == "front") return a.empty() ? mkNull() : a.front();
@@ -1077,12 +1077,12 @@ struct InterpImpl {
         }
         if (auto* x = dynamic_cast<const ArrayLit*>(&e)) {
             Value a = mkArray();
-            for (auto& it : x->items) a.arr->push_back(eval(*it, env));
+            for (auto& it : x->items) a.arr->push_back(cloneValue(eval(*it, env)));
             return a;
         }
         if (auto* x = dynamic_cast<const TupleExpr*>(&e)) {
             Value a = mkArray();
-            for (auto& it : x->items) a.arr->push_back(eval(*it, env));
+            for (auto& it : x->items) a.arr->push_back(cloneValue(eval(*it, env)));
             return a;
         }
         if (auto* x = dynamic_cast<const LambdaExpr*>(&e)) {
@@ -1204,7 +1204,7 @@ struct InterpImpl {
                     execBlock(pr->set_body, e);
                     return;
                 }
-                *obj.obj->field(m->member) = v;
+                *obj.obj->field(m->member) = cloneValue(v);
                 return;
             }
             fail("cannot assign member on this value");
@@ -1215,7 +1215,7 @@ struct InterpImpl {
             if (obj.k == VK::Array && obj.arr) {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
-                (*obj.arr)[(size_t)i] = v;
+                (*obj.arr)[(size_t)i] = cloneValue(v);
                 return;
             }
             if (obj.k == VK::Str) {
