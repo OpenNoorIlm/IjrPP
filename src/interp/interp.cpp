@@ -510,7 +510,7 @@ struct InterpImpl {
         Value val;
         if (v.init) val = eval(*v.init, env);
         else if (!v.type.names.empty() && classes.count(v.type.names[0]))
-            val = instantiate(v.type.names[0], {}, env);
+            val = instantiate(v.type.names[0], {}, env, 0, typeArgNames(v.type));
         else if (!v.type.names.empty() && datas.count(v.type.names[0])) {
             Value o; o.k = VK::Object; o.obj = std::make_shared<Object>();
             o.obj->cls = v.type.names[0];
@@ -547,38 +547,67 @@ struct InterpImpl {
     }
 
     // ---- calls ----
-    // where T: Base - the interpreter is dynamically typed, so the check is
-    // on the argument value bound to a parameter declared with type T: it
-    // must be Base or inherit from it (primitives match exactly).
+    // True when `have` is `want` or inherits from it (walking the class bases).
+    bool isOrInherits(const std::string& have, const std::string& want) {
+        std::string c = have;
+        for (int depth = 0; depth < 32 && !c.empty(); depth++) {
+            if (c == want) return true;
+            auto it = classes.find(c);
+            if (it == classes.end()) return false;
+            std::string next;
+            for (auto& base : it->second->inherits) {
+                if (base == want) return true;
+                if (next.empty()) next = base;
+            }
+            c = next;
+        }
+        return false;
+    }
+
+    // where T: Base - the interpreter is dynamically typed, so a check is on a
+    // type name (a class template argument) or on the argument value bound to
+    // a parameter declared with type T: it must be Base or inherit from it
+    // (primitives match exactly).
     bool matchesConstraint(const Value& v, const std::string& want) {
         const Value* p = &v;
         if (p->k == VK::Ref && p->ref) p = p->ref.get();
-        if (p->k == VK::Object && p->obj) {
-            std::string c = p->obj->cls;
-            for (int depth = 0; depth < 32 && !c.empty(); depth++) {
-                if (c == want) return true;
-                auto it = classes.find(c);
-                if (it == classes.end()) return false;
-                std::string next;
-                for (auto& base : it->second->inherits) {
-                    if (base == want) return true;
-                    if (next.empty()) next = base;
-                }
-                c = next;
-            }
-            return false;
-        }
+        if (p->k == VK::Object && p->obj) return isOrInherits(p->obj->cls, want);
         std::string have = p->k == VK::Int ? "int" : p->k == VK::Float ? "float"
                          : p->k == VK::Str ? "str" : p->k == VK::Bool ? "bool"
                          : p->k == VK::Char ? "char" : "";
         return have == want;
     }
 
-    void checkConstraints(const FuncDecl& fn, const std::vector<Value>& args) {
-        for (auto& tc : fn.constraints) {
+    bool matchesConstraintType(const std::string& have, const std::string& want) {
+        return have == want || isOrInherits(have, want);
+    }
+
+    // type_bindings maps a template param (T) to an explicit type argument
+    // (Box[Shape] -> T = Shape); when it is absent or does not name the
+    // constrained param, the argument bound to a parameter of type T is used.
+    void checkConstraints(const std::vector<TypeConstraint>& cons,
+                          const std::vector<TemplateParam>& tparams,
+                          const std::vector<ParamNode>& params,
+                          const std::vector<Value>& args,
+                          const std::unordered_map<std::string, std::string>* type_bindings = nullptr) {
+        for (auto& tc : cons) {
+            bool is_type = true;
+            for (auto& tp : tparams)
+                if (tp.name == tc.param && tp.kind != "type") is_type = false;
+            if (!is_type) continue;
+            std::string want = tc.type.names.empty() ? "" : tc.type.names[0];
+            if (want.empty()) continue;
+            if (type_bindings) {
+                auto b = type_bindings->find(tc.param);
+                if (b != type_bindings->end() && !b->second.empty()) {
+                    if (!matchesConstraintType(b->second, want))
+                        fail("constraint not satisfied: " + tc.param + " must be " + want);
+                    continue;
+                }
+            }
             size_t pos = 0;
             bool found = false;
-            for (auto& p : fn.params) {
+            for (auto& p : params) {
                 if (p.kind == ParamKind::Self) continue;
                 if ((p.kind == ParamKind::Simple || p.kind == ParamKind::Pointer) &&
                     p.type.names.size() == 1 && p.type.names[0] == tc.param) {
@@ -588,11 +617,13 @@ struct InterpImpl {
                 pos += p.kind == ParamKind::Grouped ? p.group.size() : 1;
             }
             if (!found || pos >= args.size()) continue;
-            std::string want = tc.type.names.empty() ? "" : tc.type.names[0];
-            if (want.empty()) continue;
             if (!matchesConstraint(args[pos], want))
                 fail("constraint not satisfied: " + tc.param + " must be " + want);
         }
+    }
+
+    void checkConstraints(const FuncDecl& fn, const std::vector<Value>& args) {
+        checkConstraints(fn.constraints, fn.template_params, fn.params, args);
     }
 
     Value callFunc(const FuncVal& fv, std::vector<Value> args, std::vector<std::string> kwargs, int line) {
@@ -751,11 +782,34 @@ struct InterpImpl {
         for (auto& b : bi->second->inherits) inheritFields(o, b);
     }
 
-    Value instantiate(const std::string& cls, std::vector<Value> args, std::shared_ptr<Env> env, int line = 0) {
+    // Type arguments spelled at an instantiation site: Box[Shape] -> Shape.
+    std::vector<std::string> typeArgNames(const TypeNode& t) {
+        std::vector<std::string> out;
+        for (auto& g : t.generics) out.push_back(g->names.empty() ? "" : g->names[0]);
+        return out;
+    }
+    // A template argument written as an expression: Box[Shape](...) / f[3](...).
+    std::string exprTypeArg(const Expr& e) {
+        if (auto* id = dynamic_cast<const IdentExpr*>(&e)) return id->name;
+        if (auto* i = dynamic_cast<const IntLit*>(&e)) return std::to_string(i->value);
+        if (auto* b = dynamic_cast<const BoolLit*>(&e)) return b->value ? "true" : "false";
+        return "";
+    }
+
+    Value instantiate(const std::string& cls, std::vector<Value> args, std::shared_ptr<Env> env,
+                      int line = 0, const std::vector<std::string>& targs = {}) {
         auto o = newObject(cls);
         Value ov; ov.k = VK::Object; ov.obj = o;
         auto ci = classes.find(cls);
         if (ci == classes.end()) return ov;
+        // where T: Base on the class: bind the template params from the type
+        // arguments (Box[Shape] b) and check the constraints before running
+        // the constructor.
+        std::unordered_map<std::string, std::string> bindings;
+        for (size_t i = 0; i < ci->second->template_params.size() && i < targs.size(); ++i)
+            if (!targs[i].empty()) bindings[ci->second->template_params[i].name] = targs[i];
+        checkConstraints(ci->second->constraints, ci->second->template_params,
+                         ci->second->params, args, &bindings);
         // bind params: positional args fill the class params in order
         size_t ai = 0;
         for (auto& p : ci->second->params) {
@@ -1178,14 +1232,14 @@ struct InterpImpl {
                 (void)fake;
                 return mkError(name + "()");
             }
-            Value r = instantiate(name, args, env, e.line);
+            Value r = instantiate(name, args, env, e.line, typeArgNames(x->type));
             r.ptr = true;   // new T yields a T*
             return r;
         }
         if (auto* x = dynamic_cast<const AllocExpr*>(&e)) {
             std::string name = x->type.names.empty() ? "" : x->type.names[0];
             if (classes.count(name)) {
-                Value r = instantiate(name, {}, env, e.line);
+                Value r = instantiate(name, {}, env, e.line, typeArgNames(x->type));
                 r.ptr = true;   // alloc(T) yields a T*
                 return r;
             }
@@ -1619,8 +1673,17 @@ struct InterpImpl {
             fail("unknown function '" + name + "'");
         }
 
-        // f[3](...) - value generics
+        // T[A](...) - a generic class constructor with explicit type args
+        // (Box[Shape](...)), or f[3](...) - value generics.
         if (auto* ix = dynamic_cast<const IndexExpr*>(c.callee.get())) {
+            if (auto* id = dynamic_cast<const IdentExpr*>(ix->obj.get())) {
+                auto ci = classes.find(id->name);
+                if (ci != classes.end()) {
+                    std::vector<std::string> targs;
+                    for (auto& a : ix->args) targs.push_back(exprTypeArg(*a));
+                    return instantiate(id->name, args, env, c.line, targs);
+                }
+            }
             Value fv = eval(*ix, env);
             if (fv.k == VK::Func) return callValue(fv, args, c.kwargs, c.line);
         }
