@@ -1,0 +1,30 @@
+import ijr::unittest
+
+func main() -> int:
+    TestCase t
+    t.assert_true(true)
+    t.assert_false(false)
+    t.assert_eq_int(2, 2)
+    t.assert_eq_str("a", "a")
+    t.assert_almost_eq(1.0, 1.0000005)
+    t.assert_less(1, 2)
+    t.assert_greater(2, 1)
+    t.assert_in_str("bc", "abcd")
+    t.assert_not_in_str("zz", "abcd")
+    if not t.ok(): return 1
+    if t.tests != 9: return 2
+    if t.failures != 0: return 3
+    if t.report() != "9 tests, 0 failures": return 4
+
+    ` failing assertions are collected, not thrown
+    TestCase u
+    u.assert_eq_int(1, 2)
+    u.assert_true(false, "must fail")
+    if u.ok(): return 5
+    if u.tests != 2 or u.failures != 2: return 6
+    if u.messages.size() != 2: return 7
+    if u.report().find("2 tests, 2 failures") != 0: return 8
+    if u.report().find("must fail") == -1: return 9
+
+    printl("unittest ok")
+    return 0

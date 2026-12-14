@@ -1,0 +1,303 @@
+` ijr::tokenize - a Python-source tokenizer (ported from Python 3.14's
+` tokenize).  It is self-contained: the token numbers mirror ijr::token but
+` modules may not import each other, so the constants are repeated here as
+` functions.  Covered: names, keywords, numbers, strings (including triple
+` quoted and prefixed), comments, operators, INDENT/DEDENT, NEWLINE/NL and
+` ENDMARKER.  F-strings are lexed the pre-3.12 way (NAME + STRING) and the
+` rarely used ENCODING token is not produced - generate from a string only.
+` Names carry a tokenize_ prefix because imported modules share one namespace.
+
+Public class TokenInfo():
+    Public int type = 0
+    Public str string = ""
+    Public array[int] start
+    Public array[int] end
+    Public str line = ""
+
+func tokenize_ENDMARKER() -> int: return 0
+func tokenize_NAME() -> int: return 1
+func tokenize_NUMBER() -> int: return 2
+func tokenize_STRING() -> int: return 3
+func tokenize_NEWLINE() -> int: return 4
+func tokenize_INDENT() -> int: return 5
+func tokenize_DEDENT() -> int: return 6
+func tokenize_OP() -> int: return 55
+func tokenize_COMMENT() -> int: return 65
+func tokenize_NL() -> int: return 66
+func tokenize_ERRORTOKEN() -> int: return 67
+func tokenize_ENCODING() -> int: return 68
+
+func tokenize_is_name_start(str(c)) -> bool:
+    if c.size() == 0:
+        return false
+    int code = c[0]
+    return (code >= 97 and code <= 122) or (code >= 65 and code <= 90) or code == 95
+
+func tokenize_is_name_char(str(c)) -> bool:
+    return tokenize_is_name_start(c) or (c.size() > 0 and c[0] >= 48 and c[0] <= 57)
+
+func tokenize_is_digit(str(c)) -> bool:
+    return c.size() > 0 and c[0] >= 48 and c[0] <= 57
+
+func tokenize_is_quote(str(c)) -> bool:
+    return c == "\"" or c == "'"
+
+func tokenize_is_string_prefix(str(t)) -> bool:
+    if t.size() == 0 or t.size() > 3:
+        return false
+    for (int i = 0; i < t.size(); i++):
+        str c = t.substr(i, 1)
+        if c != "r" and c != "R" and c != "b" and c != "B" and c != "u" and c != "U" and c != "f" and c != "F":
+            return false
+    return true
+
+Public class Tokenizer():
+    Public str src = ""
+    Public int pos = 0
+    Public int line = 1
+    Public int col = 0
+    Public str cur_line = ""
+    Public array[TokenInfo] toks
+    Public array[int] indents
+    Public int depth = 0
+    Public bool line_start = true
+    Public bool line_had_token = false
+
+    Public func peek(child: self, int(k)) -> str:
+        int i = self.pos + k
+        if i < 0 or i >= self.src.size():
+            return ""
+        str r = ""
+        r.push_back(self.src[i])
+        return r
+
+    Public func advance(child: self) -> nothing:
+        self.pos = self.pos + 1
+        self.col = self.col + 1
+
+    ` The physical line starting at pos (with its newline).
+    Public func read_line(child: self) -> str:
+        int end = self.pos
+        while end < self.src.size() and self.src[end] != 10:
+            end = end + 1
+        if end < self.src.size():
+            end = end + 1
+        return self.src.substr(self.pos, end - self.pos)
+
+    Public func emit_simple(child: self, int(typ), str(text), int(sline), int(scol), str(line_text)) -> nothing:
+        TokenInfo ti
+        ti.type = typ
+        ti.string = text
+        int endcol = scol + text.size()
+        ti.start = [sline, scol]
+        ti.end = [sline, endcol]
+        ti.line = line_text
+        self.toks.push_back(ti)
+
+    Public func emit_span(child: self, int(typ), str(text), int(sline), int(scol), int(eline), int(ecol), str(line_text)) -> nothing:
+        TokenInfo ti
+        ti.type = typ
+        ti.string = text
+        ti.start = [sline, scol]
+        ti.end = [eline, ecol]
+        ti.line = line_text
+        self.toks.push_back(ti)
+
+    ` Consume indentation at the start of a logical line, emitting
+    ` INDENT/DEDENT.  Blank and comment-only lines are left to the scanner.
+    Public func handle_indent(child: self) -> nothing:
+        int start = self.pos
+        int width = 0
+        while true:
+            str ch = self.peek(0)
+            if ch == " ":
+                width = width + 1
+                self.advance()
+            else if ch == "\t":
+                width = width + 8 - (width % 8)
+                self.advance()
+            else if ch == "\f":
+                width = 0
+                self.advance()
+            else:
+                break
+        str rest = self.peek(0)
+        if rest == "\n" or rest == "#" or rest == "":
+            self.line_start = false
+            return
+        str ws = self.src.substr(start, self.pos - start)
+        int top = self.indents[self.indents.size() - 1]
+        if width > top:
+            self.indents.push_back(width)
+            self.emit_simple(tokenize_INDENT(), ws, self.line, 0, self.cur_line)
+        else:
+            while self.indents.size() > 1 and width < self.indents[self.indents.size() - 1]:
+                self.indents.pop_back()
+                self.emit_simple(tokenize_DEDENT(), "", self.line, 0, self.cur_line)
+        self.line_start = false
+
+    ` The prefix letters (if any) are already consumed; sline/scol are the
+    ` token start.  The opening quote is at pos.
+    Public func lex_string(child: self, str(prefix), int(sline), int(scol)) -> nothing:
+        str line_text = self.cur_line
+        str text = prefix
+        str q = self.peek(0)
+        text = text + q
+        self.advance()
+        bool triple = self.peek(0) == q and self.peek(1) == q
+        if triple:
+            text = text + q + q
+            self.advance()
+            self.advance()
+        while self.pos < self.src.size():
+            str c = self.peek(0)
+            if c == "\n":
+                if not triple:
+                    self.emit_span(tokenize_ERRORTOKEN(), text, sline, scol, self.line, self.col, line_text)
+                    return
+                text = text + c
+                self.advance()
+                self.line = self.line + 1
+                self.col = 0
+                self.cur_line = self.read_line()
+            else if c == "\\":
+                text = text + c
+                self.advance()
+                if self.pos < self.src.size():
+                    str e = self.peek(0)
+                    text = text + e
+                    if e == "\n":
+                        self.advance()
+                        self.line = self.line + 1
+                        self.col = 0
+                        self.cur_line = self.read_line()
+                    else:
+                        self.advance()
+            else if c == q:
+                text = text + c
+                self.advance()
+                if not triple:
+                    self.emit_span(tokenize_STRING(), text, sline, scol, self.line, self.col, line_text)
+                    return
+                if self.peek(0) == q and self.peek(1) == q:
+                    text = text + q + q
+                    self.advance()
+                    self.advance()
+                    self.emit_span(tokenize_STRING(), text, sline, scol, self.line, self.col, line_text)
+                    return
+            else:
+                text = text + c
+                self.advance()
+        self.emit_span(tokenize_ERRORTOKEN(), text, sline, scol, self.line, self.col, line_text)
+
+    Public func lex_name(child: self) -> nothing:
+        int start = self.pos
+        int scol = self.col
+        while tokenize_is_name_char(self.peek(0)):
+            self.advance()
+        str text = self.src.substr(start, self.pos - start)
+        if tokenize_is_quote(self.peek(0)) and tokenize_is_string_prefix(text):
+            self.lex_string(text, self.line, scol)
+            return
+        self.line_had_token = true
+        self.emit_simple(tokenize_NAME(), text, self.line, scol, self.cur_line)
+
+    Public func lex_number(child: self) -> nothing:
+        int start = self.pos
+        int scol = self.col
+        while self.pos < self.src.size():
+            str c = self.peek(0)
+            if tokenize_is_name_char(c) or c == ".":
+                self.advance()
+            else if (c == "+" or c == "-") and self.pos > start:
+                str prev = self.src.substr(self.pos - 1, 1)
+                if prev == "e" or prev == "E":
+                    self.advance()
+                else:
+                    break
+            else:
+                break
+        self.line_had_token = true
+        self.emit_simple(tokenize_NUMBER(), self.src.substr(start, self.pos - start), self.line, scol, self.cur_line)
+
+    Public func lex_op(child: self) -> nothing:
+        int scol = self.col
+        array[str] multi = ["**=", "//=", ">>=", "<<=", "...", "->", ":=", "==", "!=", "<=", ">=", "<<", ">>", "**", "//", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "@="]
+        for m in multi:
+            if self.pos + m.size() <= self.src.size() and self.src.substr(self.pos, m.size()) == m:
+                self.line_had_token = true
+                for (int i = 0; i < m.size(); i++):
+                    self.advance()
+                self.emit_simple(tokenize_OP(), m, self.line, scol, self.cur_line)
+                return
+        str c = self.peek(0)
+        if c == "(" or c == "[" or c == "{":
+            self.depth = self.depth + 1
+        else if c == ")" or c == "]" or c == "}":
+            if self.depth > 0:
+                self.depth = self.depth - 1
+        self.line_had_token = true
+        self.advance()
+        self.emit_simple(tokenize_OP(), c, self.line, scol, self.cur_line)
+
+    Public func run(child: self) -> array[TokenInfo]:
+        self.indents.push_back(0)
+        self.cur_line = self.read_line()
+        while self.pos < self.src.size():
+            if self.line_start and self.depth == 0:
+                self.handle_indent()
+                if self.pos >= self.src.size():
+                    break
+            str c = self.peek(0)
+            if c == " " or c == "\t" or c == "\f":
+                self.advance()
+            else if c == "\n":
+                int typ = tokenize_NEWLINE()
+                if self.depth > 0 or not self.line_had_token:
+                    typ = tokenize_NL()
+                self.emit_simple(typ, "\n", self.line, self.col, self.cur_line)
+                self.advance()
+                self.line = self.line + 1
+                self.col = 0
+                self.line_start = true
+                self.line_had_token = false
+                self.cur_line = self.read_line()
+            else if c == "#":
+                int scol = self.col
+                int start = self.pos
+                while self.pos < self.src.size() and self.peek(0) != "\n":
+                    self.advance()
+                self.emit_simple(tokenize_COMMENT(), self.src.substr(start, self.pos - start), self.line, scol, self.cur_line)
+            else if c == "\\" and self.peek(1) == "\n":
+                self.advance()
+                self.advance()
+                self.line = self.line + 1
+                self.col = 0
+                self.line_start = true
+                self.cur_line = self.read_line()
+            else if tokenize_is_quote(c):
+                self.lex_string("", self.line, self.col)
+            else if tokenize_is_digit(c):
+                self.lex_number()
+            else if tokenize_is_name_start(c):
+                self.lex_name()
+            else:
+                self.lex_op()
+        ` a final line without a newline still ends with NEWLINE
+        if self.line_had_token:
+            self.emit_simple(tokenize_NEWLINE(), "", self.line, self.col, self.cur_line)
+        while self.indents.size() > 1:
+            self.indents.pop_back()
+            self.emit_simple(tokenize_DEDENT(), "", self.line, 0, self.cur_line)
+        self.emit_simple(tokenize_ENDMARKER(), "", self.line, 0, self.cur_line)
+        return self.toks
+
+` Tokenize Python source text (CRLF is normalized to LF).
+func tokenize(str(source)) -> array[TokenInfo]:
+    Tokenizer tz
+    for (int i = 0; i < source.size(); i++):
+        str c = source.substr(i, 1)
+        if c == "\r" and i + 1 < source.size() and source.substr(i + 1, 1) == "\n":
+            continue
+        tz.src = tz.src + c
+    return tz.run()

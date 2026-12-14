@@ -1,0 +1,27 @@
+import ijr::types
+
+func main() -> int:
+    SimpleNamespace ns
+    if ns.size() != 0: return 1
+    ns.set("a", 1)
+    ns.set("b", "x")
+    if ns.size() != 2: return 2
+    if ns.get("a").num() != 1: return 3
+    if ns.get("b").str() != "x": return 4
+    if not ns.has("a") or ns.has("z"): return 5
+    if ns.get_or("z", 9).num() != 9: return 6
+    ns.set("a", 2)
+    if ns.size() != 2 or ns.get("a").num() != 2: return 7
+    if ns.keys()[0] != "a" or ns.keys()[1] != "b": return 8
+    if ns.str() != "namespace(a=2, b=x)": return 9
+
+    ` copy is independent
+    SimpleNamespace cp = ns.copy()
+    cp.delitem("a")
+    if cp.size() != 1 or ns.size() != 2: return 10
+    ns.delitem("b")
+    if ns.size() != 1 or ns.has("b"): return 11
+    if ns.values()[0].num() != 2: return 12
+
+    printl("types ok")
+    return 0

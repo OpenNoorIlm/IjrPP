@@ -1,0 +1,32 @@
+import ijr::typing
+
+func main() -> int:
+    ` cast is the identity
+    int a = typing_cast(41)
+    if a != 41: return 1
+    str s = typing_cast("hi")
+    if s != "hi": return 2
+    if typing_assert_type(7) != 7: return 3
+
+    array[str] list_args = ["int"]
+    TypeRef lt = typing_make("list", list_args)
+    if typing_get_origin(lt) != "list": return 4
+    if typing_get_args(lt).size() != 1 or typing_get_args(lt)[0] != "int": return 5
+    if typing_str(lt) != "list[int]": return 6
+
+    array[str] ms = ["int", "str"]
+    TypeRef un = typing_union(ms)
+    if not typing_is_union(un): return 7
+    if typing_str(un) != "int | str": return 8
+
+    array[str] noargs
+    TypeRef bare = typing_make("int", noargs)
+    if typing_str(bare) != "int": return 9
+    if typing_is_union(bare): return 10
+
+    array[str] two = ["int", "str"]
+    TypeRef pair = typing_make("dict", two)
+    if typing_str(pair) != "dict[int, str]": return 11
+
+    printl("typing ok")
+    return 0

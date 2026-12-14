@@ -1,0 +1,63 @@
+` ijr::traceback - traceback formatting helpers (ported from Python 3.14's
+` traceback).  Without exception objects or frame introspection, a traceback
+` is data here: TraceFrame values and the exception's type name/message.
+` extract_tb, walk_tb, clear_frames and the printing functions of the Python
+` module are not portable and are left out (traceback_print_exception prints
+` the formatted text).
+` Names carry a traceback_ prefix because imported modules share one namespace.
+
+` One stack entry.
+Public class TraceFrame():
+    Public str filename = ""
+    Public int lineno = 0
+    Public str name = ""
+    Public str line = ""
+
+    Public func str(child: self) -> str:
+        return traceback_format_frame(self)
+
+` "  File "x.py", line 3, in f" plus the source line when known.
+func traceback_format_frame(TraceFrame(f)) -> str:
+    str r = "  File \"" + f.filename + "\", line " + str(f.lineno) + ", in " + f.name + "\n"
+    if f.line.size() > 0:
+        r = r + "    " + f.line + "\n"
+    return r
+
+func traceback_format_list(array[TraceFrame](frames)) -> str:
+    str r = ""
+    for f in frames:
+        r = r + traceback_format_frame(f)
+    return r
+
+` Alias of format_list for an already-extracted stack.
+func traceback_format_stack(array[TraceFrame](frames)) -> str:
+    return traceback_format_list(frames)
+
+` "  File ..." line only, without the source line.
+func traceback_frame_line(str(filename), int(lineno), str(name)) -> str:
+    return "  File \"" + filename + "\", line " + str(lineno) + ", in " + name + "\n"
+
+` Python's format_exception_only: one "Type: message" line (or just "Type").
+func traceback_format_exception_only(str(type_name), str(msg)) -> array[str]:
+    array[str] lines
+    if msg.size() == 0:
+        lines.push_back(type_name + "\n")
+    else:
+        lines.push_back(type_name + ": " + msg + "\n")
+    return lines
+
+` The full report with the "Traceback (most recent call last):" header.
+func traceback_format_exception(str(type_name), str(msg), array[TraceFrame](frames)) -> str:
+    str r = ""
+    if frames.size() > 0:
+        r = "Traceback (most recent call last):\n" + traceback_format_list(frames)
+    array[str] only = traceback_format_exception_only(type_name, msg)
+    for l in only:
+        r = r + l
+    return r
+
+func traceback_format_exc(str(type_name), str(msg), array[TraceFrame](frames)) -> str:
+    return traceback_format_exception(type_name, msg, frames)
+
+func traceback_print_exception(str(type_name), str(msg), array[TraceFrame](frames)) -> nothing:
+    print(traceback_format_exception(type_name, msg, frames))

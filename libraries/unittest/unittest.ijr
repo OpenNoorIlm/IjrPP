@@ -1,0 +1,59 @@
+` ijr::unittest - a tiny TestCase with assertion methods and a result
+` summary (ported from Python 3.14's unittest).  A full unittest would need
+` reflection to discover test methods and exception machinery to isolate
+` them; this is the portable core: assertions count tests and failures, and
+` ok()/report() give the verdict.
+` Names carry a unittest_ prefix where they are free functions.
+
+Public class TestCase():
+    Public int tests = 0
+    Public int failures = 0
+    Public array[str] messages
+
+    Private func fail(child: self, str(msg)) -> nothing:
+        self.failures = self.failures + 1
+        self.messages.push_back(msg)
+
+    Private func check(child: self, bool(cond), str(msg)) -> nothing:
+        self.tests = self.tests + 1
+        if not cond:
+            self.fail(msg)
+
+    Public func assert_true(child: self, bool(cond), str(msg = "assert_true")) -> nothing:
+        self.check(cond, msg)
+
+    Public func assert_false(child: self, bool(cond), str(msg = "assert_false")) -> nothing:
+        self.check(not cond, msg)
+
+    Public func assert_eq_int(child: self, int(a), int(b), str(msg = "assert_eq_int")) -> nothing:
+        self.check(a == b, msg + ": " + str(a) + " != " + str(b))
+
+    Public func assert_eq_str(child: self, str(a), str(b), str(msg = "assert_eq_str")) -> nothing:
+        self.check(a == b, msg + ": '" + a + "' != '" + b + "'")
+
+    Public func assert_almost_eq(child: self, float(a), float(b), float(delta = 0.000001), str(msg = "assert_almost_eq")) -> nothing:
+        float d = a - b
+        if d < 0.0:
+            d = -d
+        self.check(d <= delta, msg + ": " + str(a) + " != " + str(b))
+
+    Public func assert_less(child: self, int(a), int(b), str(msg = "assert_less")) -> nothing:
+        self.check(a < b, msg + ": " + str(a) + " >= " + str(b))
+
+    Public func assert_greater(child: self, int(a), int(b), str(msg = "assert_greater")) -> nothing:
+        self.check(a > b, msg + ": " + str(a) + " <= " + str(b))
+
+    Public func assert_in_str(child: self, str(needle), str(hay), str(msg = "assert_in_str")) -> nothing:
+        self.check(hay.find(needle) != -1, msg + ": '" + needle + "' not in '" + hay + "'")
+
+    Public func assert_not_in_str(child: self, str(needle), str(hay), str(msg = "assert_not_in_str")) -> nothing:
+        self.check(hay.find(needle) == -1, msg + ": '" + needle + "' in '" + hay + "'")
+
+    Public func ok(child: self) -> bool:
+        return self.failures == 0
+
+    Public func report(child: self) -> str:
+        str r = str(self.tests) + " tests, " + str(self.failures) + " failures"
+        for m in self.messages:
+            r = r + "\n  FAIL: " + m
+        return r

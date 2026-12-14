@@ -1,0 +1,27 @@
+import ijr::traceback
+
+func main() -> int:
+    TraceFrame f
+    f.filename = "app.ijr"
+    f.lineno = 12
+    f.name = "run"
+    f.line = "x = 1 / 0"
+    if traceback_format_frame(f) != "  File \"app.ijr\", line 12, in run\n    x = 1 / 0\n": return 1
+    if traceback_frame_line("a.py", 3, "f") != "  File \"a.py\", line 3, in f\n": return 2
+    if f.str().size() == 0: return 3
+
+    array[TraceFrame] fs = [f]
+    str full = traceback_format_exception("ZeroDivisionError", "division by zero", fs)
+    if full.find("Traceback (most recent call last):\n") != 0: return 4
+    if full.find("ZeroDivisionError: division by zero\n") == -1: return 5
+    if full.find("app.ijr") == -1: return 6
+
+    array[str] only = traceback_format_exception_only("KeyError", "")
+    if only[0] != "KeyError\n": return 7
+    array[TraceFrame] none
+    if traceback_format_exception("ValueError", "bad", none) != "ValueError: bad\n": return 8
+    if traceback_format_list(none) != "": return 9
+    if traceback_format_stack(fs) != traceback_format_list(fs): return 10
+
+    printl("traceback ok")
+    return 0

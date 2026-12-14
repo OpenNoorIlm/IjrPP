@@ -1,0 +1,55 @@
+` ijr::typing - light typing helpers (ported from Python 3.14's typing).
+` Ijr++ is statically typed, so the runtime marker classes of the Python
+` module have no job here; what remains portable is the identity helpers
+` (cast/assert_type) and a small TypeRef value for origin/args inspection.
+` Names carry a typing_ prefix because imported modules share one namespace.
+
+` Runtime no-op: returns val unchanged (typing.cast).
+temp@type[T] func typing_cast(T(val)) -> T:
+    return val
+
+` Runtime no-op: returns val unchanged (typing.assert_type).
+temp@type[T] func typing_assert_type(T(val)) -> T:
+    return val
+
+` A type expression: an origin name plus its arguments
+` ("list" + ["int"], or "Union" + ["int", "str"]).
+Public class TypeRef():
+    Public str origin = ""
+    Public array[str] args
+
+func typing_make(str(origin), array[str](args)) -> TypeRef:
+    TypeRef t
+    t.origin = origin
+    t.args = args
+    return t
+
+func typing_get_origin(TypeRef(t)) -> str:
+    return t.origin
+
+func typing_get_args(TypeRef(t)) -> array[str]:
+    return t.args
+
+func typing_union(array[str](members)) -> TypeRef:
+    return typing_make("Union", members)
+
+func typing_is_union(TypeRef(t)) -> bool:
+    return t.origin == "Union"
+
+` "int | str" for a union, "list[int]" otherwise.
+func typing_str(TypeRef(t)) -> str:
+    if t.args.size() == 0:
+        return t.origin
+    if t.origin == "Union":
+        str u = ""
+        for (int i = 0; i < t.args.size(); i++):
+            if i > 0:
+                u = u + " | "
+            u = u + t.args[i]
+        return u
+    str r = t.origin + "["
+    for (int i = 0; i < t.args.size(); i++):
+        if i > 0:
+            r = r + ", "
+        r = r + t.args[i]
+    return r + "]"

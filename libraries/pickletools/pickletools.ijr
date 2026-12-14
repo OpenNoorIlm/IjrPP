@@ -1,0 +1,390 @@
+` ijr::pickletools - symbolic disassembly of pickle byte streams (ported
+` from Python 3.14's pickletools).  pickletools_dis() returns the text that
+` Python's dis() prints, including MARK indentation and the highest protocol
+` note.  The optimizer and the opcode metadata tables are not ported.
+` Names carry a pickletools_ prefix because imported modules share one namespace.
+
+Public class PickleOp():
+    Public int pos = 0
+    Public str name = ""
+    Public str code = ""
+    Public str arg = ""
+    Public bool has_arg = false
+    Public int proto = 0
+    Public bool uses_mark = false
+    Public bool stop = false
+    Public str markmsg = ""
+
+func pickletools_quote(str(s)) -> str:
+    str q = "'"
+    if s.find("'") != -1 and s.find("\"") == -1:
+        q = "\""
+    str r = q
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i] & 255
+        if c == 92:
+            r = r + "\\\\"
+        else if c == 10:
+            r = r + "\\n"
+        else if c == 13:
+            r = r + "\\r"
+        else if c == 9:
+            r = r + "\\t"
+        else if c < 32 or c == 127:
+            str h = "0123456789abcdef"
+            r = r + "\\x" + h.substr((c >> 4) & 15, 1) + h.substr(c & 15, 1)
+        else:
+            r.push_back(c)
+    return r + q
+
+Public class PickleDis():
+    Public array[int] buf
+    Public int pos = 0
+    Public str res = ""
+    Public array[int] markstack
+    Public int maxproto = -1
+
+    Public func read_byte(child: self) -> int:
+        if self.pos >= self.buf.size():
+            return 0
+        int v = self.buf[self.pos] & 255
+        self.pos = self.pos + 1
+        return v
+
+    Public func read_uint2(child: self) -> int:
+        int lo = self.read_byte()
+        int hi = self.read_byte()
+        return lo | (hi << 8)
+
+    Public func read_uint4(child: self) -> int:
+        int v = 0
+        for (int k = 0; k < 4; k++):
+            v = v | (self.read_byte() << (k * 8))
+        return v
+
+    Public func read_line(child: self) -> str:
+        str r = ""
+        while self.pos < self.buf.size():
+            int c = self.read_byte()
+            if c == 10:
+                return r
+            r.push_back(c)
+        return r
+
+    Public func read_n(child: self, int(n)) -> str:
+        str r = ""
+        for (int k = 0; k < n; k++):
+            r.push_back(self.read_byte())
+        return r
+
+    ` Decode the opcode at pos and advance past it.
+    Public func next_op(child: self) -> PickleOp:
+        PickleOp op
+        op.pos = self.pos
+        if self.pos >= self.buf.size():
+            op.name = "<EOF>"
+            return op
+        int c = self.buf[self.pos] & 255
+        self.pos = self.pos + 1
+        ` the opcode character as Python shows it
+        if c == 128:
+            op.code = "\\x80"
+        else if c == 149:
+            op.code = "\\x95"
+        else if c == 136:
+            op.code = "\\x88"
+        else if c == 137:
+            op.code = "\\x89"
+        else if c == 140:
+            op.code = "\\x8c"
+        else if c == 148:
+            op.code = "\\x94"
+        else if c == 138:
+            op.code = "\\x8a"
+        else if c == 139:
+            op.code = "\\x8b"
+        else:
+            str one = ""
+            one.push_back(c)
+            op.code = one
+        if c == 128:                       ` PROTO
+            op.name = "PROTO"
+            op.proto = 2
+            op.has_arg = true
+            op.arg = str(self.read_byte())
+        else if c == 149:                  ` FRAME
+            op.name = "FRAME"
+            op.proto = 4
+            op.has_arg = true
+            op.arg = str(self.read_uint4())
+        else if c == 46:                   ` STOP
+            op.name = "STOP"
+            op.stop = true
+        else if c == 40:                   ` MARK
+            op.name = "MARK"
+        else if c == 78:                   ` NONE
+            op.name = "NONE"
+        else if c == 136:                  ` NEWTRUE
+            op.name = "NEWTRUE"
+            op.proto = 2
+        else if c == 137:                  ` NEWFALSE
+            op.name = "NEWFALSE"
+            op.proto = 2
+        else if c == 73:                   ` INT
+            op.name = "INT"
+            op.has_arg = true
+            op.arg = self.read_line()
+        else if c == 74:                   ` BININT
+            op.name = "BININT"
+            op.proto = 1
+            op.has_arg = true
+            op.arg = str(self.read_uint4())
+        else if c == 75:                   ` BININT1
+            op.name = "BININT1"
+            op.proto = 1
+            op.has_arg = true
+            op.arg = str(self.read_byte())
+        else if c == 77:                   ` BININT2
+            op.name = "BININT2"
+            op.proto = 1
+            op.has_arg = true
+            op.arg = str(self.read_uint2())
+        else if c == 76:                   ` LONG
+            op.name = "LONG"
+            op.has_arg = true
+            op.arg = self.read_line()
+        else if c == 70:                   ` FLOAT
+            op.name = "FLOAT"
+            op.has_arg = true
+            op.arg = self.read_line()
+        else if c == 71:                   ` BINFLOAT
+            op.name = "BINFLOAT"
+            op.proto = 1
+            op.has_arg = true
+            op.arg = self.read_n(8)
+        else if c == 86:                   ` UNICODE
+            op.name = "UNICODE"
+            op.has_arg = true
+            op.arg = pickletools_quote(self.read_line())
+        else if c == 83:                   ` STRING
+            op.name = "STRING"
+            op.has_arg = true
+            op.arg = pickletools_quote(self.read_line())
+        else if c == 88:                   ` BINUNICODE
+            op.name = "BINUNICODE"
+            op.proto = 1
+            op.has_arg = true
+            int n = self.read_uint4()
+            op.arg = pickletools_quote(self.read_n(n))
+        else if c == 140:                  ` SHORT_BINUNICODE
+            op.name = "SHORT_BINUNICODE"
+            op.proto = 4
+            op.has_arg = true
+            int n = self.read_byte()
+            op.arg = pickletools_quote(self.read_n(n))
+        else if c == 84:                   ` BINSTRING
+            op.name = "BINSTRING"
+            op.proto = 1
+            op.has_arg = true
+            int n = self.read_uint4()
+            op.arg = pickletools_quote(self.read_n(n))
+        else if c == 85:                   ` SHORT_BINSTRING
+            op.name = "SHORT_BINSTRING"
+            op.proto = 1
+            op.has_arg = true
+            int n = self.read_byte()
+            op.arg = pickletools_quote(self.read_n(n))
+        else if c == 66:                   ` BINBYTES
+            op.name = "BINBYTES"
+            op.proto = 3
+            op.has_arg = true
+            int n = self.read_uint4()
+            op.arg = pickletools_quote(self.read_n(n))
+        else if c == 67:                   ` SHORT_BINBYTES
+            op.name = "SHORT_BINBYTES"
+            op.proto = 3
+            op.has_arg = true
+            int n = self.read_byte()
+            op.arg = pickletools_quote(self.read_n(n))
+        else if c == 93:                   ` EMPTY_LIST
+            op.name = "EMPTY_LIST"
+            op.proto = 1
+        else if c == 108:                  ` LIST
+            op.name = "LIST"
+            op.uses_mark = true
+        else if c == 97:                   ` APPEND
+            op.name = "APPEND"
+            op.proto = 1
+        else if c == 101:                  ` APPENDS
+            op.name = "APPENDS"
+            op.proto = 1
+            op.uses_mark = true
+        else if c == 116:                  ` TUPLE
+            op.name = "TUPLE"
+            op.uses_mark = true
+        else if c == 41:                   ` EMPTY_TUPLE
+            op.name = "EMPTY_TUPLE"
+            op.proto = 1
+        else if c == 133:                  ` TUPLE1
+            op.name = "TUPLE1"
+            op.proto = 2
+        else if c == 134:                  ` TUPLE2
+            op.name = "TUPLE2"
+            op.proto = 2
+        else if c == 135:                  ` TUPLE3
+            op.name = "TUPLE3"
+            op.proto = 2
+        else if c == 125:                  ` EMPTY_DICT
+            op.name = "EMPTY_DICT"
+            op.proto = 1
+        else if c == 100:                  ` DICT
+            op.name = "DICT"
+            op.uses_mark = true
+        else if c == 115:                  ` SETITEM
+            op.name = "SETITEM"
+            op.proto = 1
+        else if c == 117:                  ` SETITEMS
+            op.name = "SETITEMS"
+            op.proto = 1
+            op.uses_mark = true
+        else if c == 142:                  ` EMPTY_SET
+            op.name = "EMPTY_SET"
+            op.proto = 4
+        else if c == 145:                  ` FROZENSET
+            op.name = "FROZENSET"
+            op.proto = 4
+            op.uses_mark = true
+        else if c == 144:                  ` ADDITEMS
+            op.name = "ADDITEMS"
+            op.proto = 4
+            op.uses_mark = true
+        else if c == 112:                  ` PUT
+            op.name = "PUT"
+            op.has_arg = true
+            op.arg = self.read_line()
+        else if c == 113:                  ` BINPUT
+            op.name = "BINPUT"
+            op.proto = 1
+            op.has_arg = true
+            op.arg = str(self.read_byte())
+        else if c == 114:                  ` LONG_BINPUT
+            op.name = "LONG_BINPUT"
+            op.proto = 1
+            op.has_arg = true
+            op.arg = str(self.read_uint4())
+        else if c == 103:                  ` GET
+            op.name = "GET"
+            op.has_arg = true
+            op.arg = self.read_line()
+        else if c == 104:                  ` BINGET
+            op.name = "BINGET"
+            op.proto = 1
+            op.has_arg = true
+            op.arg = str(self.read_byte())
+        else if c == 106:                  ` LONG_BINGET
+            op.name = "LONG_BINGET"
+            op.proto = 1
+            op.has_arg = true
+            op.arg = str(self.read_uint4())
+        else if c == 148:                  ` MEMOIZE
+            op.name = "MEMOIZE"
+            op.proto = 4
+        else if c == 48:                   ` POP
+            op.name = "POP"
+        else if c == 49:                   ` POP_MARK
+            op.name = "POP_MARK"
+            op.uses_mark = true
+        else if c == 50:                   ` DUP
+            op.name = "DUP"
+        else if c == 138:                  ` LONG1
+            op.name = "LONG1"
+            op.proto = 2
+            op.has_arg = true
+            int n = self.read_byte()
+            op.arg = pickletools_quote(self.read_n(n))
+        else if c == 139:                  ` LONG4
+            op.name = "LONG4"
+            op.proto = 2
+            op.has_arg = true
+            int n = self.read_uint4()
+            op.arg = pickletools_quote(self.read_n(n))
+        else if c == 99:                   ` GLOBAL
+            op.name = "GLOBAL"
+            op.has_arg = true
+            str m = self.read_line()
+            str nm = self.read_line()
+            op.arg = pickletools_quote(m) + " " + pickletools_quote(nm)
+        else if c == 147:                  ` STACK_GLOBAL
+            op.name = "STACK_GLOBAL"
+            op.proto = 4
+        else if c == 129:                  ` NEWOBJ
+            op.name = "NEWOBJ"
+            op.proto = 2
+        else if c == 146:                  ` NEWOBJ_EX
+            op.name = "NEWOBJ_EX"
+            op.proto = 4
+        else if c == 82:                   ` REDUCE
+            op.name = "REDUCE"
+            op.proto = 1
+        else if c == 98:                   ` BUILD
+            op.name = "BUILD"
+            op.proto = 1
+        else if c == 80:                   ` PERSID
+            op.name = "PERSID"
+            op.has_arg = true
+            op.arg = self.read_line()
+        else if c == 81:                   ` BINPERSID
+            op.name = "BINPERSID"
+            op.proto = 1
+        else:
+            op.name = "UNKNOWN"
+        return op
+
+    ` Disassemble the stream up to the first STOP.
+    Public func run(child: self) -> str:
+        while self.pos < self.buf.size():
+            PickleOp op = self.next_op()
+            if op.name == "<EOF>":
+                break
+            if op.proto > self.maxproto:
+                self.maxproto = op.proto
+            int marks = self.markstack.size()
+            if op.uses_mark:
+                if self.markstack.size() > 0:
+                    int markpos = self.markstack[self.markstack.size() - 1]
+                    self.markstack.pop_back()
+                    op.markmsg = "(MARK at " + str(markpos) + ")"
+                else:
+                    op.markmsg = "(MARK at unknown opcode offset)"
+            str line = ""
+            str ps = str(op.pos)
+            while ps.size() < 5:
+                ps = " " + ps
+            line = ps + ": " + op.code
+            for (int i = op.code.size(); i < 4; i++):
+                line = line + " "
+            line = line + " "
+            str indent = ""
+            for (int i = 0; i < marks * 4; i++):
+                indent = indent + " "
+            line = line + indent + op.name
+            if op.has_arg or op.markmsg.size() > 0:
+                int pad = 10 - op.name.size()
+                for (int i = 0; i < pad; i++):
+                    line = line + " "
+                if op.has_arg:
+                    line = line + " " + op.arg
+                if op.markmsg.size() > 0:
+                    line = line + " " + op.markmsg
+            self.res = self.res + line + "\n"
+            if op.name == "MARK":
+                self.markstack.push_back(op.pos)
+            if op.stop:
+                break
+        return self.res + "highest protocol among opcodes = " + str(self.maxproto)
+
+` Disassemble a pickle into text.
+func pickletools_dis(array[int](buf)) -> str:
+    PickleDis d
+    d.buf = buf
+    return d.run()

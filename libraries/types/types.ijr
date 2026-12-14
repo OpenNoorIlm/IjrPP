@@ -1,0 +1,73 @@
+` ijr::types - a SimpleNamespace-like attribute bag (ported from Python
+` 3.14's types).  Ijr++ classes have fixed fields, so the namespace keeps its
+` attributes in parallel name/value arrays; get/set/has/delitem stand in for
+` attribute access.  DynamicClassAttribute, GenericAlias, new_class and the
+` other runtime type objects of the Python module need introspection and are
+` not ported.
+` Names carry a types_ prefix because imported modules share one namespace.
+
+Public class SimpleNamespace():
+    Private array[str] attr_names
+    Private array[Dyn] attr_values
+
+    Public func size(child: self) -> int:
+        return self.attr_names.size()
+
+    Public func set(child: self, str(name), Dyn(value)) -> nothing:
+        for (int i = 0; i < self.attr_names.size(); i++):
+            if self.attr_names[i] == name:
+                self.attr_values[i] = value
+                return
+        self.attr_names.push_back(name)
+        self.attr_values.push_back(value)
+
+    ` The value for name, or a default Dyn (int 0) when missing.
+    Public func get(child: self, str(name)) -> Dyn:
+        for (int i = 0; i < self.attr_names.size(); i++):
+            if self.attr_names[i] == name:
+                return self.attr_values[i]
+        Dyn d
+        return d
+
+    Public func get_or(child: self, str(name), Dyn(dflt)) -> Dyn:
+        for (int i = 0; i < self.attr_names.size(); i++):
+            if self.attr_names[i] == name:
+                return self.attr_values[i]
+        return dflt
+
+    Public func has(child: self, str(name)) -> bool:
+        for (int i = 0; i < self.attr_names.size(); i++):
+            if self.attr_names[i] == name:
+                return true
+        return false
+
+    Public func delitem(child: self, str(name)) -> nothing:
+        array[str] nn
+        array[Dyn] vv
+        for (int i = 0; i < self.attr_names.size(); i++):
+            if self.attr_names[i] != name:
+                nn.push_back(self.attr_names[i])
+                vv.push_back(self.attr_values[i])
+        self.attr_names = nn
+        self.attr_values = vv
+
+    Public func keys(child: self) -> array[str]:
+        return self.attr_names
+
+    Public func values(child: self) -> array[Dyn]:
+        return self.attr_values
+
+    Public func copy(child: self) -> SimpleNamespace:
+        SimpleNamespace ns
+        ns.attr_names = self.attr_names
+        ns.attr_values = self.attr_values
+        return ns
+
+    ` "namespace(a=1, b=x)" like SimpleNamespace's repr.
+    Public func str(child: self) -> str:
+        str r = "namespace("
+        for (int i = 0; i < self.attr_names.size(); i++):
+            if i > 0:
+                r = r + ", "
+            r = r + self.attr_names[i] + "=" + self.attr_values[i].str()
+        return r + ")"

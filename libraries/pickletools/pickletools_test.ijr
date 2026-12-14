@@ -1,0 +1,33 @@
+import ijr::pickletools
+
+func main() -> int:
+    ` exactly the text Python's pickletools.dis prints for pickle.dumps([1, 'a'], 2)
+    array[int] p2 = [128, 2, 93, 113, 0, 40, 75, 1, 88, 1, 0, 0, 0, 97, 113, 1, 101, 46]
+    str want = "    0: \\x80 PROTO      2\n"
+    want = want + "    2: ]    EMPTY_LIST\n"
+    want = want + "    3: q    BINPUT     0\n"
+    want = want + "    5: (    MARK\n"
+    want = want + "    6: K        BININT1    1\n"
+    want = want + "    8: X        BINUNICODE 'a'\n"
+    want = want + "   14: q        BINPUT     1\n"
+    want = want + "   16: e        APPENDS    (MARK at 5)\n"
+    want = want + "   17: .    STOP\n"
+    want = want + "highest protocol among opcodes = 2"
+    str got = pickletools_dis(p2)
+    if got != want: return 1
+
+    ` protocol 0 pickle of 7
+    array[int] p0 = [73, 55, 10, 46]
+    str want0 = "    0: I    INT        7\n    3: .    STOP\nhighest protocol among opcodes = 0"
+    if pickletools_dis(p0) != want0: return 2
+
+    ` helpers
+    if pickletools_quote("a") != "'a'": return 3
+    if pickletools_quote("a\nb") != "'a\\nb'": return 4
+
+    ` an unknown opcode is still shown
+    array[int] junk = [255]
+    if pickletools_dis(junk).find("UNKNOWN") == -1: return 5
+
+    printl("pickletools ok")
+    return 0
