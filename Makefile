@@ -438,3 +438,8 @@ kernel-test: ijr-compile
 	echo "$$out" | grep -q "global_store_dword"; \
 	echo "$$out" | grep -q "s_endpgm"; \
 	echo "KERNEL LOWERING OK"
+torch-real-device-test: torchsdk-bridge
+	@set -e; py=$${TORCH_PYTHON:-}; \
+	if [ -z "$$py" ]; then if [ -x .venv/bin/python ]; then py=.venv/bin/python; else py=python3; fi; fi; \
+	$$py -m torch_ijrsdk.test_real_device; \
+	echo "TORCH REAL DEVICE OK"
