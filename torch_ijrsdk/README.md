@@ -59,6 +59,8 @@ loss.backward()
 | `matmul(a, b)` | IjrSDK | IjrSDK (both operands) |
 | `vecadd(a, b)` | IjrSDK | trivial |
 | `relu(a)` | IjrSDK | mask |
+| `mul(a, b)` | IjrSDK | `g*b`, `g*a` |
+| `exp(a)` | IjrSDK | `g * out` |
 | `div(a, b)` | IjrSDK | in Torch |
 | `neg(a)` | IjrSDK | `-g` |
 | `sub(a, b)` | IjrSDK | trivial |
@@ -82,6 +84,40 @@ keeps the original dtype for saved tensors and gradients. `matmul`, `vecadd`,
 do the other ops with an f64 export; `tanh`/`sigmoid` have no f64 kernel. A
 mix of dtypes is refused. Any other dtype raises `TypeError` (the bridge ABI
 is typed `float*`/`double*`, so silently reinterpreting bytes is never done).
+
+## The real device
+
+`torch_ijrsdk.real_device` makes `ijrsdk` a real `PrivateUse1` device: a C++
+extension provides the allocator, device guard, generator and the aten
+kernels - the compute kernels call the IjrSDK C ABI directly, with the glue
+kernels and a generic fallback for everything else.  `torch.ijrsdk` is the
+device module (`set_backend`, `manual_seed_all`, `get_rng_state`, ...).  See
+`REAL_DEVICE.md` for the design, the measurements and the detailed verdict.
+
+```
+make torch-real-device-test    # the device test
+make torch-attention-demo      # attention fwd+bwd vs aten, cpu and device
+```
+
+## Status
+
+| item | verdict |
+| --- | --- |
+| ops (19, autograd for all) | **complete** |
+| dtypes f32/f64/f16/bf16 | **complete** (half computes in f32, dtype kept) |
+| the `ijrsdk` device (PrivateUse1) | **complete**: allocator, guard, generator, kernels |
+| aten coverage | **complete for the bridge's op set** |
+| autograd | **complete** |
+| device RNG | **complete for the device generator** (`torch.manual_seed` does not seed it - use `torch.ijrsdk.manual_seed_all`) |
+| performance, torch layer | **complete**: C++ kernels plus the bulk ABI |
+| GPU backend | **works inside the SDK's wave envelope**; real GPU memory is SDK-side |
+| f64 | **correct, CPU kernels only** (the AMD backend is f32) |
+| matmul speed, native half kernels | **out of scope** (SDK-side) |
+
+Measured on this machine: small device ops 8-13 us; large elementwise ops
+6.6-15.8x faster than before the bulk path (add 256k 8.78 -> 0.83 ms, f64 add
+256k 15.60 -> 0.99 ms); matmul and exp are still dominated by the IjrSDK
+kernels.  The full tables are in `REAL_DEVICE.md`.
 
 ## Demos
 

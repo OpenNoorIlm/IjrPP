@@ -6,11 +6,34 @@ needs C++ pieces that pure Python cannot register - an allocator, a
 `DeviceGuardImplInterface` and aten kernels for tensor creation.  This is
 that layer, plus a Python module that wires it up.
 
+## Verdict
+
+Judged against the current SDK and hardware, not against what a CUDA-class
+backend would be.
+
+| item | verdict | evidence / what is left |
+| --- | --- | --- |
+| a real `PrivateUse1` device | **complete** | allocator, device guard, hooks, generator, `empty`/`as_strided`/`_copy_from`/`resize_`; `test_creation`, `test_views`, `test_copy_from_and_resize`, `test_resize` |
+| aten kernel coverage | **complete for the bridge's op set** | every op `torch_ext` exports is mapped to a C++ PrivateUse1 kernel (`test_aten_coverage`); `_copy_from_and_resize` and the RNG stay Python glue; unregistered ops use the fallback |
+| dtypes | **complete** for f32/f64/f16/bf16 | half computes in f32 with the dtype kept end to end (`test_half_dtypes`, `test_float64`); no native half kernels - SDK-side |
+| autograd | **complete** | normal PyTorch autograd above the kernels; gradients checked against CPU for f32, f64 and half |
+| device RNG | **complete for the device generator** | seed, state round-trip, independence from the CPU generator (`test_device_rng`); `torch.manual_seed` does not seed the device - documented |
+| view aliasing | **complete except dtype-reinterpreting views** | see "Fallback view aliasing" |
+| performance, torch layer | **complete** | C++ kernels plus the bulk ABI: small ops 8-13 us, large elementwise 6.6-15.8x faster than before the bulk path |
+| GPU backend | **complete inside the SDK's envelope** | correct at every size thanks to the envelope guards; real GPU memory and bigger GPU kernels are SDK/hardware work |
+| f64 | **complete, CPU kernels only** | correct everywhere; the AMD backend has no f64 kernels yet |
+| nn layers and demos | **complete** | `nn.Linear`/`MLP`, train/adam demos, attention demo checked against aten |
+| matmul speed | **out of scope** | kernel-bound in the SDK (16.7M inner iterations at 256x256); borrowing its inputs measured no gain |
+
+Out of scope here because they are SDK-side or hardware-side: matmul kernel
+speed, real GPU memory, AMD f64 kernels, native half kernels, and a larger GPU
+compute envelope.
+
 ## Files
 
 | file | what it is |
 | --- | --- |
-| `csrc/ijr_device.cpp` | PyTorch C++ extension: `c10::Allocator`, `DeviceGuardImplInterface`, `PrivateUse1HooksInterface`, `GeneratorImpl`, `empty.memory_format`, `empty_strided`, `as_strided`, `_copy_from`, `resize_` |
+| `csrc/ijr_device.cpp` | PyTorch C++ extension: `c10::Allocator`, `DeviceGuardImplInterface`, `PrivateUse1HooksInterface`, `GeneratorImpl`, the glue kernels (`empty.memory_format`, `empty_strided`, `as_strided`, `_copy_from`, `resize_`) and the compute kernels (add, sub, mul, div, mul.Scalar, relu, sqrt, exp, neg, log, abs, tanh, sigmoid, maximum, minimum, sum, _softmax, dot, mm, mv) |
 | `real_device.py` | loads the extension (`torch.utils.cpp_extension.load`), renames PrivateUse1 to `ijrsdk`, registers `torch.ijrsdk`, registers the IjrSDK-backed aten kernels and a generic fallback |
 | `test_real_device.py` | the test (`make torch-real-device-test`) |
 | `bench_real_device.py` | device vs cpu timings (`python -m torch_ijrsdk.bench_real_device`) |
