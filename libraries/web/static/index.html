@@ -1,0 +1,20 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>ijr::web showcase</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <h1>ijr::web showcase</h1>
+  <p>This page, its CSS and its JS come from a static directory, with
+     content types picked by extension.</p>
+  <ul>
+    <li><a href="/static/data.json">/static/data.json</a> (application/json)</li>
+    <li><a href="/api/hello/world">/api/hello/world</a> (JSON API)</li>
+    <li><a href="/assets">/assets</a> (the same assets pushed over HTTP/2)</li>
+  </ul>
+  <p>WebSocket: <span id="ws">connecting...</span></p>
+  <script src="/static/app.js"></script>
+</body>
+</html>

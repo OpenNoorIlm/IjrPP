@@ -26,7 +26,7 @@ calendar     libraries/calendar     # isleap, leapdays, weekday, monthrange, mon
 fractions    libraries/fractions    # rational arithmetic on [numerator, denominator] pairs
 hashlib      libraries/hashlib      # md5, sha1, sha256 hex digests (ported from Python 3.14)
 struct       libraries/struct       # pack/unpack/calcsize binary records (ported from Python 3.14)
-web          libraries/web          # HTTP/1.1 server + router: requests, responses, routes (Flask/Sinatra style)
+web          libraries/web          # HTTP/1.1 + HTTP/2 (h2c/TLS) server, router, WebSocket, server push
 ipaddress    libraries/ipaddress    # IPv4/IPv6 parse/format, network math, address classification (ported from Python 3.14)
 json         libraries/json         # JSON parser/encoder on JsonValue trees (ported from Python 3.14)
 mimetypes    libraries/mimetypes    # filename extension <-> MIME type table (ported from Python 3.14)

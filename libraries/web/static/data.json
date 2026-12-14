@@ -1,0 +1,1 @@
+{"name": "ijr::web", "version": "0.9", "features": ["http/1.1", "http/2", "websocket", "tls"]}

@@ -1,59 +1,128 @@
-` web_app.ijr - a tiny demo for ijr::web. Build and run:
+` web_app.ijr - the ijr::web showcase. Build and run:
 `   ./ijr-compile libraries/web/web_app.ijr -o /tmp/web_app \
 `       --link -lssl --link -lcrypto && /tmp/web_app
-`   /tmp/web_app 9000        ` any port, 8080 by default
-`   /tmp/web_app 9000 h2     ` HTTP/2 (h2c prior knowledge) + server push
-` (TLS: set srv.cert / srv.key to PEM files before web_bind, then use https.)
-` then, from another terminal:
+`   /tmp/web_app --help
+`   /tmp/web_app 9000 --h2            ` HTTP/2 (h2c prior knowledge)
+`   /tmp/web_app 9443 --tls cert.pem key.pem
+`   /tmp/web_app 9443 --tls cert.pem key.pem --mtls ca.pem
+`   /tmp/web_app 8080 --static /some/dir
+` then:
 `   curl http://127.0.0.1:8080/
-`   curl http://127.0.0.1:8080/json
-`   curl http://127.0.0.1:8080/user/42
-`   curl -d 'hello' http://127.0.0.1:8080/echo
-`   curl -i http://127.0.0.1:8080/chunked      ` chunked response body
-`   curl -I http://127.0.0.1:8080/             ` HEAD: headers only
-`   curl -i -X OPTIONS http://127.0.0.1:8080/user/42
-`   curl --http2-prior-knowledge -i http://127.0.0.1:8080/assets
-`                                            ` h2: /assets pushes /style.css,
-`                                            ` which pushes /font.css
-` WebSocket: open a browser console on any page and run
+`   curl http://127.0.0.1:8080/static/data.json
+`   curl http://127.0.0.1:8080/api/hello/world
+`   curl -d 'hello' http://127.0.0.1:8080/api/echo
+`   curl --http2-prior-knowledge http://127.0.0.1:8080/assets
+` WebSocket: open a browser console on the home page and run
 `   var ws = new WebSocket("ws://127.0.0.1:8080/ws");
 `   ws.onmessage = e => console.log(e.data);
 `   ws.send("hello");                          ` replies "echo:hello"
 import ijr::web
+include <stdio.h>
 
-` Pre-handler (middleware): log every request, then continue.
+` Showcase configuration shared by the route handlers (route handlers only
+` receive the request, so the static directory lives on a class).
+class Demo():
+    Public static str static_dir = "libraries/web/static"
+
+` ---- static files ----
+
+` Read a whole file; ok is false when it cannot be opened.
+func ReadFile(str(path), ref bool(ok)) -> str:
+    ok = false
+    FILE* fp = fopen(path.c_str(), "rb")
+    if fp == null: return ""
+    char* buf = malloc(4096)
+    str r = ""
+    int n = fread(buf, 1, 4096, fp)
+    while n > 0:
+        r.append(buf, n)
+        n = fread(buf, 1, 4096, fp)
+    free(buf)
+    fclose(fp)
+    ok = true
+    return r
+
+` Content type from the file extension.
+func ContentType(str(path)) -> str:
+    if web_ends_with(path, ".html"): return "text/html; charset=utf-8"
+    if web_ends_with(path, ".css"): return "text/css; charset=utf-8"
+    if web_ends_with(path, ".js"): return "application/javascript"
+    if web_ends_with(path, ".json"): return "application/json"
+    if web_ends_with(path, ".svg"): return "image/svg+xml"
+    if web_ends_with(path, ".txt"): return "text/plain; charset=utf-8"
+    if web_ends_with(path, ".png"): return "image/png"
+    if web_ends_with(path, ".jpg") or web_ends_with(path, ".jpeg"): return "image/jpeg"
+    if web_ends_with(path, ".ico"): return "image/x-icon"
+    return "application/octet-stream"
+
+` One file out of Demo::static_dir (no subdirectories, no "..").
+func ServeStatic(str(name)) -> HttpResponse:
+    if name.size() == 0 or web_find(name, "/") >= 0 or web_find(name, "..") >= 0:
+        return web_status(404, "404 Not Found")
+    bool ok = false
+    str body = ReadFile(Demo::static_dir + "/" + name, ok)
+    if not ok: return web_status(404, "404 Not Found")
+    HttpResponse r = web_text(body)
+    web_header_set(r, "Content-Type", ContentType(name))
+    return r
+
+func StaticFile(HttpRequest(req)) -> HttpResponse:
+    return ServeStatic(web_param(req, "file"))
+
+func Home(HttpRequest(req)) -> HttpResponse:
+    bool ok = false
+    str body = ReadFile(Demo::static_dir + "/index.html", ok)
+    if not ok: return web_text("Hello from Ijr++ web! (no static/index.html)")
+    HttpResponse r = web_text(body)
+    web_header_set(r, "Content-Type", "text/html; charset=utf-8")
+    return r
+
+func Assets(HttpRequest(req)) -> HttpResponse:
+    HttpResponse r = web_text("<!doctype html><link rel=stylesheet href=/static/style.css><script src=/static/app.js></script><h1>pushed assets</h1><p>View source or the network tab: style.css and app.js arrive as h2 pushes.</p>")
+    web_header_set(r, "Content-Type", "text/html; charset=utf-8")
+    return r
+
+` ---- JSON API ----
+
+func JsonEscape(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        str ch = s.substr(i, 1)
+        if ch == "\\":
+            r = r + "\\\\"
+        else if ch == "\"":
+            r = r + "\\\""
+        else if ch == "\n":
+            r = r + "\\n"
+        else if ch == "\r":
+            r = r + "\\r"
+        else if ch == "\t":
+            r = r + "\\t"
+        else:
+            r = r + ch
+    return r
+
+func ApiHello(HttpRequest(req)) -> HttpResponse:
+    str name = web_param(req, "name")
+    return web_json("{\"hello\": \"" + JsonEscape(name) + "\", \"lang\": \"Ijr++\"}")
+
+func ApiEcho(HttpRequest(req)) -> HttpResponse:
+    return web_json("{\"method\": \"" + req.method + "\", \"bytes\": " + str(req.body.size()) + ", \"body\": \"" + JsonEscape(req.body) + "\"}")
+
+` ---- middleware ----
+
+` Pre-handler: log every request; status 0 means "keep routing".
 func LogRequest(HttpRequest(req)) -> HttpResponse:
     printl(req.method, " ", req.path)
     HttpResponse pass
     pass.status = 0
     return pass
 
-func Home(HttpRequest(req)) -> HttpResponse:
-    return web_text("Hello from Ijr++ web!")
-
-func Json(HttpRequest(req)) -> HttpResponse:
-    return web_json("{\"ok\": true, \"lang\": \"Ijr++\"}")
-
-func User(HttpRequest(req)) -> HttpResponse:
-    return web_text("user " + web_param(req, "id"))
-
-func Echo(HttpRequest(req)) -> HttpResponse:
-    return web_text("echo:" + req.body)
-
-func Chunked(HttpRequest(req)) -> HttpResponse:
-    return web_chunked(web_text("this body is sent with Transfer-Encoding: chunked"))
-
-` HTTP/2 server push: /assets promises /style.css, which promises /font.css.
-func Assets(HttpRequest(req)) -> HttpResponse:
-    return web_text("<link rel=stylesheet href=/style.css>")
-
-func Style(HttpRequest(req)) -> HttpResponse:
-    return web_text("body { color: #333 }")
-
-func Font(HttpRequest(req)) -> HttpResponse:
-    return web_text("@font-face { font-family: demo }")
+` ---- WebSocket ----
 
 ` WebSocket echo: text/binary get an "echo:" prefix, ping gets a pong.
+` web_ws_read returns whole messages (fragments reassembled) and control
+` frames as they arrive.
 func WsEcho(WebSocket*(ws), HttpRequest(req)) -> nothing:
     while ws->open:
         WebSocketFrame f = web_ws_read(ws)
@@ -66,34 +135,89 @@ func WsEcho(WebSocket*(ws), HttpRequest(req)) -> nothing:
         else:
             web_ws_send(ws, f.opcode, "echo:" + f.payload)
 
+` ---- command line ----
+
+func PrintHelp() -> nothing:
+    printl("web_app - the ijr::web showcase server")
+    printl("")
+    printl("usage: web_app [port] [options]")
+    printl("")
+    printl("  port             TCP port (default 8080)")
+    printl("  --h2             serve HTTP/2 (h2c prior knowledge; ALPN over TLS)")
+    printl("  --tls CERT KEY   serve HTTPS with a PEM certificate and key")
+    printl("  --mtls CA        require a client certificate signed by CA (with --tls)")
+    printl("  --static DIR     directory for /static/ (default libraries/web/static)")
+    printl("  -h, --help       show this help")
+    printl("")
+    printl("routes: /  /static/:file  /api/hello/:name  POST /api/echo  /assets  /ws")
+
 func main(args : array[str]) -> int:
     int port = 8080
-    if args.size() > 0: port = web_to_int(args[0])
+    bool h2 = false
+    str cert = ""
+    str key = ""
+    str ca = ""
+    for (int i = 0; i < args.size(); i++):
+        str a = args[i]
+        if a == "-h" or a == "--help":
+            PrintHelp()
+            return 0
+        else if a == "--h2":
+            h2 = true
+        else if a == "--tls":
+            if i + 2 >= args.size():
+                printl("--tls needs CERT and KEY")
+                return 2
+            cert = args[i + 1]
+            key = args[i + 2]
+            i = i + 2
+        else if a == "--mtls":
+            if i + 1 >= args.size():
+                printl("--mtls needs CA")
+                return 2
+            ca = args[i + 1]
+            i = i + 1
+        else if a == "--static":
+            if i + 1 >= args.size():
+                printl("--static needs DIR")
+                return 2
+            Demo::static_dir = args[i + 1]
+            i = i + 1
+        else:
+            port = web_to_int(a)
 
     Server srv
     srv.port = port
     srv.workers = 2
-    ` HTTP/2 tuning (only used when srv.h2 is on): the peer-stream limit
-    ` advertised in SETTINGS and the per-connection push budget.
+    srv.h2 = h2
+    ` HTTP/2 tuning: our peer-stream limit and the per-connection push budget.
     srv.max_streams = 64
     srv.max_pushes = 8
-    if args.size() > 1 and args[1] == "h2": srv.h2 = true
+    if cert.size() > 0:
+        srv.cert = cert
+        srv.key = key
+    if ca.size() > 0:
+        srv.verify_client = true
+        srv.ca = ca
+
     web_before(srv.router, LogRequest)
     web_route(srv.router, "GET", "/", Home)
-    web_route(srv.router, "GET", "/json", Json)
-    web_route(srv.router, "GET", "/user/:id", User)
-    web_route(srv.router, "POST", "/echo", Echo)
-    web_route(srv.router, "GET", "/chunked", Chunked)
+    web_route(srv.router, "GET", "/static/:file", StaticFile)
+    web_route(srv.router, "GET", "/api/hello/:name", ApiHello)
+    web_route(srv.router, "POST", "/api/echo", ApiEcho)
     web_route(srv.router, "GET", "/assets", Assets)
-    web_route(srv.router, "GET", "/style.css", Style)
-    web_route(srv.router, "GET", "/font.css", Font)
-    web_push_route(srv.router, "/assets", "/style.css")
-    web_push_route(srv.router, "/style.css", "/font.css")
     web_ws_route(srv.router, "/ws", WsEcho)
+    ` h2 server push: / and /assets promise the page's CSS and JS.
+    web_push_route(srv.router, "/", "/static/style.css")
+    web_push_route(srv.router, "/", "/static/app.js")
+    web_push_route(srv.router, "/assets", "/static/style.css")
+    web_push_route(srv.router, "/assets", "/static/app.js")
 
     if web_bind(&srv) != 0:
         printl("cannot bind ", srv.host, ":", srv.port)
         return 1
-    printl("listening on http://", srv.host, ":", srv.port, " (", srv.workers, " workers)", " h2=", srv.h2)
+    str scheme = "http"
+    if cert.size() > 0: scheme = "https"
+    printl("listening on ", scheme, "://", srv.host, ":", srv.port, " (h2=", srv.h2, ", static=", Demo::static_dir, ")")
     web_run(&srv)
     return 0
