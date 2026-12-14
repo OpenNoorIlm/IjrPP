@@ -662,6 +662,195 @@ func Simd64Matmul(Tensor64(a), Tensor64(b), int(rows), int(inner), int(cols)) ->
             c.set(i * cols + j, s)
     return c
 
+func Simd64Sub(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        SIMD::double vb = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+            vb[l] = b.get(i + l)
+        SIMD::double vc = va - vb
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, vc[l])
+        i = i + 4
+    while i < n:
+        c.set(i, a.get(i) - b.get(i))
+        i = i + 1
+
+func Simd64Mul(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        SIMD::double vb = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+            vb[l] = b.get(i + l)
+        SIMD::double vc = va * vb
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, vc[l])
+        i = i + 4
+    while i < n:
+        c.set(i, a.get(i) * b.get(i))
+        i = i + 1
+
+func Simd64Div(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        SIMD::double vb = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+            vb[l] = b.get(i + l)
+        SIMD::double vc = va / vb
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, vc[l])
+        i = i + 4
+    while i < n:
+        c.set(i, a.get(i) / b.get(i))
+        i = i + 1
+
+func Simd64Neg(Tensor64(a), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+        SIMD::double vc = va * -1.0
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, vc[l])
+        i = i + 4
+    while i < n:
+        c.set(i, -a.get(i))
+        i = i + 1
+
+func Simd64Abs(Tensor64(a), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+        for (int l = 0; l < 4; l++):
+            if va[l] < 0.0: va[l] = -va[l]
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, va[l])
+        i = i + 4
+    while i < n:
+        double v = a.get(i)
+        c.set(i, v < 0.0 ? -v : v)
+        i = i + 1
+
+` Apply a scalar double function over 4-lane blocks: the runtime has no
+` vector f64 exp/log, so only the block movement is SIMD there.
+func Simd64Unary(Tensor64(a), ref Tensor64(c), func(double) -> double(f)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+        for (int l = 0; l < 4; l++):
+            va[l] = f(va[l])
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, va[l])
+        i = i + 4
+    while i < n:
+        c.set(i, f(a.get(i)))
+        i = i + 1
+
+func Simd64Exp(Tensor64(a), ref Tensor64(c)) -> nothing:
+    Simd64Unary(a, c, sdk_exp64)
+
+func Simd64Sqrt(Tensor64(a), ref Tensor64(c)) -> nothing:
+    Simd64Unary(a, c, sdk_sqrt64)
+
+func Simd64Log(Tensor64(a), ref Tensor64(c)) -> nothing:
+    Simd64Unary(a, c, sdk_log64)
+
+func Simd64Max(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        SIMD::double vb = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+            vb[l] = b.get(i + l)
+        for (int l = 0; l < 4; l++):
+            va[l] = va[l] > vb[l] ? va[l] : vb[l]
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, va[l])
+        i = i + 4
+    while i < n:
+        double x = a.get(i)
+        double y = b.get(i)
+        c.set(i, x > y ? x : y)
+        i = i + 1
+
+func Simd64Min(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        SIMD::double vb = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+            vb[l] = b.get(i + l)
+        for (int l = 0; l < 4; l++):
+            va[l] = va[l] < vb[l] ? va[l] : vb[l]
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, va[l])
+        i = i + 4
+    while i < n:
+        double x = a.get(i)
+        double y = b.get(i)
+        c.set(i, x < y ? x : y)
+        i = i + 1
+
+func Simd64Softmax(Tensor64(a)) -> Tensor64:
+    Tensor64 c
+    c.resize(a.size())
+    if a.size() == 0:
+        return c
+    double mx = a.get(0)
+    for (int i = 1; i < a.size(); i++):
+        if a.get(i) > mx: mx = a.get(i)
+    int n = a.size()
+    int i = 0
+    SIMD::double acc = 0.0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = sdk_exp64(a.get(i + l) - mx)
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, va[l])
+        acc = acc + va
+        i = i + 4
+    double total = acc.sum()
+    while i < n:
+        double e = sdk_exp64(a.get(i) - mx)
+        c.set(i, e)
+        total = total + e
+        i = i + 1
+    if total == 0.0:
+        return c
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, c.get(i) / total)
+    return c
+
 ` ---------------- CPU backend (pure Ijr++) ----------------
 
 func CpuVecadd(Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
@@ -1148,7 +1337,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Sub(a, b, c)
+        if self.backend == "simd":
+            Simd64Sub(a, b, c)
+        else:
+            Cpu64Sub(a, b, c)
 
     Public func mul(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1157,7 +1349,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Mul(a, b, c)
+        if self.backend == "simd":
+            Simd64Mul(a, b, c)
+        else:
+            Cpu64Mul(a, b, c)
 
     Public func div(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1166,7 +1361,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Div(a, b, c)
+        if self.backend == "simd":
+            Simd64Div(a, b, c)
+        else:
+            Cpu64Div(a, b, c)
 
     Public func scale(child: self, Tensor64(a), double(s), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1187,7 +1385,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Neg(a, c)
+        if self.backend == "simd":
+            Simd64Neg(a, c)
+        else:
+            Cpu64Neg(a, c)
 
     Public func abs(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1196,7 +1397,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Abs(a, c)
+        if self.backend == "simd":
+            Simd64Abs(a, c)
+        else:
+            Cpu64Abs(a, c)
 
     Public func max(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1205,7 +1409,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Max(a, b, c)
+        if self.backend == "simd":
+            Simd64Max(a, b, c)
+        else:
+            Cpu64Max(a, b, c)
 
     Public func min(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1214,7 +1421,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Min(a, b, c)
+        if self.backend == "simd":
+            Simd64Min(a, b, c)
+        else:
+            Cpu64Min(a, b, c)
 
     Public func exp(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1223,7 +1433,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Exp(a, c)
+        if self.backend == "simd":
+            Simd64Exp(a, c)
+        else:
+            Cpu64Exp(a, c)
 
     Public func sqrt(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1232,7 +1445,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Sqrt(a, c)
+        if self.backend == "simd":
+            Simd64Sqrt(a, c)
+        else:
+            Cpu64Sqrt(a, c)
 
     Public func log(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1241,7 +1457,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Log(a, c)
+        if self.backend == "simd":
+            Simd64Log(a, c)
+        else:
+            Cpu64Log(a, c)
 
     Public func relu(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1291,4 +1510,6 @@ class Device64():
                 return self.gpuSoftmax(a)
             if self.backend == "gpu":
                 NoGpu("gpu")
+        if self.backend == "simd":
+            return Simd64Softmax(a)
         return Cpu64Softmax(a)

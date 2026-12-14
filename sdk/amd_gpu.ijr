@@ -384,7 +384,7 @@ func GpuOpen() -> int:
 ` Elements the shader writes: the input count for elementwise and softmax
 ` kernels, rows*cols for matmul, one for reductions. With pinned inputs the
 ` caller passes the count in args[0].
-func GpuOutCount(str(kind), array[float](inA), array[int](args)) -> int:
+func GpuOutCount(str(kind), $const array[float](inA), $const array[int](args)) -> int:
     int count = inA.size()
     if IsF64Kind(kind): count = inA.size() / 2
     if kind == "matmul" or kind == "matmul64":
@@ -402,7 +402,7 @@ func GpuOutCount(str(kind), array[float](inA), array[int](args)) -> int:
 ` upC: optional GEM userptr handle already mapped at upCVa as the write
 ` target - when given, the GPU stores the result there and upCPtr is read
 ` instead of the session output buffer.
-func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), int(mtype = 0), int(upA = -1), int(upB = -1), __u64(upAVa = 0), __u64(upBVa = 0), int(upC = -1), __u64(upCVa = 0), upCPtr: void* = null) -> array[float]:
+func GpuMap(str(kind), $const array[float](inA), $const array[float](inB), $const array[int](args), int(mtype = 0), int(upA = -1), int(upB = -1), __u64(upAVa = 0), __u64(upBVa = 0), int(upC = -1), __u64(upCVa = 0), upCPtr: void* = null) -> array[float]:
     if mtype == 0:
         mtype = AMDGPU_VM_MTYPE_UC
     int count = GpuOutCount(kind, inA, args)
@@ -789,16 +789,29 @@ func GpuMapUserptr(str(kind), void*(aPtr), int(aBytes), void*(bPtr), int(bBytes)
 ` element, one element per lane, 64 lanes). Returns 64 doubles.
 ` args are the shader scalars (reductions read the element count, matmul
 ` the inner/cols/rows); the plain entry point fills in the element count.
-func GpuMap64Args(str(kind), array[double](inA), array[double](inB), array[int](args)) -> array[double]:
-    array[float] af
-    array[float] bf
-    af.resize(inA.size() * 2)
-    bf.resize(inB.size() * 2)
+func GpuMap64Args(str(kind), $const array[double](inA), $const array[double](inB), $const array[int](args)) -> array[double]:
+    ` Stage the doubles straight into the session input buffers. Building
+    ` array[float] copies first cost more than the dispatch itself (a fresh
+    ` 2 MiB zero-filled allocation per input); passing the session handles as
+    ` the pinned inputs makes GpuMap skip its own copy.
+    ` ensure the session covers the output too: GpuMap's own GpuEnsure must
+    ` not grow (and so remap) the buffers after the inputs are staged.
+    array[float] noneF
+    int outCount = GpuOutCount(kind, noneF, args)
+    int need = inA.size() * 8
+    if inB.size() * 8 > need: need = inB.size() * 8
+    if outCount * 8 > need: need = outCount * 8
+    if need < 4096: need = 4096
+    if GpuEnsure(need) != 0:
+        array[double] none
+        return none
     if inA.size() > 0:
-        memcpy(&af[0], &inA[0], inA.size() * 8)
+        memcpy(GpuState::aMap, &inA[0], inA.size() * 8)
     if inB.size() > 0:
-        memcpy(&bf[0], &inB[0], inB.size() * 8)
-    array[float] raw = GpuMap(kind, af, bf, args, 0)
+        memcpy(GpuState::bMap, &inB[0], inB.size() * 8)
+    array[float] noA
+    array[float] noB
+    array[float] raw = GpuMap(kind, noA, noB, args, 0, GpuState::aHandle, GpuState::bHandle, GpuAVa(), GpuBVa())
     array[double] res
     int nd = raw.size() / 2
     res.resize(nd)
@@ -806,7 +819,7 @@ func GpuMap64Args(str(kind), array[double](inA), array[double](inB), array[int](
         memcpy(&res[0], &raw[0], nd * 8)
     return res
 
-func GpuMap64(str(kind), array[double](inA), array[double](inB)) -> array[double]:
+func GpuMap64(str(kind), $const array[double](inA), $const array[double](inB)) -> array[double]:
     array[int] kargs
     kargs.push_back(inA.size())
     return GpuMap64Args(kind, inA, inB, kargs)

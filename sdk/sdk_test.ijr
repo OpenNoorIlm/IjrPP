@@ -191,6 +191,28 @@ func main() -> int:
     if not near64(ds64.dot(fa, fb), 40.0, 0.000000000001): return 79
     Tensor64 smm = ds64.matmul(fm1, fm2, 2, 3, 2)
     if not near64(smm.get(0), 58.0, 0.000000000001) or not near64(smm.get(3), 154.0, 0.000000000001): return 80
+    ds64.sub(fb, fa, sfc)
+    if not near64(sfc.get(0), -1.0, 0.000000000001): return 81
+    ds64.mul(fa, fb, sfc)
+    if not near64(sfc.get(2), 12.0, 0.000000000001): return 82
+    ds64.div(fa, fb, sfc)
+    if not near64(sfc.get(2), 0.75, 0.000000000001): return 83
+    ds64.neg(fa, sfc)
+    if not near64(sfc.get(1), -2.0, 0.000000000001): return 84
+    ds64.abs(fneg, sfc)
+    if not near64(sfc.get(1), 2.0, 0.000000000001): return 85
+    ds64.exp(fa, sfc)
+    if not near64(sfc.get(0), 2.718281828459045, 0.000000000001): return 86
+    ds64.sqrt(fa, sfc)
+    if not near64(sfc.get(1), 1.4142135623730951, 0.000000000001): return 87
+    ds64.log(fa, sfc)
+    if not near64(sfc.get(3), 1.3862943611198906, 0.000000000001): return 88
+    ds64.max(fa, fb, sfc)
+    if not near64(sfc.get(0), 1.0, 0.000000000001) or not near64(sfc.get(3), 6.0, 0.000000000001): return 89
+    ds64.min(fa, fb, sfc)
+    if not near64(sfc.get(0), 0.0, 0.000000000001) or not near64(sfc.get(2), 3.0, 0.000000000001): return 90
+    Tensor64 ssm = ds64.softmax(fa)
+    if not near64(ds64.sum(ssm), 1.0, 0.000000000001): return 91
 
     ` the GPU backend exists as a mode; compute reports a clear error for now.
     Device gd = Device::open("gpu")
