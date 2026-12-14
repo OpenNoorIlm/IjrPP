@@ -1,4 +1,6 @@
 #include "codegen/codegen.hpp"
+#include "lexer/lexer.hpp"
+#include "parser/parser.hpp"
 #include <charconv>
 #include <cstdio>
 #include <set>
@@ -8,7 +10,7 @@ namespace Ijr {
 // Generated-runtime ABI version. Bump it when the emitted runtime surface in
 // namespace ijr changes incompatibly; docs/runtime_abi.md is the inventory and
 // tests/runtime_abi keeps this, the doc and the embed header in sync.
-static constexpr int kRuntimeAbi = 3;
+static constexpr int kRuntimeAbi = 4;
 
 void CodeGen::pad() { for (int i = 0; i < indent; ++i) out << "    "; }
 void CodeGen::line(const std::string& s) { pad(); out << s << "\n"; }
@@ -152,7 +154,7 @@ std::string CodeGen::emit(Program& prog) {
     for (auto& f : prog.free_funcs)
         if (!f->template_params.empty()) template_funcs_.insert(f->name);
     // Preamble: forward declarations so fragments compile standalone.
-    out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n#include <cmath>\n#include <functional>\n";
+    out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n#include <cmath>\n#include <functional>\n#include <sstream>\n#include <type_traits>\n";
     // where-constraints are enforced with std::is_base_of_v / std::is_same_v.
     bool has_constraints = false;
     for (auto& f : prog.free_funcs) if (!f->constraints.empty()) has_constraints = true;
@@ -281,6 +283,22 @@ inline int bits(float x){ return bits((double)x); }
 inline int bits(bool b){ return b ? 1 : 0; }
 inline int bits(const std::string& s){ return (int)s.size() * 8; }
 inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
+// f-string interpolation: like printing, but bool/null keep Ijr's spelling.
+inline std::string fmt(const std::string& s) { return s; }
+inline std::string fmt(const char* s) { return s ? std::string(s) : std::string("null"); }
+inline std::string fmt(std::nullptr_t) { return "null"; }
+inline std::string fmt(char c) { return std::string(1, c); }
+inline std::string fmt(bool b) { return b ? "true" : "false"; }
+inline std::string fmt(int x) { return std::to_string(x); }
+inline std::string fmt(long x) { return std::to_string(x); }
+inline std::string fmt(long long x) { return std::to_string(x); }
+inline std::string fmt(unsigned x) { return std::to_string(x); }
+inline std::string fmt(unsigned long x) { return std::to_string(x); }
+inline std::string fmt(unsigned long long x) { return std::to_string(x); }
+inline std::string fmt(double x) { std::ostringstream os; os << x; return os.str(); }
+inline std::string fmt(float x) { std::ostringstream os; os << x; return os.str(); }
+template<class T, class = std::enable_if_t<!std::is_arithmetic_v<T> && !std::is_same_v<T, std::string>>>
+inline std::string fmt(const T& v) { std::ostringstream os; os << v; return os.str(); }
 }
 )CPP";
     if (prog.uses_dyn) emit_dyn_runtime();
@@ -1039,6 +1057,99 @@ std::string CodeGen::exprs_csv(std::vector<ExprPtr>& args) {
 }
 
 // Emit an expression as a string.
+// A C++ string literal holding exactly `raw` (the interpreter keeps escape
+// sequences as text, so backslashes are doubled, not interpreted).
+static std::string cpp_string_lit(const std::string& raw) {
+    std::string out = "\"";
+    for (char c : raw) {
+        switch (c) {
+            case '\\': out += "\\\\"; break;
+            case '"': out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default: out += c;
+        }
+    }
+    return out + "\"";
+}
+
+// f"text {expr}" -> a C++ expression: literal pieces stay exactly as the
+// interpreter keeps them, embedded expressions go through ijr::fmt so both
+// backends format values the same way.
+std::string CodeGen::fstring_str(const std::string& text) {
+    std::string result;
+    std::string lit;
+    auto flush = [&]() {
+        if (lit.empty()) return;
+        if (!result.empty()) result += " + ";
+        result += cpp_string_lit(lit);
+        lit.clear();
+    };
+    size_t i = 0;
+    while (i < text.size()) {
+        char c = text[i];
+        if (c == '{' && i + 1 < text.size() && text[i + 1] == '{') { lit += '{'; i += 2; continue; }
+        if (c == '}' && i + 1 < text.size() && text[i + 1] == '}') { lit += '}'; i += 2; continue; }
+        if (c == '{') {
+            int depth = 1;
+            size_t j = i + 1;
+            bool inStr = false;
+            for (; j < text.size(); ++j) {
+                char d = text[j];
+                if (d == '"') inStr = !inStr;
+                if (inStr) continue;
+                if (d == '{') depth++;
+                else if (d == '}') { depth--; if (depth == 0) break; }
+            }
+            std::string sub = text.substr(i + 1, j - i - 1);
+            ExprPtr ex = parseSubExpr(sub);
+            if (ex) {
+                flush();
+                if (!result.empty()) result += " + ";
+                result += "ijr::fmt(" + expr_str(*ex, false) + ")";
+            } else {
+                lit += "{" + sub + "}";   // keep it literal, like the interpreter
+            }
+            i = (j < text.size()) ? j + 1 : text.size();
+            continue;
+        }
+        lit += c;
+        ++i;
+    }
+    flush();
+    return result.empty() ? "std::string()" : result;
+}
+
+// Parse an f-string {expr} standalone; feature flags it discovers belong to
+// the enclosing program.
+ExprPtr CodeGen::parseSubExpr(const std::string& code) {
+    std::string src = "func __ijr_f__() -> int:\n    return " + code + "\n";
+    std::unique_ptr<Program> sub;
+    try {
+        Lexer lex(src);
+        Parser p(lex.tokenize());
+        p.allow_bare_await();   // the enclosing body decides what await means
+        sub = p.parse_program();
+    } catch (...) { return nullptr; }
+    if (!sub) return nullptr;
+    if (prog_) {
+        prog_->uses_dyn = prog_->uses_dyn || sub->uses_dyn;
+        prog_->uses_any = prog_->uses_any || sub->uses_any;
+        prog_->uses_big = prog_->uses_big || sub->uses_big;
+        prog_->uses_simd = prog_->uses_simd || sub->uses_simd;
+        prog_->uses_await = prog_->uses_await || sub->uses_await;
+        prog_->uses_thread = prog_->uses_thread || sub->uses_thread;
+        prog_->uses_syscall = prog_->uses_syscall || sub->uses_syscall;
+        prog_->uses_insn = prog_->uses_insn || sub->uses_insn;
+    }
+    if (!sub->free_funcs.empty() && !sub->free_funcs[0]->body.empty()) {
+        if (auto* r = dynamic_cast<ReturnStmt*>(sub->free_funcs[0]->body[0].get()))
+            if (r->value) return std::move(r->value);
+    }
+    return nullptr;
+}
+
 std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     if (auto* il = dynamic_cast<IntLit*>(&e)) return std::to_string(il->value);
     if (auto* fl = dynamic_cast<FloatLit*>(&e)) {
@@ -1055,7 +1166,7 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     }
     if (auto* bl = dynamic_cast<BoolLit*>(&e)) return bl->value ? "true" : "false";
     if (auto* sl = dynamic_cast<StrLit*>(&e)) {
-        if (sl->is_fstring) return "\"" + sl->value + "\" /* fstring */";
+        if (sl->is_fstring) return fstring_str(sl->value);
         return "\"" + sl->value + "\"";
     }
     if (dynamic_cast<NullLit*>(&e)) return "nullptr";

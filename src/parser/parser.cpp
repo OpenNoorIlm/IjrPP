@@ -1290,7 +1290,7 @@ ExprPtr Parser::parse_unary() {
         // await only means something inside a function/lambda body: there a
         // suspension point exists. A field initializer, a parameter default or
         // a property body has no resumable frame of its own.
-        if (await_scope_.empty())
+        if (await_scope_.empty() && !allow_bare_await_)
             throw std::runtime_error("await is only allowed inside a function or lambda body at line " +
                                      std::to_string(peek().line));
         advance();

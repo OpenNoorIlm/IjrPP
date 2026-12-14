@@ -33,10 +33,52 @@ struct CellResult {
     std::string error;      // error text when ok is false
 };
 
+// A value a host callback completes an awaitable with (the Ijr values a host
+// can produce). Single-threaded, like the interpreter itself.
+struct HostValue {
+    enum class Kind { Null, Int, Float, Bool, Str };
+    Kind kind = Kind::Null;
+    long long i = 0;
+    double f = 0;
+    bool b = false;
+    std::string s;
+    HostValue() = default;
+    HostValue(int v) : kind(Kind::Int), i(v) {}
+    HostValue(long long v) : kind(Kind::Int), i(v) {}
+    HostValue(double v) : kind(Kind::Float), f(v) {}
+    HostValue(bool v) : kind(Kind::Bool), b(v) {}
+    HostValue(const char* v) : kind(Kind::Str), s(v) {}
+    HostValue(std::string v) : kind(Kind::Str), s(std::move(v)) {}
+};
+
+// Handle to an awaitable the host completes from its own callback/event loop.
+// Not thread-safe: complete() runs on the interpreter thread (e.g. inside a
+// host source poll while the Ijr program is suspended in `await`).
+class HostAwaitable {
+public:
+    bool ready() const;
+    void complete(const HostValue& v);
+private:
+    friend class Interpreter;
+    struct Impl;
+    std::shared_ptr<Impl> impl_;
+};
+
+// The host's event-loop turn: polled once per await turn while an Ijr program
+// is suspended. Complete host awaitables from here.
+using HostSourceFn = std::function<void()>;
+
 class Interpreter {
 public:
     Interpreter();
     ~Interpreter();
+
+    // ---- host integration for await ----
+    // Create an awaitable completed by the host and bind it to the Ijr global
+    // `name` (the program can `await name`). Call before run()/startSession().
+    HostAwaitable create_host_awaitable(const std::string& name);
+    // Register the host event loop; it runs each turn an await is pending.
+    void add_host_source(HostSourceFn poll);
 
     // Execute `main(args)` from a parsed (and merged) program.
     // Returns the process exit code.

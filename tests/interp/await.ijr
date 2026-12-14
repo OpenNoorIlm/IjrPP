@@ -68,5 +68,12 @@ func main() -> int:
     ijr::Awaitable[int] manual = ijr::after(5, 1)
     manual.complete(9)
     if await manual != 9: return 13
+
+    ` a completion callback can resolve another handle (host-style)
+    ijr::Awaitable[int] from_cb = ijr::after(1, 5)
+    ijr::Awaitable[int] to_cb = ijr::after(9, 0)
+    from_cb.on_complete(||: to_cb.complete(11))
+    if await from_cb != 5: return 14
+    if await to_cb != 11: return 15
     printl("await ok")
     return 0

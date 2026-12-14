@@ -52,6 +52,9 @@ private:
     std::string template_str(const std::vector<TemplateParam>& tps);
     std::string template_arg_str(const Expr& e);
     std::string expr_str(Expr& e, bool as_stmt_position);
+    // f"text {expr}" lowering and the standalone parse of an embedded expr.
+    std::string fstring_str(const std::string& text);
+    ExprPtr parseSubExpr(const std::string& code);
     std::string stmts_str(std::vector<StmtPtr>& stmts);
     std::string exprs_csv(std::vector<ExprPtr>& args);
 

@@ -307,14 +307,20 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test embed-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs runtime-abi-test amd-userptr
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test host-await-test embed-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs runtime-abi-test amd-userptr
 
 # ijr-interpreter: fast debug runs + REPL, no g++ involved.
 interpreter: ijr-compile
 	ln -sf $(OUT) ijr-interpreter
 	@echo "INTERPRETER OK (./ijr-interpreter)"
 
-interpreter-test: ijr-compile
+# Host integration for await: a C++ host creates and completes awaitables.
+host-await-test: $(OUT)
+	$(CXX) $(CXXFLAGS) -o /tmp/ijr_host_await tests/interp/host_await.cpp \
+	    src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp src/interp/interp.cpp
+	/tmp/ijr_host_await
+
+interpreter-test: ijr-compile host-await-test
 	@set -e; \
 	for f in tests/interp/*.ijr; do \
 	  echo "=== $$f"; \

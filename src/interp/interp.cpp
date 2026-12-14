@@ -176,6 +176,16 @@ Value mkError(std::string msg) {
     Value x; x.k = VK::Error; x.s = std::move(msg); return x;
 }
 Value mkFunc(std::shared_ptr<FuncVal> f) { Value x; x.k = VK::Func; x.fn = std::move(f); return x; }
+// A host callback's value, as an interpreter value.
+Value hostToValue(const HostValue& v) {
+    switch (v.kind) {
+        case HostValue::Kind::Int: return mkInt(v.i);
+        case HostValue::Kind::Float: return mkFloat(v.f);
+        case HostValue::Kind::Bool: return mkBool(v.b);
+        case HostValue::Kind::Str: return mkStr(v.s);
+        default: return mkNull();
+    }
+}
 
 bool truthy(const Value& v) {
     switch (v.k) {
@@ -340,6 +350,22 @@ struct InterpImpl {
     std::vector<std::string> argv;
     Fiber* curFiber = nullptr;                        // fiber running right now
     std::vector<std::weak_ptr<AwaitState>> awaitables;  // handles the driver advances
+    // Host integration: awaitables bound to Ijr globals, and the host's
+    // event-loop turns (single-threaded: they run on this thread).
+    std::vector<std::pair<std::string, std::shared_ptr<AwaitState>>> hostBindings;
+    std::vector<std::function<void()>> hostSources;
+
+    // Bind the host's awaitables into the current global environment so Ijr
+    // code can `await name` them.
+    void injectHostBindings() {
+        if (!globals) return;
+        for (auto& hb : hostBindings) {
+            auto c = std::make_shared<Value>();
+            c->k = VK::Await;
+            c->aw = hb.second;
+            globals->vars[hb.first] = c;
+        }
+    }
     // Classes currently being default-constructed (guards recursive params).
     std::vector<std::string> constructing;
     int curLine = 0;
@@ -820,13 +846,15 @@ struct InterpImpl {
     // down, callback sources run their closure. Returns true while something
     // can still make progress.
     bool awaitTurn() {
+        // One turn of the host's event loop: it may complete host awaitables.
+        bool pending = !hostSources.empty();
+        for (auto& src : hostSources) src();
         std::vector<std::shared_ptr<AwaitState>> live;
         live.reserve(awaitables.size());
         for (auto& w : awaitables) {
             auto st = w.lock();
             if (st && !st->ready) live.push_back(st);
         }
-        bool pending = false;
         for (auto& st : live) {
             if (st->ready) continue;
             if (st->source) {
@@ -1453,6 +1481,7 @@ struct InterpImpl {
         try {
             Lexer lex(src);
             Parser p(lex.tokenize());
+            p.allow_bare_await();   // the enclosing body decides what await means
             auto sub = p.parse_program();
             if (sub && !sub->free_funcs.empty() && !sub->free_funcs[0]->body.empty()) {
                 auto* r = dynamic_cast<ReturnStmt*>(sub->free_funcs[0]->body[0].get());
@@ -2360,6 +2389,7 @@ struct InterpImpl {
         baseProg = &p;
         index(p);
         globals = std::make_shared<Env>();
+        injectHostBindings();
         argv.clear();
         keep.clear();
         execCount = 0;
@@ -2370,6 +2400,7 @@ struct InterpImpl {
     void restartSession() {
         if (baseProg) index(*baseProg);
         globals = std::make_shared<Env>();
+        injectHostBindings();
         keep.clear();
         execCount = 0;
         staticFields.clear();
@@ -2528,6 +2559,37 @@ struct Interpreter::Impl {
 Interpreter::Interpreter() : impl_(std::make_unique<Impl>()) {}
 Interpreter::~Interpreter() = default;
 
+// The host-facing awaitable: a handle over the shared await state plus the
+// completion callback (which runs on_complete handlers in a safe context).
+struct HostAwaitable::Impl {
+    std::shared_ptr<AwaitState> state;
+    std::function<void(const HostValue&)> complete;
+};
+
+bool HostAwaitable::ready() const { return impl_ && impl_->state && impl_->state->ready; }
+
+void HostAwaitable::complete(const HostValue& v) {
+    if (impl_ && impl_->complete) impl_->complete(v);
+}
+
+HostAwaitable Interpreter::create_host_awaitable(const std::string& name) {
+    auto& in = impl_->in;
+    auto st = std::make_shared<AwaitState>();
+    in.hostBindings.push_back({name, st});
+    in.injectHostBindings();
+    auto h = std::make_shared<HostAwaitable::Impl>();
+    h->state = st;
+    InterpImpl* self = &in;
+    h->complete = [self, st](const HostValue& v) { self->completeAwait(st, hostToValue(v)); };
+    HostAwaitable out;
+    out.impl_ = h;
+    return out;
+}
+
+void Interpreter::add_host_source(HostSourceFn poll) {
+    if (poll) impl_->in.hostSources.push_back(std::move(poll));
+}
+
 int Interpreter::run(Program& prog, const std::vector<std::string>& args) {
     auto& in = impl_->in;
     in.index(prog);
@@ -2536,6 +2598,7 @@ int Interpreter::run(Program& prog, const std::vector<std::string>& args) {
     Value av = mkArray();
     for (auto& a : args) av.arr->push_back(mkStr(a));
     in.globals->declare("args", av);
+    in.injectHostBindings();
     auto fi = in.funcs.find("main");
     if (fi == in.funcs.end()) {
         std::cerr << "ijr-interpreter: no main() found\n";

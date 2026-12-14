@@ -1,0 +1,24 @@
+` f-strings interpolate the same in both backends: literal text, {expr},
+` {{ / }} escapes, and the same value formatting.
+func main() -> int:
+    int code = 7
+    str msg = f"code={code} next={code + 1}"
+    if msg != "code=7 next=8": return 1
+    if f"{{x}}" != "{x}": return 2
+    if f"a{{b}}c" != "a{b}c": return 3
+    float pi = 3.5
+    if f"{pi}" != "3.5": return 4
+    if f"{true} {false}" != "true false": return 5
+    str s = "ab"
+    if f"{s[0]}" != "a": return 6
+    if f"n={1 + 2} m={2 * 3}" != "n=3 m=6": return 7
+    ` escape sequences stay text, like the interpreter's string values
+    str nl = f"a\nb"
+    if nl.size() != 4: return 8
+    if int(nl[1]) != 92: return 9
+    array[int] xs = [10, 20]
+    if f"{xs[1]}" != "20": return 10
+    ` a brace that never closes an expression stays literal
+    if f"{}" != "{}": return 11
+    printl("fstring ok")
+    return 0

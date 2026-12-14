@@ -10,6 +10,7 @@ class Parser {
 public:
     explicit Parser(std::vector<Token> tokens);
     std::unique_ptr<Ijr::Program> parse_program();
+    void allow_bare_await() { allow_bare_await_ = true; }
 private:
     std::vector<Token> tokens;
     size_t pos = 0;
@@ -21,6 +22,9 @@ private:
     // ---- await context: one flag per func/lambda body being parsed; a
     // lambda containing await makes its enclosing function resumable too.
     std::vector<bool> await_scope_;
+    // Sub-expressions (f-string {expr}) are parsed standalone; their await
+    // belongs to the enclosing body, checked by the caller.
+    bool allow_bare_await_ = false;
 
     // ---- scope tracking (for Python-like `x = ...` declarations) ----
     std::vector<std::vector<std::string>> scopes_;

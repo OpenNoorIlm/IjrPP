@@ -81,4 +81,7 @@ func main() -> int:
     cb.on_complete(||: fired = 1)
     if await cb != 42: return 12
     if fired != 1: return 13
+    ` f-string interpolation
+    str fs = f"n={seven} f={0.5} b={true}"
+    if fs != "n=7 f=0.5 b=true": return 14
     return 0

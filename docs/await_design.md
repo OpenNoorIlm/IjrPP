@@ -114,10 +114,36 @@ uses `-std=c++17`), the compiler generates the state machine:
 This is the recommended path once the generated code can move to C++20: it
 removes the hand-written state machine (step 2) entirely.
 
+## Constraints found while scoping the C++20 path
+
+These make even the coroutine path larger than it looks, and are the reason
+stage 1 is not landed yet:
+
+- **Lambdas**: an Ijr lambda has no declared return type. A C++ lambda
+  coroutine needs an explicit coroutine return type (`ijr::Task<T>`), so
+  `await` in a lambda needs a codegen decision about the lambda's task type
+  (or a clear rejection).
+- **Handlers**: `co_await` is ill-formed in a `catch` handler, so `await` in an
+  `else` arm or a `@Risk Except` body cannot be transformed by the coroutine
+  path; those functions have to stay on the blocking fallback.
+- **`main`**: a coroutine cannot be `main`; an async `main` becomes
+  `int main() { return ijr::run_task(__ijr_main_async(...)); }`.
+- **Constructors/destructors**: `InMySelf`/`Del` cannot be coroutines; `await`
+  there must stay blocking (or be rejected).
+- **Non-awaited async calls**: dropping a suspended `Task` destroys its frame.
+  Either the task owns itself until completion or the compiler diagnoses
+  "async call must be awaited".
+- **Compile mode**: the transform needs `-std=c++20` for await-using programs
+  only (the rest of the generated code stays C++17).
+
 ## What is left after this run
 
-- Step 1 (propagation) is not implemented.
+- Step 1 (propagation) is not implemented; no subset of the return-type
+  change is landed, because changing async returns to `Task<T>` changes every
+  call site in both backends at once. The blocking fallback is retained.
 - Compiled `await` still blocks; all `await` tests pass because the blocked
   thread is the one pumping the sources.
 - The interpreter is already non-blocking (fiber suspension) and supports
-  callback-driven sources (`ijr::after_fn`, `on_complete`, `complete`).
+  callback-driven sources (`ijr::after_fn`, `on_complete`, `complete`) and
+  host-completed awaitables (`Interpreter::create_host_awaitable`,
+  `add_host_source`).
