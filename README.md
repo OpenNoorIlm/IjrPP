@@ -85,8 +85,9 @@ that declares its own `main()` is flagged in the UI.
 Files are either the plain `---cell---` format or Jupyter `.ipynb`: nbformat 4
 is read and written (the cell kind lives in `metadata.ijr_kind`, code outputs
 and execution counts are kept) and nbformat 3 is imported. Markdown cells are
-rendered by the Qt preview and never executed; `image/png` outputs and markdown
-attachments are shown as images, and ANSI colors in stream text are rendered.
+rendered by the Qt preview and never executed; image outputs (png, jpeg, svg)
+and markdown attachments are shown in order, and ANSI colors in stream text are
+rendered.
 
 ## A taste of the language
 

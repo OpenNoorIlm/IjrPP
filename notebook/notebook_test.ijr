@@ -11,7 +11,7 @@ func Fail(int(code), str(what), str(got)) -> int:
     return code
 
 ` What an .ipynb holds, independent of formatting: cell type, our kind,
-` execution count, output text, images/attachments and the joined source.
+` execution count, ordered output blocks, attachments and joined source.
 func IpynbFingerprint(str(jtext)) -> str:
     JsonResult r = json_loads(jtext)
     if not r.ok:
@@ -29,11 +29,13 @@ func IpynbFingerprint(str(jtext)) -> str:
                 kind = k.text
         if ct == "markdown":
             kind = "markdown"
-        str imgs = ""
-        array[NbImage] list = IpynbCellImages(cell)
-        for im in list:
-            imgs = imgs + im.name + "=" + im.payload + ";"
-        fp = fp + ct + ":" + kind + ":" + std::to_string(IpynbCellExec(cell, false)) + ":" + IpynbCellOutput(cell, false) + ":" + imgs + ":" + IpynbSourceText(json_get(cell, "source")) + "\n----\n"
+        str blocks = ""
+        for b in IpynbCellBlocks(cell, false):
+            blocks = blocks + b.kind + ":" + b.mime + ":" + b.payload + ";"
+        str atts = ""
+        for a in IpynbCellAttachments(cell):
+            atts = atts + a.name + ":" + a.mime + ":" + a.payload + ";"
+        fp = fp + ct + ":" + kind + ":" + std::to_string(IpynbCellExec(cell, false)) + ":" + blocks + ":" + atts + ":" + IpynbSourceText(json_get(cell, "source")) + "\n----\n"
     return fp
 
 func main() -> int:
@@ -157,13 +159,15 @@ func main() -> int:
         return Fail(26, "modern cell has no legacy note", modern)
 
     ` --- .ipynb import/export (nbformat 4) ---
-    ` A 1x1 PNG, used as an image output and as a markdown attachment.
+    ` A 1x1 PNG, a fake JPEG and a tiny SVG.
     str png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    str jpeg = "aGVsbG8="
+    str svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"/>"
     str nb = "{\"cells\": ["
-    nb = nb + "{\"cell_type\": \"markdown\", \"metadata\": {}, \"attachments\": {\"pic.png\": {\"image/png\": \"" + png + "\"}}, \"source\": [\"# Demo\\n\", \"![pic](attachment:pic.png)\"]}, "
-    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 3, \"metadata\": {\"ijr_kind\": \"main\"}, \"outputs\": [{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"9\\n\"]}], \"source\": \"x : int = 9\\nprintl(x)\"}, "
+    nb = nb + "{\"cell_type\": \"markdown\", \"metadata\": {}, \"attachments\": {\"pic.png\": {\"image/png\": \"" + png + "\"}, \"pic.jpg\": {\"image/jpeg\": \"" + jpeg + "\"}}, \"source\": [\"# Demo\\n\", \"![pic](attachment:pic.png)\"]}, "
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 3, \"metadata\": {\"ijr_kind\": \"main\"}, \"outputs\": [{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"first\\n\"]}, {\"output_type\": \"display_data\", \"data\": {\"image/png\": \"" + png + "\"}, \"metadata\": {}}, {\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"second\\n\"]}], \"source\": \"x : int = 9\\nprintl(x)\"}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": null, \"metadata\": {}, \"outputs\": [{\"output_type\": \"execute_result\", \"data\": {\"text/plain\": [\"42\"]}, \"execution_count\": null}], \"source\": \"6 * 7\"}, "
-    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 4, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"image/png\": \"" + png + "\", \"text/plain\": [\"<Figure>\"], \"image/svg+xml\": \"<svg/>\"}, \"metadata\": {}}], \"source\": \"plot()\"}"
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 4, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"image/jpeg\": \"" + jpeg + "\", \"text/plain\": [\"<Figure>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/svg+xml\": " + json_escape(svg) + ", \"text/plain\": [\"<SVG>\"]}, \"metadata\": {}}], \"source\": \"plot()\"}"
     nb = nb + "], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}"
     if not IsIpynbText(nb):
         return Fail(30, "ipynb text is detected", nb)
@@ -176,21 +180,27 @@ func main() -> int:
         return Fail(33, "ipynb cell source", ours)
     if not Has(ours, "# Demo"):
         return Fail(45, "ipynb markdown source", ours)
-    if not Has(ours, "exec=3") or not Has(ours, "---out--- \"9\\n\""):
-        return Fail(46, "ipynb output + execution count", ours)
+    if not Has(ours, "exec=3"):
+        return Fail(46, "ipynb execution count", ours)
     if not Has(ours, "42"):
         return Fail(48, "text/plain output is kept when there is no image", ours)
-    if Has(ours, "<Figure>"):
+    if Has(ours, "<Figure>") or Has(ours, "<SVG>"):
         return Fail(49, "image output is not flattened to text", ours)
-    if not Has(ours, "---img--- " + png):
-        return Fail(50, "image output is kept", ours)
-    if not Has(ours, "---att--- {\"name\": \"pic.png\""):
-        return Fail(51, "markdown attachment is kept", ours)
+    ` the blocks must keep their order: first, png, second
+    int p1 = ours.find("---out--- \"first\\n\"")
+    int p2 = ours.find("---img--- {\"mime\": \"image/png\"")
+    int p3 = ours.find("---out--- \"second\\n\"")
+    if p1 < 0 or p2 < 0 or p3 < 0 or not (p1 < p2 and p2 < p3):
+        return Fail(60, "output order is kept", ours)
+    if not Has(ours, "\"mime\": \"image/jpeg\"") or not Has(ours, "\"mime\": \"image/svg+xml\""):
+        return Fail(61, "jpeg/svg mimes are kept", ours)
+    if not Has(ours, "---att--- {\"name\": \"pic.png\", \"mime\": \"image/png\"") or not Has(ours, "---att--- {\"name\": \"pic.jpg\", \"mime\": \"image/jpeg\""):
+        return Fail(51, "markdown attachments are kept", ours)
     str ipynbBack = NotebookToIpynb(ours)
     if IpynbFingerprint(nb) != IpynbFingerprint(ipynbBack):
         return Fail(34, "ipynb roundtrip", ipynbBack)
-    if not Has(ipynbBack, "stream") or not Has(ipynbBack, "image/png"):
-        return Fail(47, "outputs exported as stream + display_data", ipynbBack)
+    if not Has(ipynbBack, "stream") or not Has(ipynbBack, "image/png") or not Has(ipynbBack, "image/jpeg") or not Has(ipynbBack, "image/svg+xml"):
+        return Fail(47, "outputs exported with their mimes", ipynbBack)
     if IpynbToNotebook("not json") != "":
         return Fail(35, "invalid ipynb is rejected", IpynbToNotebook("not json"))
     ` file path: save as .ipynb, open it again
@@ -206,6 +216,11 @@ func main() -> int:
     str manualBack = IpynbToNotebook(NotebookToIpynb(manual))
     if manualBack != manual:
         return Fail(40, "output + exec text roundtrip", manualBack)
+    ` ... and keeps text/image blocks interleaved
+    str manual2 = "---cell--- main exec=2\nprintl(1)\n---out--- \"a\"\n---img--- {\"mime\": \"image/jpeg\", \"data\": \"aGVsbG8=\"}\n---out--- \"b\""
+    str manual2Back = IpynbToNotebook(NotebookToIpynb(manual2))
+    if manual2Back != manual2:
+        return Fail(62, "ordered blocks text roundtrip", manual2Back)
 
     ` --- ANSI escape sequences in stream text ---
     str esc = " "
@@ -227,12 +242,22 @@ func main() -> int:
     if AnsiHtml("<b>") != "&lt;b&gt;":
         return Fail(57, "ansi html escapes plain text", AnsiHtml("<b>"))
 
-    ` --- image data written for the UI (base64 -> png file) ---
-    str pngPath = SavePng(png, "unit-test")
+    ` --- image data written for the UI (payload -> file per mime) ---
+    str pngPath = SaveImage(png, "unit-png", "image/png")
     if pngPath == "" or not Exists(pngPath):
-        return Fail(58, "SavePng writes the image file", pngPath)
+        return Fail(58, "SaveImage writes the png file", pngPath)
     if std::filesystem::file_size(pngPath) == 0:
-        return Fail(59, "SavePng decodes base64", pngPath)
+        return Fail(59, "SaveImage decodes base64", pngPath)
+    if SavePng(png, "unit-test") == "":
+        return Fail(66, "SavePng wrapper", "no path")
+    str jpgPath = SaveImage(jpeg, "unit-jpeg", "image/jpeg")
+    if not Has(jpgPath, ".jpg") or not Exists(jpgPath):
+        return Fail(63, "SaveImage writes jpeg", jpgPath)
+    str svgPath = SaveImage(svg, "unit-svg", "image/svg+xml")
+    if not Has(svgPath, ".svg") or not Exists(svgPath):
+        return Fail(64, "SaveImage writes svg", svgPath)
+    if ReadAll(svgPath).find("<svg") != 0:
+        return Fail(65, "SaveImage keeps svg text", ReadAll(svgPath))
 
     ` --- nbformat 3 (worksheets) import ---
     str nb3 = "{\"nbformat\": 3, \"nbformat_minor\": 0, \"worksheets\": [{\"cells\": ["

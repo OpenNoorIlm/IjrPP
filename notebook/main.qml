@@ -24,24 +24,53 @@ Window {
     property color line: "#232838"
     property string notebookPath: "notebook.ijrnb"
 
-    function addCell(code, kind, note, output, exec, images) {
+    function addCell(code, kind, note, exec, blocks, atts) {
         cells.append({
             "code": code,
-            "output": output ? output : "",
             "kind": kind ? kind : "main",
             "note": note ? note : "",
             "exec": exec ? exec : 0,
-            "images": images ? images.join("\n") : ""
+            "blocks": blocks ? JSON.stringify(blocks) : "",
+            "attachments": atts ? JSON.stringify(atts) : ""
         })
     }
 
-    // Save a base64 image next to the notebook and return an Image source.
-    function pngSource(cellIndex, imgIndex, entry) {
-        var tab = entry.indexOf("\t")
-        var name = entry.substring(0, tab).replace(/[^A-Za-z0-9_.-]/g, "_")
-        var data = entry.substring(tab + 1)
-        var path = ijr.SavePng(data, "cell" + cellIndex + "-" + imgIndex + "-" + name)
+    function parseJsonList(text) {
+        if (!text || text.length === 0) return []
+        try { return JSON.parse(text) } catch (e) { return [] }
+    }
+
+    function parseBlocks(text) { return parseJsonList(text) }
+    function parseAtts(text) { return parseJsonList(text) }
+
+    // Write an image payload to a temp file and return an Image source.
+    // png/jpeg payloads are base64, svg payloads are the XML text.
+    function imageSource(payload, mime, name) {
+        var path = ijr.SaveImage(payload, name.replace(/[^A-Za-z0-9_.-]/g, "_"), mime)
         return path.length > 0 ? "file://" + path : ""
+    }
+
+    // Markdown preview with inline attachments: ![alt](attachment:name)
+    // becomes ![alt](file:///...png) (Qt renders file images).
+    function inlineAttachments(code, attsText) {
+        var atts = parseAtts(attsText)
+        for (var i = 0; i < atts.length; i++) {
+            var a = atts[i]
+            var src = imageSource(a.s, a.m, "md-" + i + "-" + a.n)
+            if (src.length === 0) continue
+            code = code.split("](attachment:" + a.n + ")").join("](" + src + ")")
+        }
+        return code
+    }
+
+    // Attachments the markdown does not reference: shown below the preview.
+    function unreferencedAtts(code, attsText) {
+        var atts = parseAtts(attsText)
+        var rest = []
+        for (var i = 0; i < atts.length; i++) {
+            if (code.indexOf("attachment:" + atts[i].n) < 0) rest.push(atts[i])
+        }
+        return rest
     }
 
     function runCell(i) {
@@ -49,8 +78,7 @@ Window {
         var cell = cells.get(i)
         if (cell.kind === "markdown") return
         var out = ijr.RunCellAs(cell.code, cell.kind)
-        cells.setProperty(i, "images", "")
-        cells.setProperty(i, "output", out)
+        cells.setProperty(i, "blocks", out.length > 0 ? JSON.stringify([{ "t": "text", "s": out }]) : "")
         var m = /^\[(\d+)\]/.exec(out)
         if (m) cells.setProperty(i, "exec", parseInt(m[1]))
     }
@@ -59,17 +87,18 @@ Window {
         if (i < 0 || i >= cells.count) return
         var cell = cells.get(i)
         if (cell.kind === "markdown") return
-        cells.setProperty(i, "images", "")
-        cells.setProperty(i, "output", ijr.CheckCellAs(cell.code, cell.kind))
+        var out = ijr.CheckCellAs(cell.code, cell.kind)
+        cells.setProperty(i, "blocks", out.length > 0 ? JSON.stringify([{ "t": "text", "s": out }]) : "")
     }
 
     function runAll() {
         for (var i = 0; i < cells.count; i++) runCell(i)
     }
 
-    // Notebook file: "---cell--- <kind>[ exec=N]" then the code, optionally
-    // followed by "---out--- <JSON string>", "---img--- <base64>" (output
-    // image) and "---att--- {name,data}" (markdown attachment) lines.
+    // Notebook file: "---cell--- <kind>[ exec=N]" then the code, followed by
+    // the output blocks in order ("---out--- <JSON string>" for text,
+    // "---img--- {mime,data}" for images) and "---att--- {name,mime,data}"
+    // for markdown attachments.
     function serialize() {
         var parts = []
         for (var i = 0; i < cells.count; i++) {
@@ -77,15 +106,20 @@ Window {
             var head = "---cell--- " + c.kind
             if (c.exec > 0) head += " exec=" + c.exec
             var block = head + "\n" + c.code
-            if (c.output.length > 0) block += "\n---out--- " + JSON.stringify(c.output)
-            var imgs = c.images.length > 0 ? c.images.split("\n") : []
-            for (var k = 0; k < imgs.length; k++) {
-                var entry = imgs[k]
-                var tab = entry.indexOf("\t")
-                var name = entry.substring(0, tab)
-                var data = entry.substring(tab + 1)
-                if (name.length === 0) block += "\n---img--- " + data
-                else block += "\n---att--- " + JSON.stringify({ "name": name, "data": data })
+            var blocks = parseBlocks(c.blocks)
+            for (var k = 0; k < blocks.length; k++) {
+                var b = blocks[k]
+                if (b.t === "text") {
+                    if (b.s.length === 0) continue
+                    block += "\n---out--- " + JSON.stringify(b.s)
+                } else {
+                    if (b.s.length === 0) continue
+                    block += "\n---img--- " + JSON.stringify({ "mime": b.m, "data": b.s })
+                }
+            }
+            var atts = parseAtts(c.attachments)
+            for (var a = 0; a < atts.length; a++) {
+                block += "\n---att--- " + JSON.stringify({ "name": atts[a].n, "mime": atts[a].m, "data": atts[a].s })
             }
             parts.push(block)
         }
@@ -98,14 +132,14 @@ Window {
         var kind = "normal"
         var legacy = true
         var code = []
-        var output = ""
         var exec = 0
-        var images = []
+        var blocks = []
+        var atts = []
         var started = false
         for (var i = 0; i < lines.length; i++) {
             var ln = lines[i]
             if (ln.indexOf("---cell---") === 0) {
-                if (started) addLegacyCell(code.join("\n"), kind, legacy, output, exec, images)
+                if (started) addLegacyCell(code.join("\n"), kind, legacy, exec, blocks, atts)
                 var rest = ln.substring(10).trim()
                 var parts = rest.length > 0 ? rest.split(" ") : []
                 legacy = (parts.length === 0)   // old separator: no cell kind at all
@@ -115,32 +149,41 @@ Window {
                     if (parts[j].indexOf("exec=") === 0) exec = parseInt(parts[j].substring(5))
                 }
                 code = []
-                output = ""
-                images = []
+                blocks = []
+                atts = []
                 started = true
             } else if (started && ln.indexOf("---out--- ") === 0) {
-                try { output = JSON.parse(ln.substring(10)) } catch (e) { code.push(ln) }
+                try {
+                    var txt = JSON.parse(ln.substring(10))
+                    if (txt.length > 0) blocks.push({ "t": "text", "s": txt })
+                } catch (e) { code.push(ln) }
             } else if (started && ln.indexOf("---img--- ") === 0) {
-                images.push("\t" + ln.substring(10))
+                var img = ln.substring(10)
+                try {
+                    var im = JSON.parse(img)
+                    blocks.push({ "t": "image", "m": im.mime || "image/png", "s": im.data || "" })
+                } catch (e) {
+                    blocks.push({ "t": "image", "m": "image/png", "s": img })   // old bare base64
+                }
             } else if (started && ln.indexOf("---att--- ") === 0) {
                 try {
                     var att = JSON.parse(ln.substring(10))
-                    images.push((att.name || "") + "\t" + (att.data || ""))
+                    atts.push({ "n": att.name || "", "m": att.mime || "image/png", "s": att.data || "" })
                 } catch (e) { code.push(ln) }
             } else {
                 if (!started) started = true   // legacy file: no kind markers
                 code.push(ln)
             }
         }
-        if (started) addLegacyCell(code.join("\n"), kind, legacy, output, exec, images)
+        if (started) addLegacyCell(code.join("\n"), kind, legacy, exec, blocks, atts)
         if (cells.count === 0) addCell("", "main")
     }
 
     // Old notebooks can hold a whole program with its own main(): keep it as
     // a Normal cell and warn instead of silently doing nothing on Run.
-    function addLegacyCell(code, kind, legacy, output, exec, images) {
-        if (legacy) addCell(code, "normal", ijr.LegacyNote(code), output, exec, images)
-        else addCell(code, kind, "", output, exec, images)
+    function addLegacyCell(code, kind, legacy, exec, blocks, atts) {
+        if (legacy) addCell(code, "normal", ijr.LegacyNote(code), exec, blocks, atts)
+        else addCell(code, kind, "", exec, blocks, atts)
     }
 
     ListModel {
@@ -276,7 +319,9 @@ Window {
                 border.color: model.kind === "main" ? root.accent
                             : (model.kind === "markdown" ? root.amber : root.accent2)
                 property int cellIndex: index
-                property string cellImages: model.images
+                property string cellCode: model.code
+                property string cellBlocks: model.blocks
+                property string cellAtts: model.attachments
 
                 ColumnLayout {
                     id: cellColumn
@@ -348,7 +393,8 @@ Window {
                     }
 
                     // Markdown preview: Qt's Text.MarkdownText renders the
-                    // common Markdown subset (headings, emphasis, links, code).
+                    // common Markdown subset; attachment: images are inlined
+                    // as file URLs where Qt can load them.
                     Rectangle {
                         visible: model.kind === "markdown"
                         Layout.fillWidth: true
@@ -361,8 +407,7 @@ Window {
                             id: preview
                             anchors.fill: parent
                             anchors.margins: 8
-                            // attachment: images are shown below the preview
-                            text: model.code.replace(/!\[([^\]]*)\]\(attachment:[^)]*\)/g, "")
+                            text: root.inlineAttachments(cellCode, cellAtts)
                             textFormat: Text.MarkdownText
                             color: "#f0e6c8"
                             font.pixelSize: 14
@@ -370,39 +415,58 @@ Window {
                         }
                     }
 
-                    Rectangle {
-                        visible: model.kind !== "markdown" && model.output.length > 0
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: Math.max(28, Math.min(240, outText.implicitHeight + 16))
-                        radius: 6
-                        color: "#0a0d13"
-                        border.width: 1
-                        border.color: "#1c2230"
-                        Text {
-                            id: outText
-                            anchors.fill: parent
-                            anchors.margins: 8
-                            // ANSI escapes become rich text colors; everything
-                            // else is HTML-escaped by AnsiHtml.
-                            text: ijr.AnsiHtml(model.output)
-                            textFormat: Text.RichText
-                            color: model.output.indexOf("error") >= 0 ? "#ff9c9c" : "#cfe9da"
-                            font.family: "monospace"
-                            font.pixelSize: 12
-                            wrapMode: Text.Wrap
-                        }
-                    }
-
-                    // Image outputs (and markdown attachments): each entry is
-                    // "<name>\t<base64 png>" and is written to a temp file.
+                    // Attachments the markdown does not reference.
                     Repeater {
-                        model: cellImages.length > 0 ? cellImages.split("\n") : []
+                        model: root.unreferencedAtts(cellCode, cellAtts)
                         Image {
                             Layout.fillWidth: true
                             Layout.preferredHeight: Math.min(320, implicitHeight)
                             fillMode: Image.PreserveAspectFit
                             horizontalAlignment: Image.AlignLeft
-                            source: root.pngSource(cellIndex, index, modelData)
+                            source: root.imageSource(modelData.s, modelData.m, "att-" + cellIndex + "-" + index)
+                        }
+                    }
+
+                    // Output blocks in order: text and images interleaved.
+                    Column {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Repeater {
+                            model: root.parseBlocks(cellBlocks)
+                            Column {
+                                width: parent.width
+                                spacing: 4
+                                Rectangle {
+                                    visible: modelData.t === "text"
+                                    width: parent.width
+                                    height: blockText.implicitHeight + 16
+                                    radius: 6
+                                    color: "#0a0d13"
+                                    border.width: 1
+                                    border.color: "#1c2230"
+                                    Text {
+                                        id: blockText
+                                        anchors.fill: parent
+                                        anchors.margins: 8
+                                        // ANSI escapes become rich text colors;
+                                        // everything else is HTML-escaped.
+                                        text: ijr.AnsiHtml(modelData.s)
+                                        textFormat: Text.RichText
+                                        color: modelData.s.indexOf("error") >= 0 ? "#ff9c9c" : "#cfe9da"
+                                        font.family: "monospace"
+                                        font.pixelSize: 12
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                                Image {
+                                    visible: modelData.t === "image"
+                                    width: Math.min(parent.width, sourceSize.width > 0 ? sourceSize.width : parent.width)
+                                    height: visible ? Math.min(320, sourceSize.width > 0 ? width * sourceSize.height / sourceSize.width : 160) : 0
+                                    fillMode: Image.PreserveAspectFit
+                                    horizontalAlignment: Image.AlignLeft
+                                    source: visible ? root.imageSource(modelData.s, modelData.m, "blk-" + cellIndex + "-" + index) : ""
+                                }
+                            }
                         }
                     }
                 }
