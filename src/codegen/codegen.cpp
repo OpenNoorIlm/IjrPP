@@ -1,4 +1,5 @@
 #include "codegen/codegen.hpp"
+#include <charconv>
 #include <cstdio>
 #include <set>
 
@@ -922,7 +923,18 @@ std::string CodeGen::exprs_csv(std::vector<ExprPtr>& args) {
 // Emit an expression as a string.
 std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     if (auto* il = dynamic_cast<IntLit*>(&e)) return std::to_string(il->value);
-    if (auto* fl = dynamic_cast<FloatLit*>(&e)) return std::to_string(fl->value);
+    if (auto* fl = dynamic_cast<FloatLit*>(&e)) {
+        // shortest representation that round-trips (std::to_string keeps only
+        // 6 decimals and silently loses precision); keep it a float literal
+        // so array-literal deduction stays vector<double>.
+        char buf[64];
+        auto res = std::to_chars(buf, buf + sizeof buf, fl->value);
+        std::string t(buf, res.ptr);
+        if (t.find('.') == std::string::npos && t.find('e') == std::string::npos &&
+            t.find('E') == std::string::npos && t != "inf" && t != "-inf" && t != "nan")
+            t += ".0";
+        return t;
+    }
     if (auto* bl = dynamic_cast<BoolLit*>(&e)) return bl->value ? "true" : "false";
     if (auto* sl = dynamic_cast<StrLit*>(&e)) {
         if (sl->is_fstring) return "\"" + sl->value + "\" /* fstring */";

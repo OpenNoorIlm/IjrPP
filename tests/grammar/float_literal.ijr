@@ -1,0 +1,11 @@
+` float_literal.ijr - float literals keep full precision in compiled code
+` (0.123456789 must not become 0.123457).
+func main() -> int:
+    float y = 0.123456789
+    if int(y * 100000000.0) != 12345679: return 1
+    float e = 2.718281828459045
+    if int(e * 1000000.0) != 2718281: return 2
+    array[float] a = [1.0, 2.5]
+    if a[1] != 2.5: return 3
+    printl("float literal ok")
+    return 0
