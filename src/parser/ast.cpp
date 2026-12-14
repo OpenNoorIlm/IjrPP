@@ -66,6 +66,11 @@ void MemberExpr::dump(int d) const {
     if (obj) obj->dump(d + 1);
     indent(d); std::cout << ")\n";
 }
+void AwaitExpr::dump(int d) const {
+    indent(d); std::cout << "(await\n";
+    if (value) value->dump(d + 1);
+    indent(d); std::cout << ")\n";
+}
 void DerefExpr::dump(int d) const {
     indent(d); std::cout << "(deref ->\n";
     if (operand) operand->dump(d + 1);

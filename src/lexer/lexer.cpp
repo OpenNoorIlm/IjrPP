@@ -26,6 +26,7 @@ static const std::unordered_map<std::string, TokenKind> KEYWORDS = {
     {"break",TokenKind::BREAK_KW},{"continue",TokenKind::CONTINUE_KW},
     {"super",TokenKind::SUPER_KW},
     {"true",TokenKind::TRUE_KW},{"false",TokenKind::FALSE_KW},{"null",TokenKind::NULL_KW},
+    {"await",TokenKind::AWAIT_KW},
 };
 
 Lexer::Lexer(std::string s) : src(std::move(s)) {}

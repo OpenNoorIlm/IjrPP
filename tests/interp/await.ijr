@@ -1,0 +1,53 @@
+` await: a function containing await runs as a resumable fiber; the awaitable
+` completes after a few scheduler turns and execution resumes in place.
+ERROR class AwaitError(str(text)) -> str:
+    Public func InMySelf(child: self, str(text)) -> str:
+        return text
+
+func later(int(n)) -> int:
+    int x = await ijr::after(3, 42)
+    return x + n
+
+func inner() -> int:
+    return await ijr::after(2, 5)
+
+func outer() -> int:
+    return inner() + 1
+
+func maybe(bool(ok)) -> int:
+    if not ok:
+        call @ERROR AwaitError("no")
+    return 5
+
+func main() -> int:
+    int v = await ijr::after(2, 40) + 2
+    if v != 42: return 1
+    if later(1) != 43: return 2
+
+    ` await inside a loop: the loop state survives the suspension
+    int total = 0
+    for (int i = 0; i < 3; i++):
+        total = total + await ijr::after(1, i)
+    if total != 3: return 3
+
+    ` an already-completed awaitable returns immediately
+    int w = await ijr::after(0, 7)
+    if w != 7: return 4
+
+    ` the handle can be stored and awaited later
+    ijr::Awaitable[int] h = ijr::after(2, 9)
+    if await h != 9: return 5
+
+    ` await in a lambda makes the enclosing function resumable
+    auto lam = ||: return await ijr::after(1, 6)
+    if lam() != 6: return 6
+
+    ` await in an else arm
+    int e = 0
+    int x = maybe(false) else (e = await ijr::after(1, 3))
+    if e != 3: return 7
+
+    ` an async call from a function without await runs on its own fiber
+    if outer() != 6: return 8
+    printl("await ok")
+    return 0

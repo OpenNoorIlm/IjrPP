@@ -18,6 +18,10 @@ private:
     // ---- $kernel context: the int index parameter, for $lane ----
     std::string cur_index_param;
 
+    // ---- await context: one flag per func/lambda body being parsed; a
+    // lambda containing await makes its enclosing function resumable too.
+    std::vector<bool> await_scope_;
+
     // ---- scope tracking (for Python-like `x = ...` declarations) ----
     std::vector<std::vector<std::string>> scopes_;
     void push_scope();

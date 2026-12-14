@@ -378,6 +378,34 @@ func main() -> int:
     return 0
 ```
 
+### Await and resumable functions
+
+`await expr` waits for an awaitable handle to complete and yields its value.
+A function whose body contains `await` (directly, or in a lambda it calls) is
+*resumable*: the interpreter keeps its stack alive across the wait instead of
+restarting it.
+
+```ijr
+func later(int(n)) -> int:
+    int x = await ijr::after(3, 42)   ` completes after 3 scheduler turns
+    return x + n
+
+func main() -> int:
+    int v = await ijr::after(2, 40)
+    printl(v, " ", later(1))
+    return 0
+```
+
+- In the interpreter a resumable call runs on a fiber (a 512 KiB stack,
+  two context switches per await); nested calls share that stack.
+- In compiled code `await` is a blocking wait, `ijr::await_wait(x)`, that pumps
+  the runtime's await sources. The awaitable runtime (`ijr::Awaitable<T>`,
+  `ijr::AwaitSource`, `ijr::AwaitScheduler`) is part of the runtime ABI
+  (`docs/runtime_abi.md`): a host such as Godot implements `poll()` or calls
+  `complete()` from its event loop.
+- True non-blocking C++ coroutines (transforming the function into a state
+  machine) remain future work.
+
 ---
 
 ## 9. Classes and objects

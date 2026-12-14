@@ -8,7 +8,7 @@ namespace Ijr {
 // Generated-runtime ABI version. Bump it when the emitted runtime surface in
 // namespace ijr changes incompatibly; docs/runtime_abi.md is the inventory and
 // tests/runtime_abi keeps this, the doc and the embed header in sync.
-static constexpr int kRuntimeAbi = 1;
+static constexpr int kRuntimeAbi = 2;
 
 void CodeGen::pad() { for (int i = 0; i < indent; ++i) out << "    "; }
 void CodeGen::line(const std::string& s) { pad(); out << s << "\n"; }
@@ -288,6 +288,7 @@ inline int bits(const char* s){ return (int)std::string(s).size() * 8; }
     if (prog.uses_big) emit_big_runtime();
     if (has_signal) emit_signal_runtime();
     if (prog.uses_simd) emit_simd_runtime();
+    if (prog.uses_await) emit_await_runtime();
     out << "// ==== Ijr++ runtime ABI " << kRuntimeAbi << ": end ====\n";
 
     // Collect every user type name referenced anywhere (params, returns,
@@ -1093,6 +1094,8 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         if (m->through_pointer) return obj + "->" + m->member;
         return obj + "." + m->member;
     }
+    if (auto* aw = dynamic_cast<AwaitExpr*>(&e))
+        return "ijr::await_wait(" + expr_str(*aw->value, false) + ")";
     if (auto* d = dynamic_cast<DerefExpr*>(&e)) return "*(" + expr_str(*d->operand, false) + ")";
     if (auto* ix = dynamic_cast<IndexExpr*>(&e)) {
         // Ordinary indexing a[i]; several args are explicit template
@@ -1447,6 +1450,101 @@ void CodeGen::emit_signal_runtime() {
     out << "    void operator()(Args... a) const { emit(a...); }\n";
     out << "};\n}\n";
 }
+// Awaitable runtime: a one-shot handle that completes later. A host (Godot,
+// an event loop, a thread pool) either implements AwaitSource::poll() or calls
+// Awaitable<T>::complete() from its own callback. `await` in generated code is
+// a blocking wait that pumps the sources - true C++ coroutines would need the
+// user code transformed into a state machine (documented as remaining work).
+void CodeGen::emit_await_runtime() {
+    out << R"CPP(
+// ---- Ijr++ awaitable runtime: a handle that completes later ----
+#include <memory>
+namespace ijr {
+// Host integration point: implement poll() (called while someone awaits) to
+// advance the host's event loop, or keep the Awaitable and call complete()
+// from a callback/signal. poll() returns true once the source is finished.
+struct AwaitSource {
+    virtual ~AwaitSource() = default;
+    virtual bool poll() = 0;
+};
+// Shared one-shot completion state (manual reset).
+struct AwaitState {
+    bool ready = false;
+    std::vector<std::function<void()>> callbacks;
+    virtual ~AwaitState() = default;
+    void finish() {
+        if (ready) return;
+        ready = true;
+        auto cbs = std::move(callbacks);
+        callbacks.clear();
+        for (auto& cb : cbs) cb();
+    }
+};
+template<class T>
+struct Awaitable {
+    struct Typed : AwaitState { T value{}; };
+    std::shared_ptr<Typed> st = std::make_shared<Typed>();
+    bool ready() const { return st->ready; }
+    T get() const { return st->value; }
+    void complete(T v) { if (st->ready) return; st->value = std::move(v); st->finish(); }
+    void on_complete(std::function<void()> cb) {
+        if (st->ready) { cb(); return; }
+        st->callbacks.push_back(std::move(cb));
+    }
+};
+// Drives the sources while somebody awaits.
+struct AwaitScheduler {
+    std::vector<std::shared_ptr<AwaitSource>> sources;
+    static AwaitScheduler& instance() { static AwaitScheduler s; return s; }
+    void add(std::shared_ptr<AwaitSource> src) { sources.push_back(std::move(src)); }
+    void tick() {
+        for (size_t i = 0; i < sources.size();) {
+            if (sources[i]->poll()) sources.erase(sources.begin() + (long)i);
+            else ++i;
+        }
+    }
+};
+template<class T>
+inline T await_wait(Awaitable<T> aw) {
+    long long guard = 0;
+    while (!aw.ready()) {
+        if (++guard > 10000000) throw std::runtime_error("await: awaitable never completed");
+        AwaitScheduler::instance().tick();
+    }
+    return aw.get();
+}
+}
+namespace ijr_detail {
+// A source that completes after N scheduler turns (the test/event stand-in).
+template<class T>
+struct AfterSource : ijr::AwaitSource {
+    int left = 0;
+    T value{};
+    std::weak_ptr<typename ijr::Awaitable<T>::Typed> target;
+    bool poll() override {
+        if (left > 0) --left;
+        if (left > 0) return false;
+        if (auto t = target.lock()) { t->value = std::move(value); t->finish(); }
+        return true;
+    }
+};
+}
+namespace ijr {
+template<class T>
+inline Awaitable<T> after(int ticks, T v) {
+    Awaitable<T> aw;
+    if (ticks <= 0) { aw.complete(std::move(v)); return aw; }
+    auto src = std::make_shared<ijr_detail::AfterSource<T>>();
+    src->left = ticks;
+    src->value = std::move(v);
+    src->target = aw.st;
+    AwaitScheduler::instance().add(src);
+    return aw;
+}
+}
+)CPP";
+}
+
 void CodeGen::emit_big_runtime() {
     out << R"CPP(
 // ---- Ijr++ arbitrary-width integer: IjrBig ----

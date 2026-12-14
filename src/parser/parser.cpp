@@ -684,8 +684,11 @@ std::unique_ptr<FuncDecl> Parser::parse_func(Access acc, std::vector<std::string
     parse_constraints(f->constraints);   // where T: Base, U: Other
     expect(TokenKind::COLON, ":");
     skip_newlines();
+    await_scope_.push_back(false);
     bool inline_body = !check(TokenKind::INDENT);
     f->body = inline_body ? parse_inline_list() : parse_block();
+    f->has_await = await_scope_.back();
+    await_scope_.pop_back();
     bool nonvoid = !f->ret.names.empty() && f->ret.names[0] != "void" && f->ret.names[0] != "nothing";
     if (inline_body && nonvoid && f->body.size() == 1) {
         if (auto* es = dynamic_cast<ExprStmt*>(f->body[0].get())) {
@@ -1283,6 +1286,13 @@ ExprPtr Parser::parse_multiplicative() {
 }
 
 ExprPtr Parser::parse_unary() {
+    if (match(TokenKind::AWAIT_KW)) {
+        auto aw = std::make_unique<AwaitExpr>();
+        aw->value = parse_unary();
+        prog->uses_await = true;
+        if (!await_scope_.empty()) await_scope_.back() = true;
+        return aw;
+    }
     if (match(TokenKind::MINUS)) {
         auto u = std::make_unique<UnaryExpr>(); u->op = UnOp::Neg; u->operand = parse_unary(); return u;
     }
@@ -1504,6 +1514,7 @@ ExprPtr Parser::parse_primary() {
             if (!match(TokenKind::COMMA)) break;
         }
         expect(TokenKind::PIPE, "|");
+        await_scope_.push_back(false);
         if (match(TokenKind::COLON)) {
             lam->body = parse_block_or_inline();
         } else {
@@ -1511,6 +1522,10 @@ ExprPtr Parser::parse_primary() {
             r->value = parse_expr();
             lam->body.push_back(std::move(r));
         }
+        lam->has_await = await_scope_.back();
+        await_scope_.pop_back();
+        // the lambda runs synchronously inside its enclosing function
+        if (lam->has_await && !await_scope_.empty()) await_scope_.back() = true;
         return lam;
     }
     if (match(TokenKind::LBRACKET)) {

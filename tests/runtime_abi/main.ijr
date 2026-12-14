@@ -71,4 +71,8 @@ func main() -> int:
     $insn(pause)
     $insn(nop)
     if $insn(rdtsc) == 0: return 10
+
+    ` await: resumable function + awaitable handle
+    int av = await ijr::after(1, 5)
+    if av != 5: return 11
     return 0

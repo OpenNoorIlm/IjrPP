@@ -69,6 +69,7 @@ private:
     void emit_big_runtime();
     void emit_signal_runtime();
     void emit_simd_runtime();
+    void emit_await_runtime();
     void emit_qml_bridge(Program& prog);
 };
 

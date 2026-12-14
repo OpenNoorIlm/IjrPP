@@ -249,6 +249,10 @@ void SemanticChecker::check_expr(Expr& e) {
         if (u->operand) check_expr(*u->operand);
         return;
     }
+    if (auto* aw = dynamic_cast<AwaitExpr*>(&e)) {
+        if (aw->value) check_expr(*aw->value);
+        return;
+    }
     if (auto* a = dynamic_cast<AssignExpr*>(&e)) {
         check_expr(*a->target); check_expr(*a->value);
         return;

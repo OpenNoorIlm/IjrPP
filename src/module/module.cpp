@@ -233,6 +233,7 @@ void ModuleLoader::merge_program(Program& dst, Program& src) {
     dst.uses_any = dst.uses_any || src.uses_any;
     dst.uses_big = dst.uses_big || src.uses_big;
     dst.uses_simd = dst.uses_simd || src.uses_simd;
+    dst.uses_await = dst.uses_await || src.uses_await;
     for (auto& i : src.includes) dst.includes.push_back(std::move(i));
     for (auto& u : src.usings) dst.usings.push_back(std::move(u));
     for (auto& c : src.classes) dst.classes.push_back(std::move(c));

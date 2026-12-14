@@ -69,6 +69,7 @@ struct UnaryExpr  : Expr { UnOp op; ExprPtr operand; void dump(int d) const over
 // operator text: "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=".
 struct AssignExpr : Expr { ExprPtr target, value; std::string op; void dump(int d) const override; };
 
+struct AwaitExpr  : Expr { ExprPtr value;                 void dump(int d) const override; };  // await e -> resumable
 struct MemberExpr : Expr { ExprPtr obj; std::string member; bool through_pointer = false; void dump(int d) const override; };
 struct DerefExpr  : Expr { ExprPtr operand;         void dump(int d) const override; };  // -> pointee
 // args is one element for ordinary indexing (a[i]); several for explicit
@@ -82,7 +83,7 @@ struct ArrayLit   : Expr { std::vector<TypeNode> types; std::vector<ExprPtr> ite
 struct CallErrExpr: Expr { bool warning = false; TypeNode type; std::vector<ExprPtr> args; void dump(int d) const override; }; // call @ERROR/@WARNING
 
 struct TupleExpr  : Expr { std::vector<ExprPtr> items; void dump(int d) const override; };  // (a, b, ...) -> std::make_tuple
-struct LambdaExpr : Expr { std::vector<std::string> params; std::vector<StmtPtr> body; void dump(int d) const override; };  // |x, y| expr or |x|: block
+struct LambdaExpr : Expr { std::vector<std::string> params; std::vector<StmtPtr> body; bool has_await = false; void dump(int d) const override; };  // |x, y| expr or |x|: block
 struct SyscallExpr : Expr { std::vector<ExprPtr> args; void dump(int d) const override; };  // $syscall(n, args...)
 struct InsnExpr : Expr { std::string name; ExprPtr arg; void dump(int d) const override; };  // $insn(name[, arg])
 struct TypeNameExpr : Expr { TypeNode type; void dump(int d) const override; };  // $typename(T)
@@ -200,6 +201,7 @@ struct FuncDecl {
     TypeNode ret;
     std::vector<ParamNode> named_rets;  // -> (int(q), int(r)): named result vars
     std::vector<StmtPtr> body;
+    bool has_await = false;         // body contains await: runs on a resumable fiber
     void dump(int d) const;
 };
 
@@ -296,6 +298,7 @@ struct Program {
     bool uses_any = false;   // any Any (std::any) dynamic value in the program
     bool uses_big = false;   // any IjrBig (arbitrary-width integer)
     bool uses_simd = false;  // any SIMD type / $SIMD declaration
+    bool uses_await = false; // any await expression (emits the await runtime)
     bool uses_thread = false; // any $thread statement
     bool uses_syscall = false; // any $syscall expression
     bool uses_insn = false;    // any $insn intrinsic

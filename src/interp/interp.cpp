@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <exception>
+#include <ucontext.h>   // stackful suspension for await (POSIX; the project is Linux/unix)
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -33,12 +35,13 @@ using namespace Ijr;
 
 // ---------------------------------------------------------------- values
 
-enum class VK { Null, Int, Float, Bool, Str, Char, Array, Object, Func, Error, Ref };
+enum class VK { Null, Int, Float, Bool, Str, Char, Array, Object, Func, Error, Ref, Await };
 
 struct Env;
 struct Object;
 struct FuncVal;
 struct Value;
+struct AwaitState;
 using Cell = std::shared_ptr<Value>;
 
 struct Value {
@@ -51,6 +54,7 @@ struct Value {
     std::shared_ptr<Object> obj;
     std::shared_ptr<FuncVal> fn;
     Cell ref;   // VK::Ref: a pointer to a variable cell (&x)
+    std::shared_ptr<AwaitState> aw;   // VK::Await: handle to a later completion
     // This value is a pointer (or reference) to its payload, not the payload
     // itself: storing it into another location copies the address, so the two
     // locations keep aliasing the same object. Set wherever a value is stored
@@ -91,6 +95,14 @@ struct Object {
     }
 };
 
+// One-shot completion state of an awaitable handle (the interpreter's
+// counterpart of ijr::Awaitable<T> in the generated runtime).
+struct AwaitState {
+    bool ready = false;
+    long long ticks = 0;   // scheduler turns left; completes at 0
+    Value value;
+};
+
 struct FuncVal {
     const FuncDecl* fn = nullptr;
     const LambdaExpr* lam = nullptr;
@@ -108,6 +120,35 @@ struct TimeoutSig {};
 
 // A language-level runtime error. `err` is an Error value (kind Error).
 struct RuntimeErr { Value err; int line = 0; };
+
+// Resumable execution for functions containing await. The interpreter is a
+// recursive walker, so instead of rewriting the AST into a state machine a
+// fiber (ucontext) keeps the C++ stack alive across a suspension: await swaps
+// back to the driver, the driver advances the awaitable, then swaps in again.
+// Cost: one 512 KiB stack per outermost async call (no nesting: calls made
+// inside a running fiber run on the same stack) and two context switches per
+// await (~hundreds of ns each).
+struct Fiber {
+    ucontext_t ctx{};
+    ucontext_t caller{};
+    std::vector<char> stack;
+    std::function<Value()> body;
+    std::shared_ptr<AwaitState> waiting;
+    std::exception_ptr cancel;   // injected to unwind an abandoned fiber
+    Value result;
+    std::exception_ptr error;
+    bool done = false;
+};
+
+thread_local Fiber* fiber_entry = nullptr;
+
+void fiberEntry() {
+    Fiber* f = fiber_entry;
+    try { f->result = f->body(); }
+    catch (...) { f->error = std::current_exception(); }
+    f->done = true;
+    swapcontext(&f->ctx, &f->caller);   // never resumed
+}
 
 // ---------------------------------------------------------------- helpers
 
@@ -162,6 +203,7 @@ std::string toStr(const Value& v) {
         case VK::Char: return std::string(1, (char)v.i);
         case VK::Error: return v.s;
         case VK::Ref: return v.ref ? toStr(*v.ref) : "null";
+        case VK::Await: return "<awaitable>";
         case VK::Func: return "<func>";
         case VK::Object: {
             std::string r = v.obj ? v.obj->cls : "object";
@@ -293,6 +335,8 @@ struct InterpImpl {
     std::unordered_map<std::string, DataDecl*> datas;
     std::shared_ptr<Env> globals;
     std::vector<std::string> argv;
+    Fiber* curFiber = nullptr;                        // fiber running right now
+    std::vector<std::weak_ptr<AwaitState>> awaitables;  // handles the driver advances
     // Classes currently being default-constructed (guards recursive params).
     std::vector<std::string> constructing;
     int curLine = 0;
@@ -741,7 +785,87 @@ struct InterpImpl {
         checkConstraints(fn.constraints, fn.template_params, fn.params, args);
     }
 
+    // Advance the awaitable until it completes, giving every pending source a
+    // scheduler turn (the interpreter's stand-in for a host event loop).
+    void driveAwait(std::shared_ptr<AwaitState> aw) {
+        long long guard = 0;
+        while (aw && !aw->ready) {
+            if (++guard > 10000000) fail("await: awaitable never completed");
+            bool pending = false;
+            for (auto& w : awaitables) {
+                auto st = w.lock();
+                if (!st || st->ready || st->ticks <= 0) continue;
+                pending = true;
+                if (--st->ticks == 0) st->ready = true;
+            }
+            if (!pending) fail("await: nothing can complete the awaitable");
+        }
+    }
+
+    // Suspend this fiber until `aw` completes. Returns only once it is ready.
+    void awaitWait(std::shared_ptr<AwaitState> aw) {
+        Fiber* f = curFiber;
+        if (!f) fail("await outside a resumable function");
+        while (!aw->ready) {
+            f->waiting = aw;
+            swapcontext(&f->ctx, &f->caller);
+            f->waiting.reset();
+            if (f->cancel) {
+                std::exception_ptr c = f->cancel;
+                f->cancel = nullptr;
+                std::rethrow_exception(c);
+            }
+        }
+    }
+
+    Value awaitValue(const Value& v) {
+        if (v.k != VK::Await || !v.aw) fail("await needs an awaitable value");
+        awaitWait(v.aw);
+        return v.aw->value;
+    }
+
+    Value runFiber(std::function<Value()> body) {
+        Fiber f;
+        f.body = std::move(body);
+        f.stack.resize(512 * 1024);
+        if (getcontext(&f.ctx) != 0) fail("cannot create a resumable context");
+        f.ctx.uc_stack.ss_sp = f.stack.data();
+        f.ctx.uc_stack.ss_size = f.stack.size();
+        f.ctx.uc_link = nullptr;
+        fiber_entry = &f;
+        makecontext(&f.ctx, fiberEntry, 0);
+        Fiber* saved = curFiber;
+        curFiber = &f;
+        std::exception_ptr pending;
+        int cancels = 0;
+        for (;;) {
+            swapcontext(&f.caller, &f.ctx);
+            if (f.done) break;
+            if (f.cancel) continue;   // the fiber is unwinding
+            try {
+                driveAwait(f.waiting);
+            } catch (...) {
+                pending = std::current_exception();
+                f.cancel = pending;
+                if (++cancels > 4) break;   // user code kept swallowing it
+            }
+        }
+        curFiber = saved;
+        if (pending) std::rethrow_exception(pending);
+        if (f.error) std::rethrow_exception(f.error);
+        return f.result;
+    }
+
     Value callFunc(const FuncVal& fv, std::vector<Value> args, std::vector<std::string> kwargs, int line) {
+        // A function whose body awaits runs on a resumable stack. Calls made
+        // while already inside one stay on that stack (suspension keeps them).
+        bool resumable = (fv.fn && fv.fn->has_await) || (fv.lam && fv.lam->has_await);
+        if (resumable && !curFiber) {
+            FuncVal entry = fv;
+            return runFiber([this, entry, args = std::move(args), kwargs = std::move(kwargs), line]() mutable {
+                return callFunc(entry, std::move(args), std::move(kwargs), line);
+            });
+        }
         curLine = line;
         if (fv.lam) {
             auto env = child(fv.closure);
@@ -1372,6 +1496,7 @@ struct InterpImpl {
             Value obj = eval(*x->obj, env);
             return nativeMember(obj, x->member, {}, false);
         }
+        if (auto* x = dynamic_cast<const AwaitExpr*>(&e)) return awaitValue(eval(*x->value, env));
         if (auto* x = dynamic_cast<const DerefExpr*>(&e)) {
             Value v = eval(*x->operand, env);
             if (v.k == VK::Ref && v.ref) return *v.ref;
@@ -2028,6 +2153,17 @@ struct InterpImpl {
         if (auto* id = dynamic_cast<const IdentExpr*>(c.callee.get())) {
             const std::string& name = id->name;
             if (isBuiltin(name)) return callBuiltin(name, args);
+            // Awaitable runtime hook (the generated runtime's ijr::after).
+            if (name == "ijr::after") {
+                if (args.size() != 2) fail("ijr::after needs (ticks, value)");
+                auto aw = std::make_shared<AwaitState>();
+                aw->ticks = asInt(args[0]);
+                aw->value = args[1];
+                if (aw->ticks <= 0) aw->ready = true;
+                else awaitables.push_back(aw);
+                Value r; r.k = VK::Await; r.aw = aw;
+                return r;
+            }
             // static method: Type::method(...)
             size_t p = name.find("::");
             if (p != std::string::npos) {
@@ -2244,7 +2380,8 @@ struct InterpImpl {
                             lastIsExpr = dynamic_cast<const AssignExpr*>(es->expr.get()) == nullptr;
                     }
                     try {
-                        Value v = execBlock(entry->body, globals);
+                        auto runCell = [&]() -> Value { return execBlock(entry->body, globals); };
+                        Value v = entry->has_await ? runFiber(runCell) : runCell();
                         if (lastIsExpr && v.k != VK::Null) std::cout << toStr(v) << "\n";
                     } catch (ReturnSig& rs) {
                         // main's exit code is not output; a top-level expression
