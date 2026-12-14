@@ -404,7 +404,7 @@
     "keywords": {
       "patterns": [
         {
-          "match": "\\b(if|else|while|for|break|continue|return|import|using|from|as|include|class|data|func|inherits|static|scoped|ref|out|signal|emit|property|new|alloc|free|delete|call|not|and|or|get|set|super)\\b",
+          "match": "\\b(if|else|while|for|break|continue|return|import|using|from|as|include|class|data|func|inherits|static|scoped|ref|out|signal|emit|property|new|alloc|free|delete|call|not|and|or|get|set|super|await|where)\\b",
           "name": "keyword.control.ijr"
         },
         {
