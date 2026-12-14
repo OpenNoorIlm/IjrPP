@@ -62,3 +62,5 @@ traceback    libraries/traceback    # traceback formatting from frame data: form
 types        libraries/types        # SimpleNamespace-like attribute bag (ported from Python 3.14)
 typing       libraries/typing       # cast/assert_type identity helpers + TypeRef origin/args (ported from Python 3.14)
 unittest     libraries/unittest     # tiny TestCase with assertions and a result report (ported from Python 3.14)
+dict         libraries/dict         # associative container over parallel arrays (Ijr++ has no dict type)
+warnings     libraries/warnings     # warning filters, registries and formatting in a Warnings object (ported from Python 3.14)

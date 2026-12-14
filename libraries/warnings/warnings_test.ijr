@@ -1,0 +1,67 @@
+import ijr::warnings
+
+func main() -> int:
+    Warnings w
+    if w.filter_count() != 0: return 1
+
+    ` default action shows once per location
+    WarningMessage a = w.warn("deprecated", "DeprecationWarning", "app.ijr", 10, "x = old()\n")
+    if a.suppressed: return 2
+    if a.action != "default": return 3
+    if a.text != "app.ijr:10: DeprecationWarning: deprecated\n  x = old()\n": return 4
+    if not w.warn("deprecated", "DeprecationWarning", "app.ijr", 10).suppressed: return 5
+    if w.warn("deprecated", "DeprecationWarning", "app.ijr", 11).suppressed: return 6
+
+    ` ignore filter, by message prefix and category
+    w.filterwarnings("ignore", "sec", "UserWarning")
+    WarningMessage ig = w.warn("security issue", "UserWarning", "x.ijr", 1)
+    if not ig.suppressed or ig.action != "ignore": return 7
+    if w.warn("other", "UserWarning", "x.ijr", 2).suppressed: return 8
+    ` a filter on Warning matches every category
+    w.filterwarnings("ignore", "zzz")
+    if not w.warn("zzz", "RuntimeWarning", "x.ijr", 3).suppressed: return 9
+
+    ` error action
+    w.reset()
+    w.simplefilter("error")
+    WarningMessage er = w.warn("boom", "RuntimeWarning", "y.ijr", 3)
+    if er.action != "error": return 10
+    if er.text.find("RuntimeWarning: boom") == -1: return 11
+
+    ` always shows every occurrence
+    w.reset()
+    w.simplefilter("always")
+    if w.warn("dup", "UserWarning", "z.ijr", 4).suppressed: return 12
+    if w.warn("dup", "UserWarning", "z.ijr", 4).suppressed: return 13
+
+    ` once shows only the first
+    w.reset()
+    w.simplefilter("once")
+    if w.warn("o", "UserWarning", "z.ijr", 1).suppressed: return 14
+    if not w.warn("o", "UserWarning", "q.ijr", 2).suppressed: return 15
+    if w.warn("p", "UserWarning", "z.ijr", 1).suppressed: return 16
+
+    ` module action: one per module (filename)
+    w.reset()
+    w.simplefilter("module")
+    if w.warn("m", "UserWarning", "mod.ijr", 1).suppressed: return 17
+    if not w.warn("m", "UserWarning", "mod.ijr", 2).suppressed: return 18
+    if not w.warn("m", "UserWarning", "other.ijr", 1).suppressed: return 19
+    ` a different message is not suppressed
+    if w.warn("n", "UserWarning", "mod.ijr", 5).suppressed: return 26
+
+    ` filter order and the lineno field
+    w.reset()
+    w.filterwarnings("ignore", "", "Warning", "", 5)
+    w.filterwarnings("always", "", "Warning", "", 5, true)
+    if not w.warn("x", "UserWarning", "a.ijr", 5).suppressed: return 20
+    if w.warn("x", "UserWarning", "a.ijr", 6).action != "default": return 21
+
+    ` action abbreviations and formatting
+    if warnings_getaction("all") != "always": return 22
+    if warnings_getaction("err") != "error": return 23
+    if warnings_getaction("zzz") != "": return 24
+    if w.formatwarning("m", "UserWarning", "f.ijr", 2) != "f.ijr:2: UserWarning: m\n": return 25
+
+    printl("warnings ok")
+    return 0

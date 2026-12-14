@@ -58,3 +58,130 @@ func xml_quoteattr(str(text)) -> str:
             return "\"" + xml_replace(r, "\"", "&quot;") + "\""
         return "'" + r + "'"
     return "\"" + r + "\""
+
+` ------------------------------------------------ xml.dom (subset)
+
+` Node type constants (xml.dom.Node).
+func xml_ELEMENT_NODE() -> int: return 1
+func xml_ATTRIBUTE_NODE() -> int: return 2
+func xml_TEXT_NODE() -> int: return 3
+func xml_CDATA_SECTION_NODE() -> int: return 4
+func xml_ENTITY_REFERENCE_NODE() -> int: return 5
+func xml_ENTITY_NODE() -> int: return 6
+func xml_PROCESSING_INSTRUCTION_NODE() -> int: return 7
+func xml_COMMENT_NODE() -> int: return 8
+func xml_DOCUMENT_NODE() -> int: return 9
+func xml_DOCUMENT_TYPE_NODE() -> int: return 10
+func xml_DOCUMENT_FRAGMENT_NODE() -> int: return 11
+func xml_NOTATION_NODE() -> int: return 12
+
+` Exception codes (xml.dom).
+func xml_INDEX_SIZE_ERR() -> int: return 1
+func xml_DOMSTRING_SIZE_ERR() -> int: return 2
+func xml_HIERARCHY_REQUEST_ERR() -> int: return 3
+func xml_WRONG_DOCUMENT_ERR() -> int: return 4
+func xml_INVALID_CHARACTER_ERR() -> int: return 5
+func xml_NO_DATA_ALLOWED_ERR() -> int: return 6
+func xml_NO_MODIFICATION_ALLOWED_ERR() -> int: return 7
+func xml_NOT_FOUND_ERR() -> int: return 8
+func xml_NOT_SUPPORTED_ERR() -> int: return 9
+func xml_INUSE_ATTRIBUTE_ERR() -> int: return 10
+func xml_INVALID_STATE_ERR() -> int: return 11
+func xml_SYNTAX_ERR() -> int: return 12
+func xml_INVALID_MODIFICATION_ERR() -> int: return 13
+func xml_NAMESPACE_ERR() -> int: return 14
+func xml_INVALID_ACCESS_ERR() -> int: return 15
+func xml_VALIDATION_ERR() -> int: return 16
+
+` Namespace constants; the Python None ones are "" here.
+func xml_XML_NAMESPACE() -> str: return "http://www.w3.org/XML/1998/namespace"
+func xml_XMLNS_NAMESPACE() -> str: return "http://www.w3.org/2000/xmlns/"
+func xml_XHTML_NAMESPACE() -> str: return "http://www.w3.org/1999/xhtml"
+func xml_EMPTY_NAMESPACE() -> str: return ""
+func xml_EMPTY_PREFIX() -> str: return ""
+
+` UserDataHandler operation constants.
+func xml_NODE_CLONED() -> int: return 1
+func xml_NODE_IMPORTED() -> int: return 2
+func xml_NODE_DELETED() -> int: return 3
+func xml_NODE_RENAMED() -> int: return 4
+
+` NodeFilter constants.
+func xml_FILTER_ACCEPT() -> int: return 1
+func xml_FILTER_REJECT() -> int: return 2
+func xml_FILTER_SKIP() -> int: return 3
+func xml_SHOW_ALL() -> int: return -1
+func xml_SHOW_ELEMENT() -> int: return 1
+func xml_SHOW_ATTRIBUTE() -> int: return 2
+func xml_SHOW_TEXT() -> int: return 4
+
+` A DOM exception as a value: code plus message (Python's DOMException and
+` its coded subclasses).
+Public class DomException():
+    Public int code = 0
+    Public str message = ""
+
+    Public func str(child: self) -> str:
+        return "DomException(" + str(self.code) + "): " + self.message
+
+` A minimal DOM element: tag, namespace, attributes and text.
+` Child nodes are not representable (a class cannot contain itself), so the
+` tree structure of xml.dom.minidom is not ported.
+Public class DomElement():
+    Public str tagName = ""
+    Public str namespaceURI = ""
+    Public array[str] attr_names
+    Public array[str] attr_values
+    Public str text = ""
+
+    Public func nodeType(child: self) -> int:
+        return xml_ELEMENT_NODE()
+
+    Public func nodeName(child: self) -> str:
+        return self.tagName
+
+    Public func hasAttribute(child: self, str(name)) -> bool:
+        for n in self.attr_names:
+            if n == name:
+                return true
+        return false
+
+    Public func getAttribute(child: self, str(name), str(dflt = "")) -> str:
+        for (int i = 0; i < self.attr_names.size(); i++):
+            if self.attr_names[i] == name:
+                return self.attr_values[i]
+        return dflt
+
+    Public func setAttribute(child: self, str(name), str(value)) -> nothing:
+        for (int i = 0; i < self.attr_names.size(); i++):
+            if self.attr_names[i] == name:
+                self.attr_values[i] = value
+                return
+        self.attr_names.push_back(name)
+        self.attr_values.push_back(value)
+
+    Public func removeAttribute(child: self, str(name)) -> bool:
+        array[str] nn
+        array[str] vv
+        bool found = false
+        for (int i = 0; i < self.attr_names.size(); i++):
+            if self.attr_names[i] == name:
+                found = true
+            else:
+                nn.push_back(self.attr_names[i])
+                vv.push_back(self.attr_values[i])
+        self.attr_names = nn
+        self.attr_values = vv
+        return found
+
+    Public func attributeKeys(child: self) -> array[str]:
+        return self.attr_names
+
+    ` "&lt;tag a="v"&gt;text&lt;/tag&gt;" or a self-closing form.
+    Public func toxml(child: self) -> str:
+        str r = "<" + self.tagName
+        for (int i = 0; i < self.attr_names.size(); i++):
+            r = r + " " + self.attr_names[i] + "=" + xml_quoteattr(self.attr_values[i])
+        if self.text.size() == 0:
+            return r + "/>"
+        return r + ">" + xml_escape(self.text) + "</" + self.tagName + ">"

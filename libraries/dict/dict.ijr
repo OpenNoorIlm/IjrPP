@@ -1,0 +1,121 @@
+` ijr::dict - an associative container over parallel arrays (Ijr++ has no
+` built-in dict type).  Keys are strings, values are Dyn (int, double, str or
+` bool).  Lookup is a linear scan and iteration order is insertion order.
+` This is the portable stand-in used when a module needs mapping behaviour;
+` like every library here it is self-contained (no cross-imports).
+` Names carry a dict_ prefix where they are free functions.
+
+Public class Dict():
+    Private array[str] key_list
+    Private array[Dyn] val_list
+
+    Public func size(child: self) -> int:
+        return self.key_list.size()
+
+    Public func clear(child: self) -> nothing:
+        array[str] no_keys
+        array[Dyn] no_vals
+        self.key_list = no_keys
+        self.val_list = no_vals
+
+    ` Index of key, or -1.
+    Public func index_of(child: self, str(key)) -> int:
+        for (int i = 0; i < self.key_list.size(); i++):
+            if self.key_list[i] == key:
+                return i
+        return -1
+
+    Public func has(child: self, str(key)) -> bool:
+        return self.index_of(key) >= 0
+
+    ` Value for key, or dflt when missing.
+    Public func get(child: self, str(key), Dyn(dflt)) -> Dyn:
+        int i = self.index_of(key)
+        if i < 0:
+            return dflt
+        return self.val_list[i]
+
+    ` Insert or update key.
+    Public func set(child: self, str(key), Dyn(value)) -> nothing:
+        int i = self.index_of(key)
+        if i >= 0:
+            self.val_list[i] = value
+            return
+        self.key_list.push_back(key)
+        self.val_list.push_back(value)
+
+    ` Insert key with value when missing; return the value stored.
+    Public func setdefault(child: self, str(key), Dyn(value)) -> Dyn:
+        int i = self.index_of(key)
+        if i >= 0:
+            return self.val_list[i]
+        self.key_list.push_back(key)
+        self.val_list.push_back(value)
+        return value
+
+    ` Remove key; true when it was present.
+    Public func remove(child: self, str(key)) -> bool:
+        int i = self.index_of(key)
+        if i < 0:
+            return false
+        array[str] nk
+        array[Dyn] nv
+        for (int k = 0; k < self.key_list.size(); k++):
+            if k != i:
+                nk.push_back(self.key_list[k])
+                nv.push_back(self.val_list[k])
+        self.key_list = nk
+        self.val_list = nv
+        return true
+
+    Public func keys(child: self) -> array[str]:
+        return self.key_list
+
+    Public func values(child: self) -> array[Dyn]:
+        return self.val_list
+
+    Public func item_key(child: self, int(i)) -> str:
+        return self.key_list[i]
+
+    Public func item_value(child: self, int(i)) -> Dyn:
+        return self.val_list[i]
+
+    ` Copy every entry of other, overwriting equal keys.
+    Public func update(child: self, Dict(other)) -> nothing:
+        for (int i = 0; i < other.size(); i++):
+            self.set(other.item_key(i), other.item_value(i))
+
+    Public func copy(child: self) -> Dict:
+        Dict d
+        d.key_list = self.key_list
+        d.val_list = self.val_list
+        return d
+
+    ` Integer-keyed convenience helpers (the key is its decimal text).
+    Public func has_int(child: self, int(key)) -> bool:
+        return self.has(str(key))
+
+    Public func get_int(child: self, int(key), Dyn(dflt)) -> Dyn:
+        return self.get(str(key), dflt)
+
+    Public func set_int(child: self, int(key), Dyn(value)) -> nothing:
+        self.set(str(key), value)
+
+    Public func remove_int(child: self, int(key)) -> bool:
+        return self.remove(str(key))
+
+    ` "k1=v1, k2=v2" for debugging.
+    Public func str(child: self) -> str:
+        str r = ""
+        for (int i = 0; i < self.key_list.size(); i++):
+            if i > 0:
+                r = r + ", "
+            r = r + self.key_list[i] + "=" + self.val_list[i].str()
+        return r
+
+` Build a Dict from parallel arrays (the keys/values of a Dict).
+func dict_from(array[str](keys), array[Dyn](values)) -> Dict:
+    Dict d
+    for (int i = 0; i < keys.size() and i < values.size(); i++):
+        d.set(keys[i], values[i])
+    return d

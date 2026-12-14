@@ -1,0 +1,207 @@
+` ijr::warnings - warning filters and formatting (ported from Python 3.14's
+` warnings).  Python keeps the filter list and the once/module registries as
+` module-level state; Ijr++ has no globals, so they live in a Warnings object
+` (parallel arrays, the same shape as ijr::dict).  Message and module filters
+` are matched as case-insensitive prefixes instead of regular expressions,
+` and a category filter matches by name (a filter on "Warning" matches all).
+` warn_explicit() reports the resolved action instead of raising for "error"
+` or writing to stderr - the caller decides what to do with the result.
+` Names carry a warnings_ prefix where they are free functions.
+
+` The outcome of one warning: the resolved action and, when shown, the text.
+Public class WarningMessage():
+    Public str message = ""
+    Public str category = ""
+    Public str filename = ""
+    Public int lineno = 0
+    Public str action = ""
+    Public bool suppressed = false
+    Public str text = ""
+
+func warnings_lower(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i]
+        if c >= 65 and c <= 90:
+            c = c + 32
+        r.push_back(c)
+    return r
+
+` Does s start with prefix, ignoring case?
+func warnings_prefix(str(s), str(prefix)) -> bool:
+    if prefix.size() > s.size():
+        return false
+    return warnings_lower(s.substr(0, prefix.size())) == warnings_lower(prefix)
+
+` The valid action names, longest first so abbreviations resolve ("all" is an
+` alias of "always").
+func warnings_actions() -> array[str]:
+    return ["default", "always", "all", "ignore", "module", "once", "error"]
+
+` Full action for a (possibly abbreviated) name, or "" if invalid.
+func warnings_getaction(str(action)) -> str:
+    if action.size() == 0:
+        return "default"
+    array[str] all = warnings_actions()
+    for a in all:
+        if warnings_prefix(a, action):
+            if a == "all":
+                return "always"
+            return a
+    return ""
+
+` Warning filters and registries, plus the formatting helpers.
+Public class Warnings():
+    Private array[str] f_action
+    Private array[str] f_message
+    Private array[str] f_category
+    Private array[str] f_module
+    Private array[int] f_lineno
+    Private array[str] reg_keys
+    Private array[str] once_keys
+    Public str defaultaction = "default"
+
+    Public func filter_count(child: self) -> int:
+        return self.f_action.size()
+
+    ` Insert a filter (at the front unless append).
+    Public func filterwarnings(child: self, str(action), str(message = ""), str(category = "Warning"), str(module = ""), int(lineno = 0), bool(append = false)) -> nothing:
+        str a = warnings_getaction(action)
+        if a.size() == 0:
+            return
+        if append:
+            self.f_action.push_back(a)
+            self.f_message.push_back(message)
+            self.f_category.push_back(category)
+            self.f_module.push_back(module)
+            self.f_lineno.push_back(lineno)
+            return
+        array[str] na
+        array[str] nm
+        array[str] nc
+        array[str] nd
+        array[int] nl
+        na.push_back(a)
+        nm.push_back(message)
+        nc.push_back(category)
+        nd.push_back(module)
+        nl.push_back(lineno)
+        for (int i = 0; i < self.f_action.size(); i++):
+            na.push_back(self.f_action[i])
+            nm.push_back(self.f_message[i])
+            nc.push_back(self.f_category[i])
+            nd.push_back(self.f_module[i])
+            nl.push_back(self.f_lineno[i])
+        self.f_action = na
+        self.f_message = nm
+        self.f_category = nc
+        self.f_module = nd
+        self.f_lineno = nl
+
+    Public func simplefilter(child: self, str(action), str(category = "Warning"), int(lineno = 0), bool(append = false)) -> nothing:
+        self.filterwarnings(action, "", category, "", lineno, append)
+
+    Public func reset(child: self) -> nothing:
+        array[str] none_s
+        array[int] none_i
+        self.f_action = none_s
+        self.f_message = none_s
+        self.f_category = none_s
+        self.f_module = none_s
+        self.f_lineno = none_i
+        self.reg_keys = none_s
+        self.once_keys = none_s
+
+    ` Standard formatting: "file:line: Category: message\n" plus the source
+    ` line (stripped, indented by two) when given.
+    Public func formatwarning(child: self, str(message), str(category), str(filename), int(lineno), str(line = "")) -> str:
+        str s = filename + ":" + str(lineno) + ": " + category + ": " + message + "\n"
+        if line.size() > 0:
+            int a = 0
+            int b = line.size()
+            while a < b and (line.substr(a, 1) == " " or line.substr(a, 1) == "\t" or line.substr(a, 1) == "\n" or line.substr(a, 1) == "\r"):
+                a = a + 1
+            while b > a and (line.substr(b - 1, 1) == " " or line.substr(b - 1, 1) == "\t" or line.substr(b - 1, 1) == "\n" or line.substr(b - 1, 1) == "\r"):
+                b = b - 1
+            s = s + "  " + line.substr(a, b - a) + "\n"
+        return s
+
+    Private func reg_has(child: self, str(key)) -> bool:
+        for k in self.reg_keys:
+            if k == key:
+                return true
+        return false
+
+    Private func reg_add(child: self, str(key)) -> nothing:
+        if not self.reg_has(key):
+            self.reg_keys.push_back(key)
+
+    Private func once_has(child: self, str(key)) -> bool:
+        for k in self.once_keys:
+            if k == key:
+                return true
+        return false
+
+    ` Does filter i match this warning?
+    Public func matches(child: self, int(i), str(message), str(category), str(module), int(lineno)) -> bool:
+        if self.f_message[i].size() > 0 and not warnings_prefix(message, self.f_message[i]):
+            return false
+        if self.f_category[i].size() > 0 and self.f_category[i] != "Warning" and self.f_category[i] != category:
+            return false
+        if self.f_module[i].size() > 0 and not warnings_prefix(module, self.f_module[i]):
+            return false
+        if self.f_lineno[i] != 0 and self.f_lineno[i] != lineno:
+            return false
+        return true
+
+    ` The core of Python's warn_explicit().
+    Public func warn_explicit(child: self, str(message), str(category), str(filename), int(lineno), str(module = ""), str(line = "")) -> WarningMessage:
+        WarningMessage m
+        m.message = message
+        m.category = category
+        m.filename = filename
+        m.lineno = lineno
+        str mod = module
+        if mod.size() == 0:
+            mod = filename.size() > 0 ? filename : "<unknown>"
+        str key = message + "|" + category + "|" + str(lineno)
+        if self.reg_has(key):
+            m.suppressed = true
+            m.action = "suppressed"
+            return m
+        str action = self.defaultaction
+        for (int i = 0; i < self.f_action.size(); i++):
+            if self.matches(i, message, category, mod, lineno):
+                action = self.f_action[i]
+                break
+        m.action = action
+        if action == "ignore":
+            m.suppressed = true
+            return m
+        if action == "error":
+            m.text = self.formatwarning(message, category, filename, lineno, line)
+            return m
+        if action == "once":
+            self.reg_add(key)
+            str oncekey = message + "|" + category
+            if self.once_has(oncekey):
+                m.suppressed = true
+                return m
+            self.once_keys.push_back(oncekey)
+        if action == "module":
+            self.reg_add(key)
+            str altkey = message + "|" + category + "|0"
+            if self.reg_has(altkey):
+                m.suppressed = true
+                return m
+            self.reg_add(altkey)
+        if action == "default":
+            self.reg_add(key)
+        if action != "once" and action != "module" and action != "default" and action != "always" and action != "all":
+            m.action = "unknown"
+        m.text = self.formatwarning(message, category, filename, lineno, line)
+        return m
+
+    ` warn() without stack inspection: caller passes the location.
+    Public func warn(child: self, str(message), str(category = "UserWarning"), str(filename = ""), int(lineno = 0), str(line = "")) -> WarningMessage:
+        return self.warn_explicit(message, category, filename, lineno, "", line)

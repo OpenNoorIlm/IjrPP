@@ -13,5 +13,34 @@ func main() -> int:
     if xml_quoteattr("a\"b") != "'a\"b'": return 8
     if xml_quoteattr("a\"b'c") != "\"a&quot;b'c\"": return 9
     if xml_quoteattr("a\nb") != "\"a&#10;b\"": return 10
+
+    ` xml.dom subset
+    if xml_ELEMENT_NODE() != 1 or xml_NOTATION_NODE() != 12: return 11
+    if xml_INDEX_SIZE_ERR() != 1 or xml_VALIDATION_ERR() != 16: return 12
+    if xml_XML_NAMESPACE() != "http://www.w3.org/XML/1998/namespace": return 13
+    if xml_EMPTY_NAMESPACE() != "": return 14
+    if xml_FILTER_ACCEPT() != 1 or xml_SHOW_ALL() != -1: return 15
+    if xml_NODE_CLONED() != 1 or xml_NODE_RENAMED() != 4: return 16
+
+    DomElement el
+    el.tagName = "a"
+    if el.nodeType() != 1 or el.nodeName() != "a": return 17
+    if el.hasAttribute("href"): return 18
+    el.setAttribute("href", "x&y")
+    if not el.hasAttribute("href"): return 19
+    if el.getAttribute("href") != "x&y": return 20
+    if el.getAttribute("nope", "d") != "d": return 21
+    if el.toxml() != "<a href=\"x&amp;y\"/>": return 22
+    el.text = "<hi>"
+    if el.toxml() != "<a href=\"x&amp;y\">&lt;hi&gt;</a>": return 23
+    el.setAttribute("href", "z")
+    if el.attributeKeys().size() != 1 or el.getAttribute("href") != "z": return 24
+    if not el.removeAttribute("href") or el.removeAttribute("href"): return 25
+
+    DomException ex
+    ex.code = xml_NOT_FOUND_ERR()
+    ex.message = "nope"
+    if ex.str() != "DomException(8): nope": return 26
+
     printl("xml ok")
     return 0

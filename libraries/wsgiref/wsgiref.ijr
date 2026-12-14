@@ -129,3 +129,203 @@ Public class Headers():
         for (int i = 0; i < self.hnames.size(); i++):
             r = r + self.hnames[i] + ": " + self.hvalues[i] + "\r\n"
         return r + "\r\n"
+
+` ------------------------------------------------ wsgiref.util
+
+` Split s on a one-character separator (empty fields kept).
+func wsgiref_split_on(str(s), str(sep)) -> array[str]:
+    array[str] parts
+    str cur = ""
+    for (int i = 0; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        if c == sep:
+            parts.push_back(cur)
+            cur = ""
+        else:
+            cur = cur + c
+    parts.push_back(cur)
+    return parts
+
+` Lexical POSIX normpath (posixpath is not imported: no cross-imports).
+func wsgiref_normpath(str(path)) -> str:
+    if path.size() == 0:
+        return "."
+    bool abs = path.substr(0, 1) == "/"
+    array[str] comps = wsgiref_split_on(path, "/")
+    array[str] kept
+    for c in comps:
+        if c.size() == 0 or c == ".":
+            continue
+        if c == ".." and kept.size() > 0 and kept[kept.size() - 1] != "..":
+            kept.pop_back()
+        else if c == ".." and abs:
+            continue
+        else:
+            kept.push_back(c)
+    str r = abs ? "/" : ""
+    for (int i = 0; i < kept.size(); i++):
+        if i > 0:
+            r = r + "/"
+        r = r + kept[i]
+    return r.size() == 0 ? "." : r
+
+` A WSGI environment as a string-keyed mapping (parallel arrays).
+Public class Environ():
+    Private array[str] env_names
+    Private array[str] env_values
+
+    Public func size(child: self) -> int:
+        return self.env_names.size()
+
+    Public func index_of(child: self, str(name)) -> int:
+        for (int i = 0; i < self.env_names.size(); i++):
+            if self.env_names[i] == name:
+                return i
+        return -1
+
+    Public func has(child: self, str(name)) -> bool:
+        return self.index_of(name) >= 0
+
+    Public func get(child: self, str(name), str(dflt = "")) -> str:
+        int i = self.index_of(name)
+        return i < 0 ? dflt : self.env_values[i]
+
+    Public func set(child: self, str(name), str(value)) -> nothing:
+        int i = self.index_of(name)
+        if i >= 0:
+            self.env_values[i] = value
+            return
+        self.env_names.push_back(name)
+        self.env_values.push_back(value)
+
+    Public func setdefault(child: self, str(name), str(value)) -> str:
+        int i = self.index_of(name)
+        if i >= 0:
+            return self.env_values[i]
+        self.env_names.push_back(name)
+        self.env_values.push_back(value)
+        return value
+
+    Public func delitem(child: self, str(name)) -> bool:
+        int i = self.index_of(name)
+        if i < 0:
+            return false
+        array[str] nn
+        array[str] vv
+        for (int k = 0; k < self.env_names.size(); k++):
+            if k != i:
+                nn.push_back(self.env_names[k])
+                vv.push_back(self.env_values[k])
+        self.env_names = nn
+        self.env_values = vv
+        return true
+
+    Public func keys(child: self) -> array[str]:
+        return self.env_names
+
+    Public func values(child: self) -> array[str]:
+        return self.env_values
+
+    Public func copy(child: self) -> Environ:
+        Environ e
+        e.env_names = self.env_names
+        e.env_values = self.env_values
+        return e
+
+` HTTP/1.1 hop-by-hop headers.
+func wsgiref_util_is_hop_by_hop(str(header_name)) -> bool:
+    str low = wsgiref_lower(header_name)
+    return low == "connection" or low == "keep-alive" or low == "proxy-authenticate" or low == "proxy-authorization" or low == "te" or low == "trailers" or low == "transfer-encoding" or low == "upgrade"
+
+func wsgiref_util_guess_scheme(Environ(e)) -> str:
+    str https = e.get("HTTPS")
+    if https == "yes" or https == "on" or https == "1":
+        return "https"
+    return "http"
+
+` Base URI without PATH_INFO/QUERY_STRING (values are not percent-quoted).
+func wsgiref_util_application_uri(Environ(e)) -> str:
+    str scheme = e.get("wsgi.url_scheme", "http")
+    str url = scheme + "://"
+    if e.get("HTTP_HOST").size() > 0:
+        url = url + e.get("HTTP_HOST")
+    else:
+        url = url + e.get("SERVER_NAME")
+        if scheme == "https":
+            if e.get("SERVER_PORT") != "443":
+                url = url + ":" + e.get("SERVER_PORT")
+        else:
+            if e.get("SERVER_PORT") != "80":
+                url = url + ":" + e.get("SERVER_PORT")
+    str sn = e.get("SCRIPT_NAME")
+    url = url + (sn.size() > 0 ? sn : "/")
+    return url
+
+func wsgiref_util_request_uri(Environ(e), bool(include_query = true)) -> str:
+    str url = wsgiref_util_application_uri(e)
+    str path_info = e.get("PATH_INFO")
+    if e.get("SCRIPT_NAME").size() == 0:
+        if path_info.size() > 0:
+            url = url + path_info.substr(1)
+    else:
+        url = url + path_info
+    if include_query and e.get("QUERY_STRING").size() > 0:
+        url = url + "?" + e.get("QUERY_STRING")
+    return url
+
+` Shift one path segment from PATH_INFO to SCRIPT_NAME; the returned name is
+` "" when there is none (Python returns None).
+func wsgiref_util_shift_path_info(ref Environ(e)) -> str:
+    str path_info = e.get("PATH_INFO")
+    if path_info.size() == 0:
+        return ""
+    array[str] parts = wsgiref_split_on(path_info, "/")
+    array[str] kept
+    kept.push_back(parts[0])
+    for (int i = 1; i < parts.size() - 1; i++):
+        if parts[i].size() > 0 and parts[i] != ".":
+            kept.push_back(parts[i])
+    kept.push_back(parts[parts.size() - 1])
+    str name = ""
+    if kept.size() > 1:
+        name = kept[1]
+        array[str] rest
+        rest.push_back(kept[0])
+        for (int i = 2; i < kept.size(); i++):
+            rest.push_back(kept[i])
+        kept = rest
+    str script_name = wsgiref_normpath(e.get("SCRIPT_NAME") + "/" + name)
+    if script_name.size() > 0 and script_name.substr(script_name.size() - 1, 1) == "/":
+        script_name = script_name.substr(0, script_name.size() - 1)
+    if name.size() == 0 and (script_name.size() == 0 or script_name.substr(script_name.size() - 1, 1) != "/"):
+        script_name = script_name + "/"
+    e.set("SCRIPT_NAME", script_name)
+    str pi = ""
+    for (int i = 0; i < kept.size(); i++):
+        if i > 0:
+            pi = pi + "/"
+        pi = pi + kept[i]
+    e.set("PATH_INFO", pi)
+    if name == ".":
+        return ""
+    return name
+
+` Fill in the wsgi.* and server defaults (wsgi.input/wsgi.errors are streams
+` in Python and are not representable here; wsgi.version is "1.0").
+func wsgiref_util_setup_testing_defaults(ref Environ(e)) -> nothing:
+    e.setdefault("SERVER_NAME", "127.0.0.1")
+    e.setdefault("SERVER_PROTOCOL", "HTTP/1.0")
+    e.setdefault("HTTP_HOST", e.get("SERVER_NAME"))
+    e.setdefault("REQUEST_METHOD", "GET")
+    if not e.has("SCRIPT_NAME") and not e.has("PATH_INFO"):
+        e.setdefault("SCRIPT_NAME", "")
+        e.setdefault("PATH_INFO", "/")
+    e.setdefault("wsgi.version", "1.0")
+    e.setdefault("wsgi.run_once", "0")
+    e.setdefault("wsgi.multithread", "0")
+    e.setdefault("wsgi.multiprocess", "0")
+    e.setdefault("wsgi.url_scheme", wsgiref_util_guess_scheme(e))
+    if e.get("wsgi.url_scheme") == "http":
+        e.setdefault("SERVER_PORT", "80")
+    else if e.get("wsgi.url_scheme") == "https":
+        e.setdefault("SERVER_PORT", "443")

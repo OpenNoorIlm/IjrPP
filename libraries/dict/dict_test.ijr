@@ -1,0 +1,63 @@
+import ijr::dict
+
+func main() -> int:
+    Dict d
+    if d.size() != 0: return 1
+    d.set("a", 1)
+    d.set("b", "two")
+    d.set("c", true)
+    if d.size() != 3: return 2
+    if d.get("a", 0).num() != 1: return 3
+    if d.get("b", "").str() != "two": return 4
+    if d.get("c", false).num() != 1: return 5
+
+    ` update keeps the position, insert appends
+    d.set("a", 10)
+    if d.size() != 3: return 6
+    if d.get("a", 0).num() != 10: return 7
+    if d.keys()[0] != "a" or d.keys()[2] != "c": return 8
+
+    ` missing keys
+    if d.has("z"): return 9
+    if d.get("z", 99).num() != 99: return 10
+    if d.setdefault("a", 0).num() != 10: return 11
+    if d.setdefault("z", 7).num() != 7: return 12
+    if d.size() != 4: return 13
+
+    ` remove
+    if not d.remove("z"): return 14
+    if d.remove("z"): return 15
+    if d.has("z") or d.size() != 3: return 16
+
+    ` int keys
+    d.set_int(42, "answer")
+    if not d.has_int(42): return 17
+    if d.get_int(42, "").str() != "answer": return 18
+    if not d.remove_int(42) or d.has_int(42): return 19
+
+    ` copy is independent
+    Dict cp = d.copy()
+    cp.set("only", 1)
+    if cp.size() != d.size() + 1: return 20
+    d.clear()
+    if d.size() != 0: return 21
+    if cp.size() != 4: return 22
+
+    ` update and str
+    Dict u
+    u.set("x", 1)
+    u.set("y", 2)
+    Dict v
+    v.set("y", 20)
+    v.update(u)
+    if v.size() != 2 or v.get("y", 0).num() != 2: return 23
+    if v.str() != "y=2, x=1": return 24
+
+    ` from parallel arrays
+    array[str] ks = ["p", "q"]
+    array[Dyn] vs = [1, 2]
+    Dict w = dict_from(ks, vs)
+    if w.size() != 2 or w.get("q", 0).num() != 2: return 25
+
+    printl("dict ok")
+    return 0
