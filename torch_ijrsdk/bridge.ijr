@@ -190,6 +190,73 @@ $export func ijrsdk_dot(float*(a), float*(b), int(n)) -> float:
 $export func ijrsdk_sum(float*(a), int(n)) -> float:
     return BridgeDev().sum(BridgeIn(a, n))
 
+` ---------------- double precision (f64) ----------------
+` The f64 entry points mirror the f32 ones: double buffers, same status
+` codes. They run on the CPU f64 kernels (Device64); the AMD GPU backend
+` is 32-bit float only.
+
+func BridgeIn64(double*(p), int(n)) -> Tensor64:
+    Tensor64 t
+    t.resize(n)
+    for (int i = 0; i < n; i++):
+        t.set(i, p[i])
+    return t
+
+func BridgeOut64(Tensor64(t), double*(p), int(n)) -> int:
+    if t.size() != n: return 2
+    for (int i = 0; i < n; i++):
+        p[i] = t.get(i)
+    return 0
+
+` c(rows x cols) = a(rows x inner) * b(inner x cols), double precision.
+$export func ijrsdk_matmul_f64(double*(a), double*(b), double*(c), int(rows), int(inner), int(cols)) -> int:
+    if rows < 0 or inner < 0 or cols < 0: return 1
+    Tensor64 r = Device64::open().matmul(BridgeIn64(a, rows * inner), BridgeIn64(b, inner * cols), rows, inner, cols)
+    return BridgeOut64(r, c, rows * cols)
+
+` c = a + b, n doubles.
+$export func ijrsdk_vecadd_f64(double*(a), double*(b), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().vecadd(BridgeIn64(a, n), BridgeIn64(b, n), r)
+    return BridgeOut64(r, c, n)
+
+` c = a * b (elementwise), n doubles.
+$export func ijrsdk_mul_f64(double*(a), double*(b), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().mul(BridgeIn64(a, n), BridgeIn64(b, n), r)
+    return BridgeOut64(r, c, n)
+
+` c = a - b (elementwise), n doubles.
+$export func ijrsdk_sub_f64(double*(a), double*(b), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().sub(BridgeIn64(a, n), BridgeIn64(b, n), r)
+    return BridgeOut64(r, c, n)
+
+` c = a / b (elementwise), n doubles.
+$export func ijrsdk_div_f64(double*(a), double*(b), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().div(BridgeIn64(a, n), BridgeIn64(b, n), r)
+    return BridgeOut64(r, c, n)
+
+` c = sqrt(a), n doubles.
+$export func ijrsdk_sqrt_f64(double*(a), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().sqrt(BridgeIn64(a, n), r)
+    return BridgeOut64(r, c, n)
+
+` c = e^a, n doubles.
+$export func ijrsdk_exp_f64(double*(a), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().exp(BridgeIn64(a, n), r)
+    return BridgeOut64(r, c, n)
+
 ` ABI version: bump when the exported signatures change.
+` 2 added the *_f64 entry points (double buffers) next to the f32 ones.
 $export func ijrsdk_abi_version() -> int:
-    return 1
+    return 2

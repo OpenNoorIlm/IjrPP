@@ -74,8 +74,12 @@ loss.backward()
 | `dot(a, b)` | IjrSDK | `g*b`, `g*a` |
 | `sum(a)` | IjrSDK | broadcast `g` |
 
-All ops take float32 tensors; any other dtype raises `TypeError` (the
-bridge ABI is `float*`, so silently reinterpreting bytes is never done).
+`matmul`, `vecadd`, `mul`, `sub`, `div`, `sqrt` and `exp` accept float32
+and float64 tensors (float64 dispatches to the `*_f64` bridge entry points,
+which run the double-precision CPU kernels); a mix of the two dtypes is
+refused. The other ops take float32 only. Any other dtype raises
+`TypeError` (the bridge ABI is typed `float*`/`double*`, so silently
+reinterpreting bytes is never done).
 
 ## Demos
 

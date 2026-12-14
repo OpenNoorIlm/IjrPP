@@ -4,6 +4,9 @@ import ijr::sdk
 func near(float(a), float(b), float(eps)) -> bool:
     return sdk_abs(a - b) < eps
 
+func near64(double(a), double(b), double(eps)) -> bool:
+    return sdk_abs64(a - b) < eps
+
 func main() -> int:
     Device d = Device::open()
     if d.name() != "cpu":
@@ -97,11 +100,88 @@ func main() -> int:
     Tensor mm2 = sd.matmul(m1, m2, 2, 3, 2)
     if not near(mm2.get(3), mm.get(3), 0.0001): return 19
 
+    ` ---- double precision (Tensor64 / Device64): CPU-only for now ----
+    Device64 d64 = Device64::open()
+    if d64.name() != "cpu": return 50
+    Tensor64 fa = d64.tensor(4)
+    Tensor64 fb = d64.tensor(4)
+    for (int i = 0; i < 4; i++):
+        fa.set(i, double(i + 1))   ` 1 2 3 4
+        fb.set(i, double(i * 2))   ` 0 2 4 6
+    if fa.size() != 4: return 51
+    if fa.get(2) != 3.0: return 52
+
+    Tensor64 fc = d64.tensor(0)
+    d64.vecadd(fa, fb, fc)
+    if not near64(fc.get(0), 1.0, 0.000000000001) or not near64(fc.get(3), 10.0, 0.000000000001): return 53
+
+    Tensor64 fsub = d64.tensor(0)
+    d64.sub(fb, fa, fsub)          ` -1 0 1 2
+    if not near64(fsub.get(0), -1.0, 0.000000000001) or not near64(fsub.get(3), 2.0, 0.000000000001): return 54
+
+    Tensor64 fmul = d64.tensor(0)
+    d64.mul(fa, fb, fmul)          ` 0 4 12 24
+    if not near64(fmul.get(2), 12.0, 0.000000000001) or not near64(fmul.get(3), 24.0, 0.000000000001): return 55
+
+    Tensor64 fsc = d64.tensor(0)
+    d64.scale(fa, 2.5, fsc)        ` 2.5 5 7.5 10
+    if not near64(fsc.get(3), 10.0, 0.000000000001): return 56
+
+    Tensor64 fdiv = d64.tensor(0)
+    d64.div(fa, fsc, fdiv)         ` every 1/2.5 = 0.4
+    if not near64(fdiv.get(2), 0.4, 0.000000000001): return 57
+
+    Tensor64 fneg = d64.tensor(0)
+    d64.neg(fa, fneg)
+    if not near64(fneg.get(1), -2.0, 0.000000000001): return 58
+    Tensor64 fab = d64.tensor(0)
+    d64.abs(fneg, fab)
+    if not near64(fab.get(1), 2.0, 0.000000000001): return 59
+
+    Tensor64 fmax = d64.tensor(0)
+    d64.max(fa, fb, fmax)
+    if not near64(fmax.get(0), 1.0, 0.000000000001) or not near64(fmax.get(3), 6.0, 0.000000000001): return 60
+    Tensor64 fmin = d64.tensor(0)
+    d64.min(fa, fb, fmin)
+    if not near64(fmin.get(0), 0.0, 0.000000000001) or not near64(fmin.get(2), 3.0, 0.000000000001): return 61
+
+    if not near64(d64.sum(fa), 10.0, 0.000000000001): return 62
+    if not near64(d64.dot(fa, fb), 40.0, 0.000000000001): return 63
+
+    Tensor64 fexp = d64.tensor(0)
+    d64.exp(fa, fexp)
+    if not near64(fexp.get(0), 2.718281828459045, 0.000000000001): return 64
+    Tensor64 froot = d64.tensor(0)
+    d64.sqrt(fa, froot)
+    if not near64(froot.get(0), 1.0, 0.000000000001) or not near64(froot.get(1), 1.4142135623730951, 0.000000000001): return 65
+    Tensor64 flg = d64.tensor(0)
+    d64.log(fa, flg)
+    if not near64(flg.get(0), 0.0, 0.000000000001) or not near64(flg.get(3), 1.3862943611198906, 0.000000000001): return 66
+
+    Tensor64 frelu = d64.tensor(0)
+    d64.relu(fneg, frelu)
+    if not near64(frelu.get(0), 0.0, 0.000000000001) or not near64(frelu.get(3), 0.0, 0.000000000001): return 67
+
+    Tensor64 fm1 = d64.tensor(6)   ` [[1,2,3],[4,5,6]]
+    Tensor64 fm2 = d64.tensor(6)   ` [[7,8],[9,10],[11,12]]
+    for (int i = 0; i < 6; i++):
+        fm1.set(i, double(i + 1))
+        fm2.set(i, double(i + 7))
+    Tensor64 fmm = d64.matmul(fm1, fm2, 2, 3, 2)
+    if fmm.size() != 4: return 68
+    if not near64(fmm.get(0), 58.0, 0.000000000001) or not near64(fmm.get(3), 154.0, 0.000000000001): return 69
+
+    Tensor64 fsm = d64.softmax(fa)
+    if not near64(d64.sum(fsm), 1.0, 0.000000000001): return 70
+    if not near64(sdk_exp64(0.0), 1.0, 0.000000000001): return 71
+    if not near64(sdk_sqrt64(9.0), 3.0, 0.000000000001): return 72
+    if not near64(sdk_log64(1.0), 0.0, 0.000000000001): return 73
+
     ` the GPU backend exists as a mode; compute reports a clear error for now.
     Device gd = Device::open("gpu")
     if gd.name() != "gpu": return 20
     gd.set_mode("cpu")
     if gd.name() != "cpu": return 21
 
-    printl("sdk ok (backends cpu, simd, gpu-mode)")
+    printl("sdk ok (backends cpu, simd, gpu-mode; f64 cpu)")
     return 0

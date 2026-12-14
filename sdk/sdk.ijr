@@ -613,3 +613,303 @@ func SimdMatmul(Tensor(a), Tensor(b), int(rows), int(inner), int(cols)) -> Tenso
                 k = k + 1
             c.set(i * cols + j, s)
     return c
+
+` ---------------- double precision (f64) ----------------
+` Tensor64 is the double-backed sibling of Tensor: the same flat layout and
+` the same ops, but every value is an IEEE double (array[double]). The f64
+` path is CPU-only - the AMD GPU backend runs the 32-bit float kernels over
+` dword lanes (see sdk/amd_gpu.ijr), so Device64 has no GPU function values.
+
+` Double-precision e^x: the same range reduction (x = k*ln2 + r) as sdk_exp,
+` with more Taylor terms so the result is accurate to ~1e-15.
+func sdk_exp64(double(x)) -> double:
+    double ln2 = 0.6931471805599453
+    int k = int(x / ln2)
+    double r = x - double(k) * ln2
+    double term = 1.0
+    double total = 1.0
+    for (int i = 1; i <= 22; i++):
+        term = term * r / double(i)
+        total = total + term
+    if k >= 0:
+        for (int i = 0; i < k; i++):
+            total = total * 2.0
+    else:
+        for (int i = 0; i < -k; i++):
+            total = total / 2.0
+    return total
+
+func sdk_sqrt64(double(x)) -> double:
+    if x <= 0.0:
+        return 0.0
+    double g = x / 2.0
+    for (int i = 0; i < 40; i++):
+        g = (g + x / g) / 2.0
+    return g
+
+` Natural log in double precision: same reduction as sdk_log, with the
+` atanh series carried far enough for ~1e-15 on the reduced range.
+func sdk_log64(double(x)) -> double:
+    if x <= 0.0:
+        return 0.0
+    int k = 0
+    double m = x
+    while m >= 2.0:
+        m = m / 2.0
+        k = k + 1
+    while m < 1.0:
+        m = m * 2.0
+        k = k - 1
+    double z = (m - 1.0) / (m + 1.0)
+    double z2 = z * z
+    double term = z
+    double total = 0.0
+    for (int i = 1; i <= 25; i + 2):
+        total = total + term / double(i)
+        term = term * z2
+    return double(k) * 0.6931471805599453 + 2.0 * total
+
+func sdk_abs64(double(x)) -> double:
+    return x < 0.0 ? -x : x
+
+` A flat, growable double tensor. 1-D by convention; 2-D ops pass
+` rows/cols explicitly. Data is owned; copies are deep (Ijr value types).
+class Tensor64():
+    Private array[double] values
+    Private int count = 0
+
+    Public func resize(child: self, int(n)) -> nothing:
+        self.values.resize(n)
+        self.count = n
+
+    Public func size(child: self) -> int:
+        return self.count
+
+    Public func fill(child: self, double(v)) -> nothing:
+        for (int i = 0; i < self.values.size(); i++):
+            self.values[i] = v
+
+    Public func get(child: self, int(i)) -> double:
+        if i < 0 or i >= self.count:
+            call @ERROR SdkError("tensor64 index out of range")
+        return self.values[i]
+
+    Public func set(child: self, int(i), double(v)) -> nothing:
+        if i < 0 or i >= self.count:
+            call @ERROR SdkError("tensor64 index out of range")
+        self.values[i] = v
+
+    Public func copy_from(child: self, Tensor64(other)) -> nothing:
+        self.resize(other.size())
+        for (int i = 0; i < other.size(); i++):
+            self.values[i] = other.get(i)
+
+    Public func print(child: self, int(limit)) -> nothing:
+        int n = self.count < limit ? self.count : limit
+        str line = "["
+        for (int i = 0; i < n; i++):
+            if i > 0:
+                line = line + ", "
+            line = line + str(self.values[i])
+        if self.count > limit:
+            line = line + ", ..."
+        printl(line + "]")
+        ` touch the parameter so every backend keeps the same signature
+        if limit < 0:
+            printl("")
+
+` ---------------- f64 CPU backend (pure Ijr++) ----------------
+
+func Cpu64Vecadd(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    if a.size() != b.size():
+        call @ERROR SdkError("vecadd64: size mismatch")
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, a.get(i) + b.get(i))
+
+func Cpu64Sub(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, a.get(i) - b.get(i))
+
+func Cpu64Mul(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, a.get(i) * b.get(i))
+
+func Cpu64Div(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, a.get(i) / b.get(i))
+
+func Cpu64Scale(Tensor64(a), double(s), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, a.get(i) * s)
+
+func Cpu64Neg(Tensor64(a), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, -a.get(i))
+
+func Cpu64Abs(Tensor64(a), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, sdk_abs64(a.get(i)))
+
+func Cpu64Max(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        double x = a.get(i)
+        double y = b.get(i)
+        c.set(i, x > y ? x : y)
+
+func Cpu64Min(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        double x = a.get(i)
+        double y = b.get(i)
+        c.set(i, x < y ? x : y)
+
+func Cpu64Exp(Tensor64(a), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, sdk_exp64(a.get(i)))
+
+func Cpu64Sqrt(Tensor64(a), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, sdk_sqrt64(a.get(i)))
+
+func Cpu64Log(Tensor64(a), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, sdk_log64(a.get(i)))
+
+func Cpu64Relu(Tensor64(a), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        double v = a.get(i)
+        c.set(i, v > 0.0 ? v : 0.0)
+
+func Cpu64Sum(Tensor64(a)) -> double:
+    double s = 0.0
+    for (int i = 0; i < a.size(); i++):
+        s = s + a.get(i)
+    return s
+
+func Cpu64Dot(Tensor64(a), Tensor64(b)) -> double:
+    if a.size() != b.size():
+        call @ERROR SdkError("dot64: size mismatch")
+    double s = 0.0
+    for (int i = 0; i < a.size(); i++):
+        s = s + a.get(i) * b.get(i)
+    return s
+
+func Cpu64Matmul(Tensor64(a), Tensor64(b), int(rows), int(inner), int(cols)) -> Tensor64:
+    if a.size() != rows * inner or b.size() != inner * cols:
+        call @ERROR SdkError("matmul64: shape mismatch")
+    Tensor64 c
+    c.resize(rows * cols)
+    for (int i = 0; i < rows; i++):
+        for (int j = 0; j < cols; j++):
+            double s = 0.0
+            for (int k = 0; k < inner; k++):
+                s = s + a.get(i * inner + k) * b.get(k * cols + j)
+            c.set(i * cols + j, s)
+    return c
+
+func Cpu64Softmax(Tensor64(a)) -> Tensor64:
+    Tensor64 c
+    c.resize(a.size())
+    if a.size() == 0:
+        return c
+    double mx = a.get(0)
+    for (int i = 1; i < a.size(); i++):
+        if a.get(i) > mx:
+            mx = a.get(i)
+    double total = 0.0
+    for (int i = 0; i < a.size(); i++):
+        double e = sdk_exp64(a.get(i) - mx)
+        c.set(i, e)
+        total = total + e
+    if total == 0.0:
+        return c
+    for (int i = 0; i < a.size(); i++):
+        c.set(i, c.get(i) / total)
+    return c
+
+` The double-precision device: the same op names as Device, backed by the
+` pure-Ijr f64 CPU kernels. f64 is CPU-only for now (no GPU function values).
+class Device64():
+    Private str backend = "cpu"
+
+    Public static func cpu() -> Device64:
+        Device64 d
+        d.backend = "cpu"
+        return d
+
+    Public static func open() -> Device64:
+        return Device64::cpu()
+
+    Public func name(child: self) -> str:
+        return self.backend
+
+    Public func tensor(child: self, int(n)) -> Tensor64:
+        Tensor64 t
+        t.resize(n)
+        t.fill(0.0)
+        return t
+
+    ` ---------------- compute ops ----------------
+
+    Public func vecadd(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        Cpu64Vecadd(a, b, c)
+
+    Public func sub(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        Cpu64Sub(a, b, c)
+
+    Public func mul(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        Cpu64Mul(a, b, c)
+
+    Public func div(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        Cpu64Div(a, b, c)
+
+    Public func scale(child: self, Tensor64(a), double(s), ref Tensor64(c)) -> nothing:
+        Cpu64Scale(a, s, c)
+
+    Public func neg(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        Cpu64Neg(a, c)
+
+    Public func abs(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        Cpu64Abs(a, c)
+
+    Public func max(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        Cpu64Max(a, b, c)
+
+    Public func min(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        Cpu64Min(a, b, c)
+
+    Public func exp(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        Cpu64Exp(a, c)
+
+    Public func sqrt(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        Cpu64Sqrt(a, c)
+
+    Public func log(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        Cpu64Log(a, c)
+
+    Public func relu(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        Cpu64Relu(a, c)
+
+    Public func sum(child: self, Tensor64(a)) -> double:
+        return Cpu64Sum(a)
+
+    Public func dot(child: self, Tensor64(a), Tensor64(b)) -> double:
+        return Cpu64Dot(a, b)
+
+    Public func matmul(child: self, Tensor64(a), Tensor64(b), int(rows), int(inner), int(cols)) -> Tensor64:
+        return Cpu64Matmul(a, b, rows, inner, cols)
+
+    Public func softmax(child: self, Tensor64(a)) -> Tensor64:
+        return Cpu64Softmax(a)

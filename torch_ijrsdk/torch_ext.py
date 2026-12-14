@@ -10,11 +10,27 @@ import torch
 
 
 def _f32(*ts):
-    """The bridge speaks float32 only - refuse anything else instead of
-    reinterpreting the bytes of another dtype."""
+    """Ops without an f64 kernel speak float32 only - refuse anything else
+    instead of reinterpreting the bytes of another dtype."""
     for t in ts:
         if t.dtype != torch.float32:
-            raise TypeError("torch_ijrsdk ops are float32 only, got %s" % t.dtype)
+            raise TypeError("torch_ijrsdk op is float32 only, got %s" % t.dtype)
+
+
+def _dtype(*ts):
+    """The common dtype of the f32/f64-capable bridge inputs.
+
+    The bridge speaks float32 and float64; anything else - and a mix of the
+    two - is refused instead of reinterpreting the bytes of another dtype."""
+    dt = None
+    for t in ts:
+        if t.dtype not in (torch.float32, torch.float64):
+            raise TypeError("torch_ijrsdk ops are float32/float64 only, got %s" % t.dtype)
+        if dt is None:
+            dt = t.dtype
+        elif t.dtype != dt:
+            raise TypeError("torch_ijrsdk ops need one dtype, got %s and %s" % (dt, t.dtype))
+    return dt
 
 
 def _unbcast(g, shape):
@@ -31,15 +47,19 @@ def _unbcast(g, shape):
     return g
 
 
-def _flat(c, shape):
-    return torch.frombuffer(c, dtype=torch.float32).reshape(shape).clone()
+def _flat(c, shape, dtype=torch.float32):
+    return torch.frombuffer(c, dtype=dtype).reshape(shape).clone()
 
 
 def _matmul_raw(a, b, rows, inner, cols):
     import torch_ijrsdk as ti
-    c = ti.matmul(a, b, rows, inner, cols)
-    out = torch.empty((rows, cols), dtype=torch.float32)
-    out.copy_(torch.frombuffer(c, dtype=torch.float32).reshape(rows, cols))
+    dt = _dtype(a, b)
+    if dt == torch.float64:
+        c = ti.matmul64(a, b, rows, inner, cols)
+    else:
+        c = ti.matmul(a, b, rows, inner, cols)
+    out = torch.empty((rows, cols), dtype=dt)
+    out.copy_(torch.frombuffer(c, dtype=dt).reshape(rows, cols))
     return out
 
 
@@ -48,7 +68,7 @@ class IjrMatmul(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
-        _f32(a, b)
+        _dtype(a, b)
         rows, inner = a.shape
         cols = b.shape[1]
         ctx.save_for_backward(a, b)
@@ -70,13 +90,16 @@ class IjrVecadd(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
-        _f32(a, b)
+        dt = _dtype(a, b)
         import torch_ijrsdk as ti
         ctx.shapes = (a.shape, b.shape)
         a2, b2 = torch.broadcast_tensors(a, b)
         a2, b2 = a2.contiguous(), b2.contiguous()
-        c = ti.vecadd(a2, b2, a2.numel())
-        return torch.frombuffer(c, dtype=torch.float32).reshape(a2.shape).clone()
+        if dt == torch.float64:
+            c = ti.vecadd64(a2, b2, a2.numel())
+        else:
+            c = ti.vecadd(a2, b2, a2.numel())
+        return _flat(c, a2.shape, dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -88,13 +111,17 @@ class IjrMul(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
-        _f32(a, b)
+        dt = _dtype(a, b)
         import torch_ijrsdk as ti
         a2, b2 = torch.broadcast_tensors(a, b)
         a2, b2 = a2.contiguous(), b2.contiguous()
         ctx.shapes = (a.shape, b.shape)
         ctx.save_for_backward(a2, b2)
-        return _flat(ti.mul(a2, b2, a2.numel()), a2.shape)
+        if dt == torch.float64:
+            c = ti.mul64(a2, b2, a2.numel())
+        else:
+            c = ti.mul(a2, b2, a2.numel())
+        return _flat(c, a2.shape, dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -110,13 +137,17 @@ class IjrDiv(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
-        _f32(a, b)
+        dt = _dtype(a, b)
         import torch_ijrsdk as ti
         a2, b2 = torch.broadcast_tensors(a, b)
         a2, b2 = a2.contiguous(), b2.contiguous()
         ctx.shapes = (a.shape, b.shape)
         ctx.save_for_backward(a2, b2)
-        return _flat(ti.div(a2, b2, a2.numel()), a2.shape)
+        if dt == torch.float64:
+            c = ti.div64(a2, b2, a2.numel())
+        else:
+            c = ti.div(a2, b2, a2.numel())
+        return _flat(c, a2.shape, dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -129,12 +160,16 @@ class IjrSub(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
-        _f32(a, b)
+        dt = _dtype(a, b)
         import torch_ijrsdk as ti
         ctx.shapes = (a.shape, b.shape)
         a2, b2 = torch.broadcast_tensors(a, b)
         a2, b2 = a2.contiguous(), b2.contiguous()
-        return _flat(ti.sub(a2, b2, a2.numel()), a2.shape)
+        if dt == torch.float64:
+            c = ti.sub64(a2, b2, a2.numel())
+        else:
+            c = ti.sub(a2, b2, a2.numel())
+        return _flat(c, a2.shape, dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -146,9 +181,13 @@ class IjrSqrt(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
-        _f32(a)
+        dt = _dtype(a)
         import torch_ijrsdk as ti
-        y = _flat(ti.sqrt(a.contiguous(), a.numel()), a.shape)
+        if dt == torch.float64:
+            c = ti.sqrt64(a.contiguous(), a.numel())
+        else:
+            c = ti.sqrt(a.contiguous(), a.numel())
+        y = _flat(c, a.shape, dt)
         ctx.save_for_backward(y)
         return y
 
@@ -193,9 +232,13 @@ class IjrExp(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
-        _f32(a)
+        dt = _dtype(a)
         import torch_ijrsdk as ti
-        y = _flat(ti.exp(a.contiguous(), a.numel()), a.shape)
+        if dt == torch.float64:
+            c = ti.exp64(a.contiguous(), a.numel())
+        else:
+            c = ti.exp(a.contiguous(), a.numel())
+        y = _flat(c, a.shape, dt)
         ctx.save_for_backward(y)
         return y
 

@@ -55,6 +55,18 @@ d.softmax(a)
 Errors are Ijr error values: `ERROR class SdkError` with `else` arms and
 `@Risk` functions.
 
+## Double precision (f64)
+
+`Tensor64` / `Device64` are the IEEE-double siblings of `Tensor` / `Device`
+(`array[double]`), with the same op names: `vecadd`, `sub`, `mul`, `div`,
+`scale`, `neg`, `abs`, `max`, `min`, `exp`, `sqrt`, `log`, `relu`, `sum`,
+`dot`, `matmul`, `softmax`.
+
+The f64 path is **CPU-only**. gfx90c does have f64 ALU instructions
+(`v_add_f64`, `v_mul_f64`, `v_fma_f64` assemble for it), but the AMD GPU
+backend in this tree runs the 32-bit float kernels over dword lanes, so no
+f64 kernel is lowered to the GPU yet.
+
 ## Backend contract
 
 A backend implements the `Device` compute methods:

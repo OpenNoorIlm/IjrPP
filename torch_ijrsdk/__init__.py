@@ -18,6 +18,8 @@ _LIB_PATH = os.environ.get("IJRSDK_LIB", os.path.join(_HERE, "libijrsdk.so"))
 
 F = ctypes.c_float
 PF = ctypes.POINTER(ctypes.c_float)
+D = ctypes.c_double
+PD = ctypes.POINTER(ctypes.c_double)
 
 lib = ctypes.CDLL(_LIB_PATH)
 lib.ijrsdk_abi_version.restype = ctypes.c_int
@@ -59,6 +61,20 @@ lib.ijrsdk_dot.argtypes = [PF, PF, ctypes.c_int]
 lib.ijrsdk_dot.restype = F
 lib.ijrsdk_sum.argtypes = [PF, ctypes.c_int]
 lib.ijrsdk_sum.restype = F
+lib.ijrsdk_matmul_f64.argtypes = [PD, PD, PD, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+lib.ijrsdk_matmul_f64.restype = ctypes.c_int
+lib.ijrsdk_vecadd_f64.argtypes = [PD, PD, PD, ctypes.c_int]
+lib.ijrsdk_vecadd_f64.restype = ctypes.c_int
+lib.ijrsdk_mul_f64.argtypes = [PD, PD, PD, ctypes.c_int]
+lib.ijrsdk_mul_f64.restype = ctypes.c_int
+lib.ijrsdk_sub_f64.argtypes = [PD, PD, PD, ctypes.c_int]
+lib.ijrsdk_sub_f64.restype = ctypes.c_int
+lib.ijrsdk_div_f64.argtypes = [PD, PD, PD, ctypes.c_int]
+lib.ijrsdk_div_f64.restype = ctypes.c_int
+lib.ijrsdk_sqrt_f64.argtypes = [PD, PD, ctypes.c_int]
+lib.ijrsdk_sqrt_f64.restype = ctypes.c_int
+lib.ijrsdk_exp_f64.argtypes = [PD, PD, ctypes.c_int]
+lib.ijrsdk_exp_f64.restype = ctypes.c_int
 lib.ijrsdk_set_backend.argtypes = [ctypes.c_int]
 lib.ijrsdk_set_backend.restype = ctypes.c_int
 lib.ijrsdk_backend.restype = ctypes.c_int
@@ -71,6 +87,13 @@ def _fptr(buf):
     if hasattr(buf, "data_ptr"):          # torch.Tensor
         return ctypes.cast(buf.data_ptr(), PF)
     return ctypes.cast(buf, PF)
+
+
+def _dptr(buf):
+    """A double pointer for a ctypes array or a Torch tensor (CPU, float64)."""
+    if hasattr(buf, "data_ptr"):          # torch.Tensor
+        return ctypes.cast(buf.data_ptr(), PD)
+    return ctypes.cast(buf, PD)
 
 
 def matmul(a, b, rows, inner, cols):
@@ -225,6 +248,65 @@ def dot(a, b, n):
 
 def tsum(a, n):
     return lib.ijrsdk_sum(_fptr(a), n)
+
+
+# ---- f64 (double) variants: same calls, double buffers ----
+
+def matmul64(a, b, rows, inner, cols):
+    """C = A @ B in double precision; returns a flat ctypes double array."""
+    c = (D * (rows * cols))()
+    st = lib.ijrsdk_matmul_f64(_dptr(a), _dptr(b), c, rows, inner, cols)
+    if st != 0:
+        raise RuntimeError("ijrsdk_matmul_f64 failed: %d" % st)
+    return c
+
+
+def vecadd64(a, b, n):
+    c = (D * n)()
+    st = lib.ijrsdk_vecadd_f64(_dptr(a), _dptr(b), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_vecadd_f64 failed: %d" % st)
+    return c
+
+
+def mul64(a, b, n):
+    c = (D * n)()
+    st = lib.ijrsdk_mul_f64(_dptr(a), _dptr(b), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_mul_f64 failed: %d" % st)
+    return c
+
+
+def sub64(a, b, n):
+    c = (D * n)()
+    st = lib.ijrsdk_sub_f64(_dptr(a), _dptr(b), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_sub_f64 failed: %d" % st)
+    return c
+
+
+def div64(a, b, n):
+    c = (D * n)()
+    st = lib.ijrsdk_div_f64(_dptr(a), _dptr(b), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_div_f64 failed: %d" % st)
+    return c
+
+
+def sqrt64(a, n):
+    c = (D * n)()
+    st = lib.ijrsdk_sqrt_f64(_dptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_sqrt_f64 failed: %d" % st)
+    return c
+
+
+def exp64(a, n):
+    c = (D * n)()
+    st = lib.ijrsdk_exp_f64(_dptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_exp_f64 failed: %d" % st)
+    return c
 
 
 # ---- the Torch extension (registered when torch is importable) ----

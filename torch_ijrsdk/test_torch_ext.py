@@ -10,8 +10,8 @@ import torch_ijrsdk
 lib = torch_ijrsdk.register()
 
 
-def close(name, got, want, tol=0.001):
-    if not torch.allclose(got, want, atol=tol, rtol=0.01):
+def close(name, got, want, tol=0.001, rtol=0.01):
+    if not torch.allclose(got, want, atol=tol, rtol=rtol):
         print(name, "mismatch:", got, "!=", want)
         return 1
     return 0
@@ -157,9 +157,47 @@ def main():
     if bcast_check(torch.ops.torch_ijrsdk.sub, torch.sub, (3,), (4, 3)) != 0: return 34
     if bcast_check(torch.ops.torch_ijrsdk.div, torch.div, (4, 1), (1, 3)) != 0: return 35
 
-    # only float32 tensors are accepted - never reinterpret another dtype
+    # float64 tensors dispatch to the f64 bridge entry points
+    T = 0.000000000001
+    a64 = a.double()
+    b64 = b.double()
+    m64 = torch.ops.torch_ijrsdk.matmul(a64, b64)
+    if m64.dtype != torch.float64: return 50
+    if close("matmul f64", m64, a64 @ b64, T, T) != 0: return 51
+    if close("vecadd f64", torch.ops.torch_ijrsdk.vecadd(a64, b64), a64 + b64, T, T) != 0: return 52
+    if close("mul f64", torch.ops.torch_ijrsdk.mul(a64, b64), a64 * b64, T, T) != 0: return 53
+    if close("sub f64", torch.ops.torch_ijrsdk.sub(a64, b64), a64 - b64, T, T) != 0: return 54
+    if close("div f64", torch.ops.torch_ijrsdk.div(a64, b64), a64 / b64, T, T) != 0: return 55
+    sq64 = torch.tensor([4.0, 9.0, 2.0], dtype=torch.float64)
+    if close("sqrt f64", torch.ops.torch_ijrsdk.sqrt(sq64), torch.sqrt(sq64), T, T) != 0: return 56
+    e64 = torch.tensor([0.0, 1.0, -1.0], dtype=torch.float64)
+    if close("exp f64", torch.ops.torch_ijrsdk.exp(e64), torch.exp(e64), T, T) != 0: return 57
+
+    # autograd in double precision
+    x64 = a.double().requires_grad_(True)
+    y64 = b.double().requires_grad_(True)
+    torch.ops.torch_ijrsdk.matmul(x64, y64).sum().backward()
+    xr = a.double().requires_grad_(True)
+    yr = b.double().requires_grad_(True)
+    (xr @ yr).sum().backward()
+    if close("matmul f64 grad a", x64.grad, xr.grad, T, T) != 0: return 58
+    if close("matmul f64 grad b", y64.grad, yr.grad, T, T) != 0: return 59
+
+    # only float32/float64 are accepted - never reinterpret another dtype
+    try:
+        torch.ops.torch_ijrsdk.vecadd(torch.ones(3, dtype=torch.float16), torch.ones(3, dtype=torch.float16))
+        return 31
+    except TypeError:
+        pass
+    # ... and an op without an f64 kernel still refuses float64
     try:
         torch.ops.torch_ijrsdk.relu(torch.ones(3, dtype=torch.float64))
+        return 31
+    except TypeError:
+        pass
+    # ... and mixing the two dtypes is refused as well
+    try:
+        torch.ops.torch_ijrsdk.vecadd(torch.ones(3), torch.ones(3, dtype=torch.float64))
         return 31
     except TypeError:
         pass

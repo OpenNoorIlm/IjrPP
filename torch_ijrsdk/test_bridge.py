@@ -9,11 +9,12 @@ import ctypes
 import torch_ijrsdk as ti
 
 F = ctypes.c_float
+D = ctypes.c_double
 
 
-def check(name, got, want):
+def check(name, got, want, tol=0.001):
     for i in range(len(want)):
-        if abs(got[i] - want[i]) > 0.001:
+        if abs(got[i] - want[i]) > tol:
             print(name, "mismatch at", i, ":", got[i], "!=", want[i])
             return 1
     return 0
@@ -35,6 +36,16 @@ def main():
     if check("min", ti.min(a, b, 4), [1.0, 0.0, 0.0, 1.0]) != 0: return 11
     if check("tanh", ti.tanh((F * 2)(0.0, 1.0), 2), [0.0, 0.7615942]) != 0: return 12
     if check("sigmoid", ti.sigmoid((F * 2)(0.0, 1.0), 2), [0.5, 0.7310586]) != 0: return 13
+    # the f64 entry points (double buffers, CPU kernels)
+    ad = (D * 4)(1.0, 2.0, 3.0, 4.0)
+    bd = (D * 4)(1.0, 0.0, 0.0, 1.0)
+    if check("matmul64", ti.matmul64(ad, bd, 2, 2, 2), [1.0, 2.0, 3.0, 4.0], 0.000000000001) != 0: return 14
+    if check("vecadd64", ti.vecadd64(ad, ad, 4), [2.0, 4.0, 6.0, 8.0], 0.000000000001) != 0: return 15
+    if check("mul64", ti.mul64(ad, ad, 4), [1.0, 4.0, 9.0, 16.0], 0.000000000001) != 0: return 16
+    if check("sub64", ti.sub64(ad, ad, 4), [0.0, 0.0, 0.0, 0.0], 0.000000000001) != 0: return 17
+    if check("div64", ti.div64(ad, ad, 4), [1.0, 1.0, 1.0, 1.0], 0.000000000001) != 0: return 18
+    if check("sqrt64", ti.sqrt64((D * 2)(4.0, 9.0), 2), [2.0, 3.0], 0.000000000001) != 0: return 19
+    if check("exp64", ti.exp64((D * 2)(0.0, 1.0), 2), [1.0, 2.718281828459045], 0.000000000001) != 0: return 20
     # the AMD GPU backend, when this machine has the device
     if ti.set_backend(1) == 0:
         try:
