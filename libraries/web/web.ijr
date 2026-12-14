@@ -34,7 +34,7 @@
 `   HTTP/2 (h2c, prior knowledge): set Server.h2 to serve the binary protocol
 `   on every connection. The server checks the connection preface, exchanges
 `   SETTINGS (and ACKs), then decodes HEADERS/DATA streams with HPACK (static
-`   table, plain and Huffman-coded strings), dispatches them through the same
+`   and dynamic table, plain and Huffman-coded strings), dispatches them through the same
 `   Router and answers with HEADERS + DATA frames. Streams are multiplexed
 `   (per-stream state in Http2Stream), trailers are appended to the request,
 `   PRIORITY frames are consumed and ignored, and DATA is flow-controlled in
@@ -50,10 +50,10 @@
 ` Limits
 `   - HTTP/1.1 and h2c (cleartext, prior knowledge) only; no TLS/ALPN (out
 `     of scope). HTTP/2 needs Server.h2 - there is no Upgrade: h2c dance.
-`   - HTTP/2 is minimal: no server push, no HPACK dynamic table (static
-`     table only), no PRIORITY scheduling (frames are consumed and
-`     ignored). Flow control uses the default windows plus WINDOW_UPDATE;
-`     SETTINGS_INITIAL_WINDOW_SIZE is honoured.
+`   - HTTP/2 is minimal: no server push, no PRIORITY scheduling (frames are
+`     consumed and ignored). HPACK keeps a dynamic table per direction with
+`     eviction and size updates; flow control uses the default windows plus
+`     WINDOW_UPDATE (SETTINGS_INITIAL_WINDOW_SIZE is honoured).
 `   - Requests may be chunked; responses are Content-Length framed unless
 `     marked with web_chunked.
 `   - Pipelined requests are buffered per connection; the buffer is capped
@@ -170,6 +170,18 @@ class Http2Stream():
     Public str header_block = ""
     Public str pending = ""
     Public int send_window = 65535
+
+` HPACK dynamic table state for one direction of one connection
+` (RFC 7541 section 2.3): entries newest first, their total size, the
+` current maximum and the maximum allowed by SETTINGS_HEADER_TABLE_SIZE.
+` emitted_size is what the encoder last announced on the wire.
+class HpackContext():
+    Public int limit = 4096
+    Public int max_size = 4096
+    Public int emitted_size = 4096
+    Public int size = 0
+    Public array[str] names
+    Public array[str] values
 
 ` One WebSocket frame (opcode -1 on EOF/error).
 class WebSocketFrame():
@@ -1358,37 +1370,105 @@ func web_hpack_str(str(s), ref int(pos), ref bool(ok)) -> str:
         return dec
     return raw
 
-` Decode an HPACK block into parallel name/value arrays. Supports indexed
-` fields from the static table, literals with a static or literal name, and
-` accepts (ignores) dynamic-table size updates. No dynamic table is kept, so
-` indices past the static table and Huffman strings are errors.
-func web_hpack_fields(str(block), ref array[str](names), ref array[str](values)) -> bool:
+` Name at a combined HPACK index (static 1..61, dynamic 62+), or "".
+func web_hpack_ctx_name(ref HpackContext(ctx), int(idx)) -> str:
+    if idx <= 0: return ""
+    if idx <= 61: return web_hpack_static_name(idx)
+    int i = idx - 62
+    if i >= ctx.names.size(): return ""
+    return ctx.names[i]
+
+` Value at a combined HPACK index, or "".
+func web_hpack_ctx_value(ref HpackContext(ctx), int(idx)) -> str:
+    if idx <= 0: return ""
+    if idx <= 61: return web_hpack_static_value(idx)
+    int i = idx - 62
+    if i >= ctx.values.size(): return ""
+    return ctx.values[i]
+
+` Combined index of an exact (name, value) pair, or 0.
+func web_hpack_ctx_find(ref HpackContext(ctx), str(name), str(value)) -> int:
+    for (int i = 1; i <= 61 + ctx.names.size(); i++):
+        if web_hpack_ctx_name(ctx, i) == name and web_hpack_ctx_value(ctx, i) == value:
+            return i
+    return 0
+
+` Drop the oldest entry.
+func web_hpack_evict(ref HpackContext(ctx)) -> nothing:
+    if ctx.names.size() == 0: return
+    int last = ctx.names.size() - 1
+    ctx.size = ctx.size - ctx.names[last].size() - ctx.values[last].size() - 32
+    if ctx.size < 0: ctx.size = 0
+    ctx.names.pop_back()
+    ctx.values.pop_back()
+
+` Insert (name, value) as the newest entry, evicting as needed.
+func web_hpack_insert(ref HpackContext(ctx), str(name), str(value)) -> nothing:
+    int entry = name.size() + value.size() + 32
+    while ctx.size + entry > ctx.max_size and ctx.names.size() > 0:
+        web_hpack_evict(ctx)
+    if entry > ctx.max_size: return
+    array[str] nn
+    array[str] nv
+    nn.push_back(name)
+    nv.push_back(value)
+    for (int i = 0; i < ctx.names.size(); i++):
+        nn.push_back(ctx.names[i])
+        nv.push_back(ctx.values[i])
+    ctx.names = nn
+    ctx.values = nv
+    ctx.size = ctx.size + entry
+
+` Apply a dynamic table size update (0x20); must not exceed the limit.
+func web_hpack_resize(ref HpackContext(ctx), int(new_max)) -> bool:
+    if new_max < 0 or new_max > ctx.limit: return false
+    ctx.max_size = new_max
+    while ctx.size > ctx.max_size and ctx.names.size() > 0:
+        web_hpack_evict(ctx)
+    return true
+
+` Clamp the table to a new peer limit (encoder side): evict now, the size
+` update goes out with the next encoded block.
+func web_hpack_set_limit(ref HpackContext(ctx), int(new_limit)) -> nothing:
+    ctx.limit = new_limit
+    if ctx.max_size > new_limit:
+        ctx.max_size = new_limit
+        while ctx.size > ctx.max_size and ctx.names.size() > 0:
+            web_hpack_evict(ctx)
+
+` Decode an HPACK block into parallel name/value arrays, updating ctx's
+` dynamic table. Supports indexed fields from the static+dynamic table,
+` literals (with and without indexing) and table size updates; Huffman
+` strings are decoded.
+func web_hpack_fields_ctx(str(block), ref HpackContext(ctx), ref array[str](names), ref array[str](values)) -> bool:
     int pos = 0
     bool ok = true
     while pos < block.size() and ok:
         int b = web_byte_at(block, pos)
         if (b & 128) != 0:
             int idx = web_hpack_int(block, 7, pos)
-            str name = web_hpack_static_name(idx)
-            if idx < 1 or idx > 61 or name.size() == 0:
+            str name = web_hpack_ctx_name(ctx, idx)
+            if idx < 1 or name.size() == 0:
                 ok = false
             else:
                 names.push_back(name)
-                values.push_back(web_hpack_static_value(idx))
+                values.push_back(web_hpack_ctx_value(ctx, idx))
         else if (b & 64) != 0:
             int idx = web_hpack_int(block, 6, pos)
-            str name = web_hpack_static_name(idx)
+            str name = web_hpack_ctx_name(ctx, idx)
             if idx == 0: name = web_hpack_str(block, pos, ok)
             str value = web_hpack_str(block, pos, ok)
             if idx > 0 and name.size() == 0: ok = false
             if ok:
                 names.push_back(name)
                 values.push_back(value)
+                web_hpack_insert(ctx, name, value)
         else if (b & 32) != 0:
-            web_hpack_int(block, 5, pos)
+            int sz = web_hpack_int(block, 5, pos)
+            if not web_hpack_resize(ctx, sz): ok = false
         else:
             int idx = web_hpack_int(block, 4, pos)
-            str name = web_hpack_static_name(idx)
+            str name = web_hpack_ctx_name(ctx, idx)
             if idx == 0: name = web_hpack_str(block, pos, ok)
             str value = web_hpack_str(block, pos, ok)
             if idx > 0 and name.size() == 0: ok = false
@@ -1397,12 +1477,17 @@ func web_hpack_fields(str(block), ref array[str](names), ref array[str](values))
                 values.push_back(value)
     return ok
 
-` Decode a request header block into req: :method and :path are mapped,
-` :authority becomes Host, :scheme/:status are dropped.
-func web_hpack_decode(str(block), ref HttpRequest(req)) -> bool:
+` One-shot variant of web_hpack_fields_ctx with a fresh table.
+func web_hpack_fields(str(block), ref array[str](names), ref array[str](values)) -> bool:
+    HpackContext ctx
+    return web_hpack_fields_ctx(block, ctx, names, values)
+
+` Decode a request header block into req (updating ctx's table): :method and
+` :path are mapped, :authority becomes Host, :scheme/:status are dropped.
+func web_hpack_decode_ctx(str(block), ref HpackContext(ctx), ref HttpRequest(req)) -> bool:
     array[str] names
     array[str] values
-    if not web_hpack_fields(block, names, values): return false
+    if not web_hpack_fields_ctx(block, ctx, names, values): return false
     for (int i = 0; i < names.size(); i++):
         str n = names[i]
         str v = values[i]
@@ -1423,6 +1508,11 @@ func web_hpack_decode(str(block), ref HttpRequest(req)) -> bool:
             req.header_values.push_back(v)
     req.ok = req.method.size() > 0 and req.path.size() > 0
     return req.ok
+
+` One-shot variant of web_hpack_decode_ctx with a fresh table.
+func web_hpack_decode(str(block), ref HttpRequest(req)) -> bool:
+    HpackContext ctx
+    return web_hpack_decode_ctx(block, ctx, req)
 
 ` Static table index of a header name, or 0.
 func web_hpack_name_index(str(name)) -> int:
@@ -1496,10 +1586,34 @@ func web_hpack_literal(int(name_idx), str(value)) -> str:
 func web_hpack_literal_name(str(name), str(value)) -> str:
     return web_byte_str(0) + web_hpack_string_best(name) + web_hpack_string_best(value)
 
-` HPACK-encode a response: :status, then each header mapped onto the static
-` table (connection-specific headers are dropped, as h2 forbids them).
-func web_hpack_encode_response(HttpResponse(r)) -> str:
+` Literal with incremental indexing: name index (0 = literal name follows).
+func web_hpack_literal_inc(int(name_idx), str(value)) -> str:
+    str r = ""
+    if name_idx < 63:
+        r = web_byte_str(64 | name_idx)
+    else:
+        r = web_byte_str(63) + web_hpack_int_rest(name_idx - 63)
+    return r + web_hpack_string_best(value)
+
+` Literal with incremental indexing and a literal name.
+func web_hpack_literal_inc_name(str(name), str(value)) -> str:
+    return web_byte_str(64) + web_hpack_string_best(name) + web_hpack_string_best(value)
+
+` Dynamic table size update.
+func web_hpack_size_update(int(size)) -> str:
+    if size < 31:
+        return web_byte_str(32 | size)
+    return web_byte_str(31) + web_hpack_int_rest(size - 31)
+
+` HPACK-encode a response with the dynamic table ctx: :status, then each
+` header as an index reference when seen before, otherwise as a literal with
+` incremental indexing (so repeats compress). Connection-specific headers
+` are dropped, as h2 forbids them.
+func web_hpack_encode_response_ctx(ref HpackContext(ctx), HttpResponse(r)) -> str:
     str block = ""
+    if ctx.max_size != ctx.emitted_size:
+        block = block + web_hpack_size_update(ctx.max_size)
+        ctx.emitted_size = ctx.max_size
     int st = web_hpack_status_index(r.status)
     if st > 0:
         block = block + web_hpack_indexed(st)
@@ -1508,12 +1622,23 @@ func web_hpack_encode_response(HttpResponse(r)) -> str:
     for (int i = 0; i < r.header_names.size(); i++):
         str n = web_lower(r.header_names[i])
         if n == "connection" or n == "transfer-encoding" or n == "keep-alive": continue
-        int ni = web_hpack_name_index(n)
-        if ni > 0:
-            block = block + web_hpack_literal(ni, r.header_values[i])
+        str v = r.header_values[i]
+        int exact = web_hpack_ctx_find(ctx, n, v)
+        if exact > 0:
+            block = block + web_hpack_indexed(exact)
         else:
-            block = block + web_hpack_literal_name(r.header_names[i], r.header_values[i])
+            int ni = web_hpack_name_index(n)
+            if ni > 0:
+                block = block + web_hpack_literal_inc(ni, v)
+            else:
+                block = block + web_hpack_literal_inc_name(r.header_names[i], v)
+            web_hpack_insert(ctx, n, v)
     return block
+
+` One-shot variant of web_hpack_encode_response_ctx with a fresh table.
+func web_hpack_encode_response(HttpResponse(r)) -> str:
+    HpackContext ctx
+    return web_hpack_encode_response_ctx(ctx, r)
 
 ` Decode a HEADERS block into an h2 request.
 func web_h2_request(str(block)) -> HttpRequest:
@@ -1525,9 +1650,9 @@ func web_h2_request(str(block)) -> HttpRequest:
 
 ` Send response headers (END_STREAM when head or no body) and return the
 ` body bytes still to send (flow-controlled by the caller).
-func web_h2_respond(int(fd), int(stream), HttpResponse(resp), bool(head)) -> str:
+func web_h2_respond(int(fd), int(stream), HttpResponse(resp), bool(head), ref HpackContext(enc)) -> str:
     web_header_set(resp, "Content-Length", str(resp.body.size()))
-    str block = web_hpack_encode_response(resp)
+    str block = web_hpack_encode_response_ctx(enc, resp)
     int flags = Http2Frame::FLAG_END_HEADERS
     if head or resp.body.size() == 0: flags = flags | Http2Frame::FLAG_END_STREAM
     web_send(fd, web_h2_frame(Http2Frame::HEADERS, flags, stream, block))
@@ -1552,11 +1677,11 @@ func web_h2_stream(ref array[Http2Stream](streams), int(id), int(initial_window)
 
 ` Decode the stream's buffered header block: request headers the first time,
 ` trailers (appended to the request) afterwards.
-func web_h2_apply_headers(ref Http2Stream(st)) -> nothing:
+func web_h2_apply_headers(ref Http2Stream(st), ref HpackContext(dec)) -> nothing:
     if st.headers_done:
         array[str] names
         array[str] values
-        if web_hpack_fields(st.header_block, names, values):
+        if web_hpack_fields_ctx(st.header_block, dec, names, values):
             for (int i = 0; i < names.size(); i++):
                 if names[i].size() > 0 and names[i].substr(0, 1) != ":":
                     st.req.header_names.push_back(names[i])
@@ -1564,7 +1689,7 @@ func web_h2_apply_headers(ref Http2Stream(st)) -> nothing:
     else:
         HttpRequest req
         req.version = "HTTP/2.0"
-        if not web_hpack_decode(st.header_block, req):
+        if not web_hpack_decode_ctx(st.header_block, dec, req):
             req.ok = false
         st.req = req
         st.headers_done = true
@@ -1586,14 +1711,14 @@ func web_h2_flush(int(fd), ref Http2Stream(st), ref int(conn_window)) -> nothing
     if st.pending.size() == 0: st.closed = true
 
 ` Dispatch a finished request and send its response (flow controlled).
-func web_h2_serve_stream(Server*(s), int(fd), ref Http2Stream(st), ref int(conn_window)) -> nothing:
+func web_h2_serve_stream(Server*(s), int(fd), ref Http2Stream(st), ref int(conn_window), ref HpackContext(enc)) -> nothing:
     HttpResponse resp
     if not st.req.ok:
         resp = web_status(400, "400 Bad Request")
     else:
         resp = web_dispatch(s->router, st.req)
     $atomic s->requests += 1
-    st.pending = web_h2_respond(fd, st.id, resp, st.req.method == "HEAD")
+    st.pending = web_h2_respond(fd, st.id, resp, st.req.method == "HEAD", enc)
     if st.pending.size() == 0:
         st.closed = true
         return
@@ -1617,6 +1742,8 @@ func web_handle_h2(Server*(s), int(fd)) -> nothing:
     array[Http2Stream] streams
     int conn_window = 65535
     int initial_window = 65535
+    HpackContext recv_ctx
+    HpackContext send_ctx
     while true:
         Http2Frame f = web_h2_read_frame(fd)
         if f.type < 0: break
@@ -1634,6 +1761,8 @@ func web_handle_h2(Server*(s), int(fd)) -> nothing:
                         initial_window = val
                         for (int i = 0; i < streams.size(); i++):
                             streams[i].send_window = streams[i].send_window + delta
+                    else if sid == 1:
+                        web_hpack_set_limit(send_ctx, val)
                     off = off + 6
                 web_send(fd, web_h2_frame(Http2Frame::SETTINGS, Http2Frame::FLAG_ACK, 0, ""))
         else if f.type == Http2Frame::PING:
@@ -1663,17 +1792,17 @@ func web_handle_h2(Server*(s), int(fd)) -> nothing:
             if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
                 streams[i].end_pending = true
             if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
-                web_h2_apply_headers(streams[i])
+                web_h2_apply_headers(streams[i], recv_ctx)
                 if streams[i].end_pending:
-                    web_h2_serve_stream(s, fd, streams[i], conn_window)
+                    web_h2_serve_stream(s, fd, streams[i], conn_window, send_ctx)
         else if f.type == Http2Frame::CONTINUATION:
             int i = web_h2_find(streams, f.stream)
             if i >= 0:
                 streams[i].header_block = streams[i].header_block + f.payload
                 if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
-                    web_h2_apply_headers(streams[i])
+                    web_h2_apply_headers(streams[i], recv_ctx)
                     if streams[i].end_pending:
-                        web_h2_serve_stream(s, fd, streams[i], conn_window)
+                        web_h2_serve_stream(s, fd, streams[i], conn_window, send_ctx)
         else if f.type == Http2Frame::DATA:
             int i = web_h2_find(streams, f.stream)
             if i >= 0 and streams[i].headers_done and not streams[i].closed:
@@ -1686,7 +1815,7 @@ func web_handle_h2(Server*(s), int(fd)) -> nothing:
                     web_send(fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, 0, web_h2_window(f.payload.size())))
                     web_send(fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, f.stream, web_h2_window(f.payload.size())))
                 if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
-                    web_h2_serve_stream(s, fd, streams[i], conn_window)
+                    web_h2_serve_stream(s, fd, streams[i], conn_window, send_ctx)
     close(fd)
 
 ` ---- server ----
