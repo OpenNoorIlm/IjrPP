@@ -1,0 +1,37 @@
+import ijr::pprint
+
+func main() -> int:
+    array[int] ten
+    for (int i = 0; i < 10; i++):
+        ten.push_back(i)
+    if pprint_pformat_ints(ten) != "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]": return 1
+    array[int] thirty
+    for (int i = 0; i < 30; i++):
+        thirty.push_back(i)
+    str want = "[0"
+    for (int i = 1; i < 30; i++):
+        want += ",\n " + str(i)
+    want += "]"
+    if pprint_pformat_ints(thirty) != want: return 2
+    if pprint_pformat_ints(thirty, 40) != want: return 3
+    array[str] words = ["hello", "world", "this", "is", "a", "test"]
+    if pprint_pformat_strs(words, 20) != "['hello',\n 'world',\n 'this',\n 'is',\n 'a',\n 'test']": return 4
+    array[str] aa
+    for (int i = 0; i < 5; i++):
+        aa.push_back("aaaaaaaaaa")
+    if pprint_pformat_strs(aa) != "['aaaaaaaaaa', 'aaaaaaaaaa', 'aaaaaaaaaa', 'aaaaaaaaaa', 'aaaaaaaaaa']": return 5
+    array[int] none
+    if pprint_pformat_ints(none) != "[]": return 6
+    array[int] one = [1]
+    if pprint_pformat_ints(one) != "[1]": return 7
+    array[str] quote = ["a'b"]
+    if pprint_pformat_strs(quote) != "[\"a'b\"]": return 8
+    array[str] dq = ["a\"b"]
+    if pprint_pformat_strs(dq) != "['a\"b']": return 9
+    array[str] nl = ["a\nb"]
+    if pprint_pformat_strs(nl) != "['a\\nb']": return 10
+    PrettyPrinter p
+    p.width = 10
+    if p.pformat_ints(ten) != "[0,\n 1,\n 2,\n 3,\n 4,\n 5,\n 6,\n 7,\n 8,\n 9]": return 11
+    printl("pprint ok")
+    return 0

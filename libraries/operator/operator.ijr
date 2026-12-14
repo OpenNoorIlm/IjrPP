@@ -1,0 +1,89 @@
+` ijr::operator - function forms of the Ijr++ operators, ported from
+` Python 3.14's operator.  The generalized lookup objects (attrgetter,
+` itemgetter, methodcaller) are not ported: Ijr++ has no dynamic attribute
+` lookup, so they cannot be expressed.
+
+` ---- Comparison ----
+
+temp@type[T] func operator_lt(T(a), T(b)) -> bool: return a < b
+temp@type[T] func operator_le(T(a), T(b)) -> bool: return a <= b
+temp@type[T] func operator_eq(T(a), T(b)) -> bool: return a == b
+temp@type[T] func operator_ne(T(a), T(b)) -> bool: return a != b
+temp@type[T] func operator_ge(T(a), T(b)) -> bool: return a >= b
+temp@type[T] func operator_gt(T(a), T(b)) -> bool: return a > b
+
+` ---- Logical ----
+
+func operator_not_(bool(a)) -> bool:
+    return not a
+
+func operator_truth_int(int(a)) -> bool:
+    return a != 0
+
+func operator_truth_str(str(a)) -> bool:
+    return a.size() > 0
+
+` ---- Mathematical / bitwise ----
+
+func operator_abs_int(int(a)) -> int:
+    return a < 0 ? -a : a
+
+func operator_abs_float(float(a)) -> float:
+    return a < 0.0 ? -a : a
+
+temp@type[T] func operator_add(T(a), T(b)) -> T: return a + b
+temp@type[T] func operator_sub(T(a), T(b)) -> T: return a - b
+temp@type[T] func operator_mul(T(a), T(b)) -> T: return a * b
+temp@type[T] func operator_floordiv(T(a), T(b)) -> T: return a / b
+temp@type[T] func operator_mod(T(a), T(b)) -> T: return a % b
+temp@type[T] func operator_and(T(a), T(b)) -> T: return a & b
+temp@type[T] func operator_or(T(a), T(b)) -> T: return a | b
+temp@type[T] func operator_xor(T(a), T(b)) -> T: return a ^ b
+temp@type[T] func operator_lshift(T(a), T(b)) -> T: return a << b
+temp@type[T] func operator_rshift(T(a), T(b)) -> T: return a >> b
+temp@type[T] func operator_inv(T(a)) -> T: return ~a
+temp@type[T] func operator_neg(T(a)) -> T: return -a
+temp@type[T] func operator_pos(T(a)) -> T: return a
+
+` Same as a.__index__(): Ijr++ ints are already indexes.
+func operator_index(int(a)) -> int:
+    return a
+
+` ---- Sequence ----
+
+temp@type[T] func operator_contains(array[T](xs), T(x)) -> bool:
+    for v in xs:
+        if v == x:
+            return true
+    return false
+
+temp@type[T] func operator_count_of(array[T](xs), T(x)) -> int:
+    int n = 0
+    for v in xs:
+        if v == x:
+            n += 1
+    return n
+
+` First index of x, or -1 (Python raises ValueError instead).
+temp@type[T] func operator_index_of(array[T](xs), T(x)) -> int:
+    for (int i = 0; i < xs.size(); i++):
+        if xs[i] == x:
+            return i
+    return -1
+
+temp@type[T] func operator_getitem(array[T](xs), int(i)) -> T:
+    return xs[i]
+
+temp@type[T] func operator_setitem(ref array[T](xs), int(i), T(v)) -> nothing:
+    xs[i] = v
+
+temp@type[T] func operator_delitem(ref array[T](xs), int(i)) -> nothing:
+    for (int k = i; k + 1 < xs.size(); k++):
+        xs[k] = xs[k + 1]
+    xs.pop_back()
+
+temp@type[T] func operator_length_hint(array[T](xs)) -> int:
+    return xs.size()
+
+func operator_concat(str(a), str(b)) -> str:
+    return a + b

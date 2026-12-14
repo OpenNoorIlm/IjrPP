@@ -1,0 +1,60 @@
+import ijr::quopri
+
+func ch(int(code)) -> str:
+    str s = " "
+    s[0] = code
+    return s
+
+func main() -> int:
+    if quopri_encode("hello world") != "hello world": return 1
+    if quopri_encode("caf" + ch(195) + ch(169)) != "caf=C3=A9": return 2
+    if quopri_encode("a=b") != "a=3Db": return 3
+    if quopri_encode("trailing space ") != "trailing space=20": return 4
+    if quopri_encode("tab\there") != "tab\there": return 5
+    if quopri_encode(".") != "=2E": return 6
+    str xs = ""
+    for (int i = 0; i < 80; i++):
+        xs += "x"
+    str want = ""
+    for (int i = 0; i < 75; i++):
+        want += "x"
+    want += "=\nxxxxx"
+    if quopri_encode(xs) != want: return 7
+    if quopri_encode("line1\nline2\n") != "line1\nline2\n": return 8
+    if quopri_encode("line1\nline2") != "line1\nline2": return 9
+    if quopri_encode(ch(0) + ch(1) + ch(127) + ch(128) + ch(255)) != "=00=01=7F=80=FF": return 10
+    if quopri_encode("soft=\nbreak") != "soft=3D\nbreak": return 11
+    if quopri_encode("=41=42=4=zz") != "=3D41=3D42=3D4=3Dzz": return 12
+    if quopri_encode("with_underscore") != "with_underscore": return 13
+    if quopri_encode("a b_c?d", false, true) != "a_b=5Fc?d": return 14
+    if quopri_encode("a b\tc", true) != "a=20b=09c": return 15
+    str wide = ""
+    for (int i = 0; i < 74; i++):
+        wide += "a"
+    if quopri_encode(wide + ch(128) + ch(128)) != wide + "==\n80=80": return 16
+    if quopri_encode(wide + " \n") != wide + "=20\n": return 17
+    if quopri_encode(wide + "  \n") != wide + " =20\n": return 34
+    if quopri_encode("\n\n") != "\n\n": return 18
+    if quopri_encode("") != "": return 19
+    str x76 = ""
+    for (int i = 0; i < 76; i++):
+        x76 += "x"
+    if quopri_encode(x76) != x76: return 20
+    if quopri_encode(x76 + "x") != x76.substr(0, 75) + "=\nxx": return 21
+
+    if quopri_decode("hello=20world") != "hello world": return 22
+    if quopri_decode("caf=C3=A9") != "caf" + ch(195) + ch(169): return 23
+    if quopri_decode("a=3Db") != "a=b": return 24
+    if quopri_decode("soft=\nbreak") != "softbreak": return 25
+    if quopri_decode("=41=42=4=zz") != "AB=4=zz": return 26
+    if quopri_decode("trail=20") != "trail ": return 27
+    if quopri_decode("bad=ZZ") != "bad=ZZ": return 28
+    if quopri_decode("line1\nline2\n") != "line1\nline2\n": return 29
+    if quopri_decode("a_b=3Dc", true) != "a b=c": return 30
+    if quopri_decode("a=\r\nb") != "ab": return 31
+    if quopri_decode("a\nb=\nc") != "a\nbc": return 32
+    ` round trip
+    str msg = "The quick brown fox = jumps\t over 123\n"
+    if quopri_decode(quopri_encode(msg)) != msg: return 33
+    printl("quopri ok")
+    return 0

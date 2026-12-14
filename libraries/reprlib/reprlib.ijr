@@ -1,0 +1,161 @@
+` ijr::reprlib - size-limited reprs, ported from Python 3.14's reprlib.
+` Only the pieces that make sense without Python's dynamic object model are
+` ported: strings, ints and arrays of them.
+
+func reprlib_repeat(str(s), int(n)) -> str:
+    str r = ""
+    for (int i = 0; i < n; i++):
+        r += s
+    return r
+
+func reprlib_byte(str(s), int(i)) -> int:
+    int c = s[i]
+    return c < 0 ? c + 256 : c
+
+func reprlib_hex2(int(c)) -> str:
+    str digits = "0123456789abcdef"
+    return digits.substr((c >> 4) & 15, 1) + digits.substr(c & 15, 1)
+
+` Python-style quoted repr of a byte string (single quotes unless the string
+` contains ' and no ").
+func reprlib_quote(str(s)) -> str:
+    str q = "'"
+    if s.find("'") != -1 and s.find("\"") == -1:
+        q = "\""
+    str res = q
+    for (int i = 0; i < s.size(); i++):
+        int c = reprlib_byte(s, i)
+        if c == 92:
+            res += "\\\\"
+        else if c == 10:
+            res += "\\n"
+        else if c == 9:
+            res += "\\t"
+        else if c == 13:
+            res += "\\r"
+        else if c == reprlib_byte(q, 0):
+            res += "\\" + q
+        else if c >= 32 and c <= 126:
+            res += s.substr(i, 1)
+        else:
+            res += "\\x" + reprlib_hex2(c)
+    return res + q
+
+class Repr():
+    Public int maxlevel = 6
+    Public int maxlist = 6
+    Public int maxstring = 30
+    Public int maxlong = 40
+    Public int maxother = 30
+    Public str fillvalue = "..."
+    Public bool use_indent = false
+    Public str indent = "    "
+
+    ` Join pieces with ", " or, in indent mode, ",\n" + indentation.
+    Public func join(child: self, array[str](pieces), int(level)) -> str:
+        if not self.use_indent:
+            str res = ""
+            for (int i = 0; i < pieces.size(); i++):
+                if i > 0:
+                    res += ", "
+                res += pieces[i]
+            return res
+        if pieces.size() == 0:
+            return ""
+        str pad = reprlib_repeat(self.indent, self.maxlevel - level + 1)
+        str sep = ",\n" + pad
+        str joined = ""
+        for p in pieces:
+            joined += sep + p
+        joined += sep
+        joined = joined.substr(1)
+        if pad.size() > 0:
+            joined = joined.substr(0, joined.size() - pad.size())
+        return joined
+
+    Public func repr_str(child: self, str(x)) -> str:
+        str s = reprlib_quote(x.substr(0, self.maxstring))
+        if s.size() > self.maxstring:
+            int i = (self.maxstring - 3) / 2
+            if i < 0:
+                i = 0
+            int j = self.maxstring - 3 - i
+            if j < 0:
+                j = 0
+            s = reprlib_quote(x.substr(0, i) + x.substr(x.size() - j))
+            s = s.substr(0, i) + self.fillvalue + s.substr(s.size() - j)
+        return s
+
+    Public func repr_int(child: self, int(x)) -> str:
+        str s = str(x)
+        if s.size() > self.maxlong:
+            int i = (self.maxlong - 3) / 2
+            if i < 0:
+                i = 0
+            int j = self.maxlong - 3 - i
+            if j < 0:
+                j = 0
+            s = s.substr(0, i) + self.fillvalue + s.substr(s.size() - j)
+        return s
+
+    Public func repr_str_list(child: self, array[str](xs), int(level)) -> str:
+        int n = xs.size()
+        str s = ""
+        if level <= 0 and n > 0:
+            s = self.fillvalue
+        else:
+            int limit = n < self.maxlist ? n : self.maxlist
+            array[str] pieces
+            for (int i = 0; i < limit; i++):
+                pieces.push_back(self.repr_str(xs[i]))
+            if n > self.maxlist:
+                pieces.push_back(self.fillvalue)
+            s = self.join(pieces, level)
+        return "[" + s + "]"
+
+    Public func repr_int_list(child: self, array[int](xs), int(level)) -> str:
+        int n = xs.size()
+        str s = ""
+        if level <= 0 and n > 0:
+            s = self.fillvalue
+        else:
+            int limit = n < self.maxlist ? n : self.maxlist
+            array[str] pieces
+            for (int i = 0; i < limit; i++):
+                pieces.push_back(self.repr_int(xs[i]))
+            if n > self.maxlist:
+                pieces.push_back(self.fillvalue)
+            s = self.join(pieces, level)
+        return "[" + s + "]"
+
+    Public func repr_str_nested(child: self, array[array[str]](xss), int(level)) -> str:
+        int n = xss.size()
+        str s = ""
+        if level <= 0 and n > 0:
+            s = self.fillvalue
+        else:
+            int limit = n < self.maxlist ? n : self.maxlist
+            array[str] pieces
+            for (int i = 0; i < limit; i++):
+                pieces.push_back(self.repr_str_list(xss[i], level - 1))
+            if n > self.maxlist:
+                pieces.push_back(self.fillvalue)
+            s = self.join(pieces, level)
+        return "[" + s + "]"
+
+` Module-level defaults, mirroring reprlib.repr / aRepr.
+func reprlib_repr_str(str(s)) -> str:
+    Repr r
+    return r.repr_str(s)
+
+func reprlib_repr_int(int(x)) -> str:
+    Repr r
+    return r.repr_int(x)
+
+func reprlib_repr_str_list(array[str](xs)) -> str:
+    Repr r
+    return r.repr_str_list(xs, r.maxlevel)
+
+func reprlib_repr_int_list(array[int](xs)) -> str:
+    Repr r
+    return r.repr_int_list(xs, r.maxlevel)

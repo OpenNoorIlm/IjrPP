@@ -1,0 +1,85 @@
+import ijr::json
+
+func ch(int(code)) -> str:
+    str s = " "
+    s[0] = code
+    return s
+
+func main() -> int:
+    JsonResult r = json_loads("{\"a\": 1, \"b\": [true, false, null], \"c\": \"hi\\nthere\", \"d\": -12.5e2, \"e\": {}}")
+    if not r.ok: return 1
+    JsonValue v = r.value
+    if v.kind != 6: return 2
+    if json_get(v, "a").kind != 3: return 3
+    if json_as_int(json_get(v, "a")) != 1: return 4
+    JsonValue b = json_get(v, "b")
+    if b.items.size() != 3: return 5
+    if b.items[0].kind != 2 or b.items[1].kind != 1 or b.items[2].kind != 0: return 6
+    if json_get(v, "c").text != "hi\nthere": return 7
+    if json_as_float(json_get(v, "d")) != -1250.0: return 8
+    if json_get(v, "e").kind != 6: return 9
+    if json_has(v, "zz"): return 10
+    if json_get(v, "zz").kind != 0: return 11
+    if json_size(v) != 5: return 12
+    if json_size(b) != 3: return 13
+    JsonResult u = json_loads("\"\\u00e9\"")
+    if not u.ok or u.value.text != ch(195) + ch(169): return 14
+    JsonResult emoji = json_loads("\"\\ud83d\\ude00\"")
+    if not emoji.ok or emoji.value.text != ch(240) + ch(159) + ch(152) + ch(128): return 15
+    JsonResult dup = json_loads("{\"a\": 1, \"a\": 2}")
+    if not dup.ok or json_as_int(json_get(dup.value, "a")) != 2: return 16
+    JsonResult nums = json_loads("[0, -7, 3.5, 2e3, 1E-2]")
+    if not nums.ok: return 17
+    if json_as_int(nums.value.items[1]) != -7: return 18
+    if json_as_float(nums.value.items[2]) != 3.5: return 19
+    if json_as_float(nums.value.items[3]) != 2000.0: return 20
+    float small = json_as_float(nums.value.items[4])
+    if small < 0.0099 or small > 0.0101: return 21
+    JsonResult ws = json_loads("  [ 1 , 2 ]  ")
+    if not ws.ok or ws.value.items.size() != 2: return 22
+
+    JsonResult bad1 = json_loads("[1,]")
+    if bad1.ok or bad1.error != "Illegal trailing comma before end of array": return 23
+    JsonResult bad2 = json_loads("{'a': 1}")
+    if bad2.ok or bad2.error != "Expecting property name enclosed in double quotes": return 24
+    JsonResult bad3 = json_loads("[1 2]")
+    if bad3.ok or bad3.error != "Expecting ',' delimiter": return 25
+    JsonResult bad4 = json_loads("\"abc")
+    if bad4.ok or bad4.error != "Unterminated string starting at": return 26
+    JsonResult bad5 = json_loads("\"" + ch(1) + "\"")
+    if bad5.ok or bad5.error != "Invalid control character at": return 27
+    JsonResult bad6 = json_loads("{} {}")
+    if bad6.ok or bad6.error != "Extra data": return 28
+    JsonResult bad7 = json_loads("\"\\q\"")
+    if bad7.ok or bad7.error != "Invalid \\escape: 'q'": return 29
+    JsonResult bad8 = json_loads("\"\\u12x4\"")
+    if bad8.ok or bad8.error != "Invalid \\uXXXX escape": return 30
+    JsonResult bad9 = json_loads("")
+    if bad9.ok or bad9.error != "Expecting value": return 31
+    JsonResult bad10 = json_loads("{\n  \"a\": }")
+    if bad10.ok: return 32
+    if bad10.line != 2 or bad10.column != 8: return 33
+    JsonResult bad11 = json_loads("{\"a\" 1}")
+    if bad11.ok or bad11.error != "Expecting ':' delimiter": return 34
+    JsonResult bad12 = json_loads("{\"a\": 1,}")
+    if bad12.ok or bad12.error != "Illegal trailing comma before end of object": return 35
+
+    if json_dumps(json_int(42)) != "42": return 36
+    if json_dumps(json_null()) != "null": return 37
+    if json_dumps(json_bool(true)) != "true": return 38
+    if json_dumps(json_bool(false)) != "false": return 39
+    if json_dumps(json_string("a\nb")) != "\"a\\nb\"": return 40
+    JsonValue o = json_object()
+    json_put(o, "x", json_int(1))
+    array[JsonValue] items
+    items.push_back(json_bool(true))
+    items.push_back(json_null())
+    json_put(o, "y", json_array(items))
+    if json_dumps(o) != "{\"x\": 1, \"y\": [true, null]}": return 41
+    JsonValue o2 = json_object()
+    json_put(o2, "k", json_string("v"))
+    JsonResult rt = json_loads(json_dumps(o2))
+    if not rt.ok or json_get(rt.value, "k").text != "v": return 42
+    if json_dumps(json_number("1.5e2")) != "1.5e2": return 43
+    printl("json ok")
+    return 0

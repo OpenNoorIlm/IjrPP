@@ -1,0 +1,124 @@
+import ijr::ipaddress
+
+func main() -> int:
+    IpV4Result a = ipaddress_ipv4_parse("192.0.2.1")
+    if not a.ok: return 1
+    if ipaddress_ipv4_str(a.value) != "192.0.2.1": return 2
+    IpV4Result zero = ipaddress_ipv4_parse("0.0.0.0")
+    if not zero.ok or zero.value != 0: return 3
+    IpV4Result all = ipaddress_ipv4_parse("255.255.255.255")
+    if not all.ok or all.value != -1: return 4
+    if ipaddress_ipv4_str(-1) != "255.255.255.255": return 5
+    if ipaddress_ipv4_parse("256.1.1.1").ok: return 6
+    if ipaddress_ipv4_parse("1.2.3").ok: return 7
+    if ipaddress_ipv4_parse("01.2.3.4").ok: return 8
+    if ipaddress_ipv4_parse("1.2.3.4/24").ok: return 9
+    if ipaddress_ipv4_parse("").ok: return 10
+    if ipaddress_ipv4_parse("1.2.3.a").ok: return 11
+    if ipaddress_ipv4_parse("1.2.3.4.5").ok: return 12
+    if not ipaddress_ipv4_valid("10.0.0.1"): return 13
+    if ipaddress_ipv4_valid("10.0.0.256"): return 14
+    int p10 = ipaddress_ipv4_parse("10.1.2.3").value
+    int p88 = ipaddress_ipv4_parse("8.8.8.8").value
+    int p192 = ipaddress_ipv4_parse("192.168.1.1").value
+    int p100 = ipaddress_ipv4_parse("100.64.0.1").value
+    int p19209 = ipaddress_ipv4_parse("192.0.0.9").value
+    int p127 = ipaddress_ipv4_parse("127.0.0.1").value
+    if not ipaddress_ipv4_is_private(p10): return 15
+    if ipaddress_ipv4_is_private(p88): return 16
+    if not ipaddress_ipv4_is_private(p192): return 17
+    if ipaddress_ipv4_is_private(p100): return 18
+    if ipaddress_ipv4_is_private(p19209): return 19
+    if not ipaddress_ipv4_is_loopback(p127): return 20
+    if not ipaddress_ipv4_is_global(p88): return 21
+    if ipaddress_ipv4_is_global(p100): return 22
+    if ipaddress_ipv4_is_global(p10): return 23
+    if not ipaddress_ipv4_is_multicast(ipaddress_ipv4_parse("224.0.0.1").value): return 24
+    if not ipaddress_ipv4_is_link_local(ipaddress_ipv4_parse("169.254.1.1").value): return 25
+    if not ipaddress_ipv4_is_reserved(ipaddress_ipv4_parse("240.0.0.1").value): return 26
+    if not ipaddress_ipv4_is_unspecified(0): return 27
+    if ipaddress_ipv4_reverse_pointer(p127) != "1.0.0.127.in-addr.arpa": return 28
+    if ipaddress_ipv4_str(ipaddress_ipv4_netmask(24)) != "255.255.255.0": return 29
+    if ipaddress_ipv4_str(ipaddress_ipv4_hostmask(24)) != "0.0.0.255": return 30
+    if ipaddress_ipv4_netmask(0) != 0: return 31
+    if ipaddress_ipv4_netmask(32) != -1: return 32
+    int net = ipaddress_ipv4_parse("192.0.2.130").value
+    if ipaddress_ipv4_str(ipaddress_ipv4_network(net, 24)) != "192.0.2.0": return 33
+    if ipaddress_ipv4_str(ipaddress_ipv4_broadcast(net, 24)) != "192.0.2.255": return 34
+    if ipaddress_ipv4_netmask_prefix("24") != 24: return 35
+    if ipaddress_ipv4_netmask_prefix("255.255.255.0") != 24: return 36
+    if ipaddress_ipv4_netmask_prefix("0.0.0.255") != 24: return 37
+    if ipaddress_ipv4_netmask_prefix("255.0.255.0") != -1: return 38
+    if ipaddress_ipv4_netmask_prefix("33") != -1: return 39
+    if ipaddress_ipv4_prefix_from_netmask(-1) != 32: return 40
+    if ipaddress_ipv4_prefix_from_netmask(0) != 0: return 41
+
+    IpV6Result v1 = ipaddress_ipv6_parse("2001:db8::1")
+    if not v1.ok or ipaddress_ipv6_str(v1.words) != "2001:db8::1": return 42
+    IpV6Result v2 = ipaddress_ipv6_parse("::1")
+    if not v2.ok or ipaddress_ipv6_str(v2.words) != "::1": return 43
+    IpV6Result v3 = ipaddress_ipv6_parse("::")
+    if not v3.ok or ipaddress_ipv6_str(v3.words) != "::": return 44
+    IpV6Result v4 = ipaddress_ipv6_parse("fe80::1%eth0")
+    if not v4.ok or v4.scope != "eth0": return 45
+    IpV6Result v5 = ipaddress_ipv6_parse("::ffff:192.168.0.1")
+    if not v5.ok or ipaddress_ipv6_str(v5.words) != "::ffff:192.168.0.1": return 46
+    IpV6Result v6 = ipaddress_ipv6_parse("2001:0db8:0000:0000:0000:0000:0000:0001")
+    if not v6.ok or ipaddress_ipv6_str(v6.words) != "2001:db8::1": return 47
+    IpV6Result v7 = ipaddress_ipv6_parse("1:2:3:4:5:6:7:8")
+    if not v7.ok or ipaddress_ipv6_str(v7.words) != "1:2:3:4:5:6:7:8": return 48
+    IpV6Result v8 = ipaddress_ipv6_parse("1::2:3:4:5:6:7")
+    if not v8.ok or ipaddress_ipv6_str(v8.words) != "1:0:2:3:4:5:6:7": return 49
+    if ipaddress_ipv6_exploded(v1.words) != "2001:0db8:0000:0000:0000:0000:0000:0001": return 50
+    if ipaddress_ipv6_parse(":::").ok: return 51
+    if ipaddress_ipv6_parse("1:2:3:4:5:6:7:8:9").ok: return 52
+    if ipaddress_ipv6_parse("1:2:3:4:5:6:7").ok: return 53
+    if ipaddress_ipv6_parse("1::2::3").ok: return 54
+    if ipaddress_ipv6_parse(":1").ok: return 55
+    if ipaddress_ipv6_parse("1:").ok: return 56
+    if ipaddress_ipv6_parse("gggg::").ok: return 57
+    if ipaddress_ipv6_parse("12345::").ok: return 58
+    if ipaddress_ipv6_parse("::ffff:1.2.3.256").ok: return 59
+    if ipaddress_ipv6_parse("1::2::3").error != "At most one '::' permitted": return 60
+    IpV6Result unspec = ipaddress_ipv6_parse("::")
+    if not ipaddress_ipv6_is_unspecified(unspec.words): return 61
+    IpV6Result lo = ipaddress_ipv6_parse("::1")
+    if not ipaddress_ipv6_is_loopback(lo.words): return 62
+    IpV6Result mc = ipaddress_ipv6_parse("ff02::1")
+    if not ipaddress_ipv6_is_multicast(mc.words): return 63
+    if ipaddress_ipv6_is_private(mc.words): return 64
+    IpV6Result ll = ipaddress_ipv6_parse("fe80::1")
+    if not ipaddress_ipv6_is_link_local(ll.words): return 65
+    if not ipaddress_ipv6_is_private(ll.words): return 66
+    IpV6Result sl = ipaddress_ipv6_parse("fec0::1")
+    if not ipaddress_ipv6_is_site_local(sl.words): return 67
+    if ipaddress_ipv6_is_private(sl.words): return 68
+    IpV6Result ul = ipaddress_ipv6_parse("fc00::1")
+    if not ipaddress_ipv6_is_private(ul.words): return 69
+    IpV6Result doc = ipaddress_ipv6_parse("2001:db8::1")
+    if not ipaddress_ipv6_is_private(doc.words): return 70
+    IpV6Result six = ipaddress_ipv6_parse("2002::1")
+    if not ipaddress_ipv6_is_private(six.words): return 71
+    IpV6Result mapped_public = ipaddress_ipv6_parse("::ffff:8.8.8.8")
+    if ipaddress_ipv6_is_private(mapped_public.words): return 72
+    IpV6Result mapped_priv = ipaddress_ipv6_parse("::ffff:192.168.0.1")
+    if not ipaddress_ipv6_is_private(mapped_priv.words): return 73
+    IpV6Result discard = ipaddress_ipv6_parse("100::1")
+    if not ipaddress_ipv6_is_reserved(discard.words): return 74
+    if not ipaddress_ipv6_is_reserved(unspec.words): return 75
+    if ipaddress_ipv6_is_reserved(ll.words): return 76
+    if not ipaddress_ipv6_is_global(mapped_public.words): return 77
+    IpV6Result netv6 = ipaddress_ipv6_parse("2001:db8::1")
+    if ipaddress_ipv6_str(ipaddress_ipv6_network(netv6.words, 32)) != "2001:db8::": return 78
+    if ipaddress_ipv6_str(ipaddress_ipv6_broadcast(netv6.words, 32)) != "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff": return 79
+    if ipaddress_ipv6_str(ipaddress_ipv6_broadcast(netv6.words, 64)) != "2001:db8::ffff:ffff:ffff:ffff": return 80
+    if ipaddress_ipv6_str(ipaddress_ipv6_broadcast(netv6.words, 0)) != "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff": return 81
+    array[int] mask48 = ipaddress_ipv6_netmask(48)
+    if ipaddress_ipv6_prefix_from_netmask(mask48) != 48: return 82
+    array[int] badmask = [65535, 0, 65535, 0, 0, 0, 0, 0]
+    if ipaddress_ipv6_prefix_from_netmask(badmask) != -1: return 83
+    if ipaddress_ipv6_to_ipv4(mapped_priv.words) != ipaddress_ipv4_parse("192.168.0.1").value: return 84
+    IpV6Result fromv4 = ipaddress_ipv6_parse(ipaddress_ipv6_str(ipaddress_ipv6_from_ipv4(ipaddress_ipv4_parse("10.1.2.3").value)))
+    if not fromv4.ok or not ipaddress_ipv6_is_ipv4_mapped(fromv4.words): return 85
+    printl("ipaddress ok")
+    return 0

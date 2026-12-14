@@ -1,0 +1,38 @@
+import ijr::sched
+
+func main() -> int:
+    array[int] log
+    Scheduler s
+    s.now = 100
+    int a = s.enterabs(30, 1, |x| log.push_back(x), 1)
+    int b = s.enterabs(10, 2, |x| log.push_back(x), 2)
+    int c = s.enterabs(10, 1, |x| log.push_back(x), 3)
+    if s.empty(): return 1
+    if s.peek_time() != 10: return 2
+    int next = s.run(5)
+    if next != 10: return 3
+    if log.size() != 0: return 4
+    next = s.run(10)
+    if log.size() != 2 or log[0] != 3 or log[1] != 2: return 5
+    if next != 30: return 6
+    int d = s.enter(5, 0, |x| log.push_back(x), 4)
+    next = s.run(15)
+    if log.size() != 3 or log[2] != 4: return 7
+    if next != 30: return 8
+    if not s.cancel(a): return 9
+    if s.cancel(999): return 10
+    if not s.empty(): return 11
+    array[int] ids = s.queue()
+    if ids.size() != 0: return 12
+    ` same time and priority: insertion order via the sequence number
+    array[int] order
+    Scheduler s2
+    s2.enterabs(5, 0, |x| order.push_back(x), 10)
+    s2.enterabs(5, 0, |x| order.push_back(x), 20)
+    s2.enterabs(5, 0, |x| order.push_back(x), 30)
+    array[int] q = s2.queue()
+    if q.size() != 3 or q[0] != 0 or q[1] != 1 or q[2] != 2: return 13
+    s2.run(5)
+    if order.size() != 3 or order[0] != 10 or order[1] != 20 or order[2] != 30: return 14
+    printl("sched ok")
+    return 0

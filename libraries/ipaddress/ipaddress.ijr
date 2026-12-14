@@ -1,0 +1,486 @@
+` ijr::ipaddress - IPv4/IPv6 address manipulation, ported from Python 3.14's
+` ipaddress.  IPv4 addresses are 32-bit ints (int wraps two's-complement, so
+` 192.0.2.1 is negative when read as a signed int - the helpers mask it).
+` IPv6 addresses are arrays of 8 hextets (each 0..0xffff), since Ijr++ ints
+` are 32-bit.  Parsers return result classes instead of raising.
+` Not ported: interfaces, network iteration, address collapsing, formatting
+` mini-language, prefix-length netmask strings of IPv6.
+
+` ---- shared helpers ----
+
+func ipaddress_hex(int(n)) -> str:
+    str digits = "0123456789abcdef"
+    if n == 0:
+        return "0"
+    str r = ""
+    while n > 0:
+        r = digits.substr(n & 15, 1) + r
+        n = n >> 4
+    return r
+
+func ipaddress_hexval(str(c)) -> int:
+    if c.size() != 1:
+        return -1
+    int code = c[0]
+    if code >= 48 and code <= 57:
+        return code - 48
+    if code >= 97 and code <= 102:
+        return code - 87
+    if code >= 65 and code <= 70:
+        return code - 55
+    return -1
+
+func ipaddress_join(array[str](parts), str(sep)) -> str:
+    str r = ""
+    for (int i = 0; i < parts.size(); i++):
+        if i > 0:
+            r += sep
+        r += parts[i]
+    return r
+
+` Split at most maxparts pieces (like str.split(sep, maxsplit=maxparts-1)).
+func ipaddress_split_max(str(s), str(sep), int(maxparts)) -> array[str]:
+    array[str] parts
+    int start = 0
+    while parts.size() + 1 < maxparts:
+        int at = s.find(sep, start)
+        if at == -1:
+            break
+        parts.push_back(s.substr(start, at - start))
+        start = at + sep.size()
+    parts.push_back(s.substr(start))
+    return parts
+
+` ---- IPv4 ----
+
+class IpV4Result():
+    Public bool ok = false
+    Public int value = 0
+    Public str error = ""
+
+` Decimal octet 0..255, or -1 (no sign, no leading zeros, at most 3 digits).
+func ipaddress_octet(str(s)) -> int:
+    if s.size() == 0 or s.size() > 3:
+        return -1
+    for (int i = 0; i < s.size(); i++):
+        int code = s[i]
+        if code < 48 or code > 57:
+            return -1
+    if s != "0" and s.substr(0, 1) == "0":
+        return -1
+    int n = 0
+    for (int i = 0; i < s.size(); i++):
+        n = n * 10 + (s[i] - 48)
+    if n > 255:
+        return -1
+    return n
+
+func ipaddress_ipv4_parse(str(s)) -> IpV4Result:
+    IpV4Result r
+    if s.size() == 0:
+        r.error = "Address cannot be empty"
+        return r
+    if s.find("/") != -1:
+        r.error = "Unexpected '/' in address"
+        return r
+    array[str] octets = ipaddress_split_max(s, ".", 5)
+    if octets.size() != 4:
+        r.error = "Expected 4 octets"
+        return r
+    int a = 0
+    for o in octets:
+        int v = ipaddress_octet(o)
+        if v < 0:
+            r.error = "Invalid octet: " + o
+            return r
+        a = (a << 8) | v
+    r.ok = true
+    r.value = a
+    return r
+
+` Dotted-quad text for a 32-bit address.
+func ipaddress_ipv4_str(int(a)) -> str:
+    str r = ""
+    for (int i = 3; i >= 0; i--):
+        if r.size() > 0:
+            r += "."
+        r += str((a >> (i * 8)) & 255)
+    return r
+
+func ipaddress_ipv4_valid(str(s)) -> bool:
+    return ipaddress_ipv4_parse(s).ok
+
+` Netmask with the top prefix bits set.
+func ipaddress_ipv4_netmask(int(prefix)) -> int:
+    if prefix <= 0:
+        return 0
+    if prefix >= 32:
+        return -1
+    return -1 << (32 - prefix)
+
+func ipaddress_ipv4_hostmask(int(prefix)) -> int:
+    return ~ipaddress_ipv4_netmask(prefix)
+
+` Number of leading one bits if mask is a valid netmask, else -1.
+func ipaddress_ipv4_prefix_from_netmask(int(mask)) -> int:
+    int p = 0
+    while p < 32 and ((mask >> (31 - p)) & 1) == 1:
+        p += 1
+    if mask == ipaddress_ipv4_netmask(p):
+        return p
+    return -1
+
+` Prefix from "24", a netmask ("255.255.255.0") or a hostmask
+` ("0.0.0.255"); -1 when invalid.
+func ipaddress_ipv4_netmask_prefix(str(s)) -> int:
+    bool digits = s.size() > 0
+    for (int i = 0; i < s.size(); i++):
+        int code = s[i]
+        if code < 48 or code > 57:
+            digits = false
+    if digits:
+        int p = 0
+        for (int i = 0; i < s.size(); i++):
+            p = p * 10 + (s[i] - 48)
+        return (p >= 0 and p <= 32) ? p : -1
+    IpV4Result r = ipaddress_ipv4_parse(s)
+    if not r.ok:
+        return -1
+    int p = ipaddress_ipv4_prefix_from_netmask(r.value)
+    if p >= 0:
+        return p
+    return ipaddress_ipv4_prefix_from_netmask(~r.value)
+
+func ipaddress_ipv4_in(int(a), int(net), int(prefix)) -> bool:
+    int mask = ipaddress_ipv4_netmask(prefix)
+    return (a & mask) == (net & mask)
+
+func ipaddress_ipv4_network(int(a), int(prefix)) -> int:
+    return a & ipaddress_ipv4_netmask(prefix)
+
+func ipaddress_ipv4_broadcast(int(a), int(prefix)) -> int:
+    return ipaddress_ipv4_network(a, prefix) | ipaddress_ipv4_hostmask(prefix)
+
+func ipaddress_ipv4_is_unspecified(int(a)) -> bool:
+    return a == 0
+
+func ipaddress_ipv4_is_loopback(int(a)) -> bool:
+    return ipaddress_ipv4_in(a, ipaddress_ipv4_parse("127.0.0.0").value, 8)
+
+func ipaddress_ipv4_is_multicast(int(a)) -> bool:
+    return ipaddress_ipv4_in(a, ipaddress_ipv4_parse("224.0.0.0").value, 4)
+
+func ipaddress_ipv4_is_link_local(int(a)) -> bool:
+    return ipaddress_ipv4_in(a, ipaddress_ipv4_parse("169.254.0.0").value, 16)
+
+func ipaddress_ipv4_is_reserved(int(a)) -> bool:
+    return ipaddress_ipv4_in(a, ipaddress_ipv4_parse("240.0.0.0").value, 4)
+
+` Not globally reachable, per the IANA IPv4 special-purpose registry.
+func ipaddress_ipv4_is_private(int(a)) -> bool:
+    bool inside = ipaddress_ipv4_in(a, ipaddress_ipv4_parse("0.0.0.0").value, 8)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("10.0.0.0").value, 8)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("127.0.0.0").value, 8)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("169.254.0.0").value, 16)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("172.16.0.0").value, 12)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("192.0.0.0").value, 24)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("192.0.0.170").value, 31)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("192.0.2.0").value, 24)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("192.168.0.0").value, 16)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("198.18.0.0").value, 15)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("198.51.100.0").value, 24)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("203.0.113.0").value, 24)
+    inside = inside or ipaddress_ipv4_in(a, ipaddress_ipv4_parse("240.0.0.0").value, 4)
+    inside = inside or a == ipaddress_ipv4_parse("255.255.255.255").value
+    if not inside:
+        return false
+    if a == ipaddress_ipv4_parse("192.0.0.9").value:
+        return false
+    if a == ipaddress_ipv4_parse("192.0.0.10").value:
+        return false
+    return true
+
+func ipaddress_ipv4_is_global(int(a)) -> bool:
+    if ipaddress_ipv4_in(a, ipaddress_ipv4_parse("100.64.0.0").value, 10):
+        return false
+    return not ipaddress_ipv4_is_private(a)
+
+func ipaddress_ipv4_reverse_pointer(int(a) ) -> str:
+    array[str] parts = ipaddress_split_max(ipaddress_ipv4_str(a), ".", 5)
+    str r = ""
+    for (int i = parts.size() - 1; i >= 0; i--):
+        if r.size() > 0:
+            r += "."
+        r += parts[i]
+    return r + ".in-addr.arpa"
+
+` ---- IPv6 ----
+
+class IpV6Result():
+    Public bool ok = false
+    Public str error = ""
+    Public str scope = ""
+    Public array[int] words
+
+` One hextet "0".."ffff", or -1.
+func ipaddress_hextet(str(h)) -> int:
+    if h.size() == 0 or h.size() > 4:
+        return -1
+    int n = 0
+    for (int i = 0; i < h.size(); i++):
+        int v = ipaddress_hexval(h.substr(i, 1))
+        if v < 0:
+            return -1
+        n = n * 16 + v
+    return n
+
+func ipaddress_ipv6_parse(str(s)) -> IpV6Result:
+    IpV6Result r
+    if s.size() == 0:
+        r.error = "Address cannot be empty"
+        return r
+    if s.size() > 45:
+        r.error = "At most 45 characters expected"
+        return r
+    if s.find("/") != -1:
+        r.error = "Unexpected '/' in address"
+        return r
+    str addr = s
+    int pct = s.find("%")
+    if pct != -1:
+        r.scope = s.substr(pct + 1)
+        addr = s.substr(0, pct)
+        if r.scope.size() == 0 or r.scope.find("%") != -1:
+            r.error = "Invalid IPv6 address"
+            return r
+    array[str] parts = ipaddress_split_max(addr, ":", 10)
+    if parts.size() < 3:
+        r.error = "At least 3 parts expected"
+        return r
+    if parts[parts.size() - 1].find(".") != -1:
+        IpV4Result v4 = ipaddress_ipv4_parse(parts[parts.size() - 1])
+        if not v4.ok:
+            r.error = v4.error + " in IPv6 address"
+            return r
+        parts.pop_back()
+        int hi = (v4.value >> 16) & 65535
+        int lo = v4.value & 65535
+        parts.push_back(ipaddress_hex(hi))
+        parts.push_back(ipaddress_hex(lo))
+    if parts.size() > 9:
+        r.error = "At most 8 colons permitted"
+        return r
+    int skip_index = -1
+    for (int i = 1; i < parts.size() - 1; i++):
+        if parts[i].size() == 0:
+            if skip_index != -1:
+                r.error = "At most one '::' permitted"
+                return r
+            skip_index = i
+    int parts_hi = 0
+    int parts_lo = 0
+    int parts_skipped = 0
+    if skip_index != -1:
+        parts_hi = skip_index
+        parts_lo = parts.size() - skip_index - 1
+        if parts[0].size() == 0:
+            parts_hi -= 1
+            if parts_hi > 0:
+                r.error = "Leading ':' only permitted as part of '::'"
+                return r
+        if parts[parts.size() - 1].size() == 0:
+            parts_lo -= 1
+            if parts_lo > 0:
+                r.error = "Trailing ':' only permitted as part of '::'"
+                return r
+        parts_skipped = 8 - (parts_hi + parts_lo)
+        if parts_skipped < 1:
+            r.error = "Expected at most 7 other parts with '::'"
+            return r
+    else:
+        if parts.size() != 8:
+            r.error = "Exactly 8 parts expected without '::'"
+            return r
+        if parts[0].size() == 0:
+            r.error = "Leading ':' only permitted as part of '::'"
+            return r
+        if parts[parts.size() - 1].size() == 0:
+            r.error = "Trailing ':' only permitted as part of '::'"
+            return r
+        parts_hi = parts.size()
+        parts_lo = 0
+        parts_skipped = 0
+    array[int] words
+    for (int i = 0; i < parts_hi; i++):
+        int w = ipaddress_hextet(parts[i])
+        if w < 0:
+            r.error = "Only hex digits permitted in hextet"
+            return r
+        words.push_back(w)
+    for (int i = 0; i < parts_skipped; i++):
+        words.push_back(0)
+    for (int i = parts.size() - parts_lo; i < parts.size(); i++):
+        int w = ipaddress_hextet(parts[i])
+        if w < 0:
+            r.error = "Only hex digits permitted in hextet"
+            return r
+        words.push_back(w)
+    if words.size() != 8:
+        r.error = "Malformed IPv6 address"
+        return r
+    r.words = words
+    r.ok = true
+    return r
+
+` Compressed text form (RFC 5952 style, longest zero run as "::").
+func ipaddress_ipv6_str(array[int](words)) -> str:
+    if ipaddress_ipv6_is_ipv4_mapped(words):
+        return "::ffff:" + ipaddress_ipv4_str(ipaddress_ipv6_to_ipv4(words))
+    array[str] hexes
+    for w in words:
+        hexes.push_back(ipaddress_hex(w))
+    int best_start = -1
+    int best_len = 0
+    int cur_start = -1
+    int cur_len = 0
+    for (int i = 0; i < words.size(); i++):
+        if words[i] == 0:
+            cur_len += 1
+            if cur_start == -1:
+                cur_start = i
+            if cur_len > best_len:
+                best_len = cur_len
+                best_start = cur_start
+        else:
+            cur_len = 0
+            cur_start = -1
+    if best_len < 2:
+        return ipaddress_join(hexes, ":")
+    array[str] head
+    array[str] tail
+    for (int i = 0; i < best_start; i++):
+        head.push_back(hexes[i])
+    for (int i = best_start + best_len; i < words.size(); i++):
+        tail.push_back(hexes[i])
+    return ipaddress_join(head, ":") + "::" + ipaddress_join(tail, ":")
+
+` Full 4-digit-per-hextet form.
+func ipaddress_ipv6_exploded(array[int](words)) -> str:
+    array[str] parts
+    for w in words:
+        str h = ipaddress_hex(w)
+        while h.size() < 4:
+            h = "0" + h
+        parts.push_back(h)
+    return ipaddress_join(parts, ":")
+
+func ipaddress_ipv6_netmask(int(prefix)) -> array[int]:
+    array[int] mask
+    for (int i = 0; i < 8; i++):
+        int bits = prefix - i * 16
+        if bits >= 16:
+            mask.push_back(65535)
+        else if bits <= 0:
+            mask.push_back(0)
+        else:
+            mask.push_back((65535 << (16 - bits)) & 65535)
+    return mask
+
+func ipaddress_ipv6_in(array[int](words), str(net), int(prefix)) -> bool:
+    IpV6Result r = ipaddress_ipv6_parse(net)
+    if not r.ok:
+        return false
+    array[int] mask = ipaddress_ipv6_netmask(prefix)
+    for (int i = 0; i < 8; i++):
+        if (words[i] & mask[i]) != (r.words[i] & mask[i]):
+            return false
+    return true
+
+func ipaddress_ipv6_network(array[int](words), int(prefix)) -> array[int]:
+    array[int] mask = ipaddress_ipv6_netmask(prefix)
+    array[int] r
+    for (int i = 0; i < 8; i++):
+        r.push_back(words[i] & mask[i])
+    return r
+
+func ipaddress_ipv6_broadcast(array[int](words), int(prefix)) -> array[int]:
+    array[int] mask = ipaddress_ipv6_netmask(prefix)
+    array[int] net = ipaddress_ipv6_network(words, prefix)
+    array[int] r
+    for (int i = 0; i < 8; i++):
+        r.push_back(net[i] | ((~mask[i]) & 65535))
+    return r
+
+func ipaddress_ipv6_prefix_from_netmask(array[int](mask)) -> int:
+    int p = 0
+    bool zero_seen = false
+    for (int i = 0; i < 8; i++):
+        for (int b = 15; b >= 0; b--):
+            int bit = (mask[i] >> b) & 1
+            if bit == 0:
+                zero_seen = true
+            else if zero_seen:
+                return -1
+            else:
+                p += 1
+    return p
+
+func ipaddress_ipv6_is_unspecified(array[int](words)) -> bool:
+    return ipaddress_ipv6_in(words, "::", 128)
+
+func ipaddress_ipv6_is_loopback(array[int](words)) -> bool:
+    return ipaddress_ipv6_in(words, "::1", 128)
+
+func ipaddress_ipv6_is_multicast(array[int](words)) -> bool:
+    return ipaddress_ipv6_in(words, "ff00::", 8)
+
+func ipaddress_ipv6_is_link_local(array[int](words)) -> bool:
+    return ipaddress_ipv6_in(words, "fe80::", 10)
+
+func ipaddress_ipv6_is_site_local(array[int](words)) -> bool:
+    return ipaddress_ipv6_in(words, "fec0::", 10)
+
+func ipaddress_ipv6_is_ipv4_mapped(array[int](words)) -> bool:
+    for (int i = 0; i < 5; i++):
+        if words[i] != 0:
+            return false
+    return words[5] == 65535
+
+` The IPv4 address inside an IPv4-mapped IPv6 address.
+func ipaddress_ipv6_to_ipv4(array[int](words)) -> int:
+    return ((words[6] & 65535) << 16) | (words[7] & 65535)
+
+func ipaddress_ipv6_from_ipv4(int(a)) -> array[int]:
+    array[int] r = [0, 0, 0, 0, 0, 65535, (a >> 16) & 65535, a & 65535]
+    return r
+
+` Not globally reachable, per the IANA IPv6 special-purpose registry
+` (the well-known entries of Python's table).
+func ipaddress_ipv6_is_private(array[int](words)) -> bool:
+    if ipaddress_ipv6_is_ipv4_mapped(words):
+        return ipaddress_ipv4_is_private(ipaddress_ipv6_to_ipv4(words))
+    array[str] nets = ["::1", "::", "64:ff9b:1::", "100::", "2001::", "2001:db8::", "2002::", "3fff::", "fc00::", "fe80::"]
+    array[int] prefixes = [128, 128, 48, 64, 23, 32, 16, 20, 7, 10]
+    bool inside = false
+    for (int i = 0; i < nets.size(); i++):
+        if ipaddress_ipv6_in(words, nets[i], prefixes[i]):
+            inside = true
+    if not inside:
+        return false
+    array[str] excepts = ["2001:1::1", "2001:1::2", "2001:3::", "2001:4:112::", "2001:20::", "2001:30::"]
+    array[int] except_prefixes = [128, 128, 32, 48, 28, 28]
+    for (int i = 0; i < excepts.size(); i++):
+        if ipaddress_ipv6_in(words, excepts[i], except_prefixes[i]):
+            return false
+    return true
+
+func ipaddress_ipv6_is_global(array[int](words)) -> bool:
+    return not ipaddress_ipv6_is_private(words)
+
+func ipaddress_ipv6_is_reserved(array[int](words)) -> bool:
+    array[str] nets = ["::", "100::", "200::", "400::", "800::", "1000::", "4000::", "6000::", "8000::", "a000::", "c000::", "e000::", "f000::", "f800::", "fe00::"]
+    array[int] prefixes = [8, 8, 7, 6, 5, 4, 3, 3, 3, 3, 3, 4, 5, 6, 9]
+    for (int i = 0; i < nets.size(); i++):
+        if ipaddress_ipv6_in(words, nets[i], prefixes[i]):
+            return true
+    return false

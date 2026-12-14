@@ -1,0 +1,44 @@
+import ijr::reprlib
+
+func main() -> int:
+    Repr r
+    if r.repr_str("hello") != "'hello'": return 1
+    str x31 = ""
+    for (int i = 0; i < 31; i++):
+        x31 += "x"
+    if r.repr_str(x31) != "'xxxxxxxxxxxx...xxxxxxxxxxxxx'": return 2
+    str x40 = ""
+    for (int i = 0; i < 40; i++):
+        x40 += "x"
+    if r.repr_str(x40) != "'xxxxxxxxxxxx...xxxxxxxxxxxxx'": return 3
+    if r.repr_str("a'b") != "\"a'b\"": return 4
+    if r.repr_str("a\"b") != "'a\"b'": return 5
+    if r.repr_str("a\nb\tc") != "'a\\nb\\tc'": return 6
+    array[int] nums = [0, 1, 2, 3, 4, 5, 6, 7]
+    if r.repr_int_list(nums, r.maxlevel) != "[0, 1, 2, 3, 4, 5, ...]": return 7
+    array[int] empty
+    if r.repr_int_list(empty, r.maxlevel) != "[]": return 8
+    array[str] ab = ["a", "b"]
+    if r.repr_str_list(ab, r.maxlevel) != "['a', 'b']": return 9
+    array[str] abcdefg = ["a", "b", "c", "d", "e", "f", "g"]
+    if r.repr_str_list(abcdefg, r.maxlevel) != "['a', 'b', 'c', 'd', 'e', 'f', ...]": return 10
+    Repr r2
+    r2.maxlong = 8
+    if r2.repr_int(123456789) != "12...789": return 11
+    if r2.repr_int(-123456789) != "-1...789": return 12
+    Repr r3
+    r3.use_indent = true
+    r3.indent = "  "
+    array[int] three = [1, 2, 3]
+    if r3.repr_int_list(three, r3.maxlevel) != "[\n  1,\n  2,\n  3,\n]": return 13
+    Repr r4
+    r4.maxstring = 10
+    if r4.repr_str("abcdefghijklmnop") != "'ab...nop'": return 14
+    if reprlib_repr_str("hi") != "'hi'": return 15
+    if reprlib_repr_int(42) != "42": return 16
+    array[str] nested_a = ["a", "b"]
+    array[str] nested_b = ["c"]
+    array[array[str]] nested = [nested_a, nested_b]
+    if r.repr_str_nested(nested, r.maxlevel) != "[['a', 'b'], ['c']]": return 17
+    printl("reprlib ok")
+    return 0

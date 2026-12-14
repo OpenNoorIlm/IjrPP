@@ -1,0 +1,215 @@
+` ijr::posixpath - POSIX pathname manipulation, ported from Python 3.14's
+` posixpath.  The pure string operations are ported; functions that touch the
+` filesystem or environment (exists, stat, realpath, expanduser, expandvars,
+` abspath, ...) are not.
+` Splitting functions return small classes instead of Python tuples: tuple
+` returns do not survive a library import in Ijr++ yet.
+
+class PosixPath():
+    Public static str curdir = "."
+    Public static str pardir = ".."
+    Public static str extsep = "."
+    Public static str sep = "/"
+    Public static str pathsep = ":"
+    Public static str defpath = "/bin:/usr/bin"
+    Public static str altsep = ""
+    Public static str devnull = "/dev/null"
+
+` First/second parts of a split: (head, tail) or (root, ext) or (drive, path).
+class PosixPathPair():
+    Public str first = ""
+    Public str second = ""
+
+class PosixPathSplitRoot():
+    Public str drive = ""
+    Public str root = ""
+    Public str tail = ""
+
+` s[i], or "" when out of range.
+func posixpath_at(str(s), int(i)) -> str:
+    if i < 0 or i >= s.size():
+        return ""
+    return s.substr(i, 1)
+
+func posixpath_repeat(str(s), int(n)) -> str:
+    str r = ""
+    for (int i = 0; i < n; i++):
+        r += s
+    return r
+
+func posixpath_strip_trailing(str(s), str(c)) -> str:
+    int n = s.size()
+    while n > 0 and s.substr(n - 1, 1) == c:
+        n -= 1
+    return s.substr(0, n)
+
+` Split s on every sep, keeping empty parts (like Python's str.split).
+func posixpath_splitall(str(s), str(sep)) -> array[str]:
+    array[str] parts
+    int start = 0
+    int at = s.find(sep, start)
+    while at != -1:
+        parts.push_back(s.substr(start, at - start))
+        start = at + sep.size()
+        at = s.find(sep, start)
+    parts.push_back(s.substr(start))
+    return parts
+
+func posixpath_join_parts(array[str](parts), str(sep)) -> str:
+    str r = ""
+    for (int i = 0; i < parts.size(); i++):
+        if i > 0:
+            r += sep
+        r += parts[i]
+    return r
+
+` Lexicographic comparison of two string arrays.
+func posixpath_cmp(array[str](a), array[str](b)) -> int:
+    int n = a.size() < b.size() ? a.size() : b.size()
+    for (int i = 0; i < n; i++):
+        if a[i] < b[i]:
+            return -1
+        if a[i] > b[i]:
+            return 1
+    if a.size() < b.size():
+        return -1
+    if a.size() > b.size():
+        return 1
+    return 0
+
+func posixpath_normcase(str(s)) -> str:
+    return s
+
+func posixpath_isabs(str(s)) -> bool:
+    return posixpath_at(s, 0) == "/"
+
+` Join two or more pathname components (absolute components reset the path).
+func posixpath_join(str(a), str(rest)...) -> str:
+    str path = a
+    for b in rest:
+        if posixpath_at(b, 0) == "/" or path.size() == 0:
+            path = b
+        else if posixpath_at(path, path.size() - 1) == "/":
+            path += b
+        else:
+            path += "/" + b
+    return path
+
+` (head, tail): tail is everything after the last slash.
+func posixpath_split(str(p)) -> PosixPathPair:
+    PosixPathPair r
+    int i = p.rfind("/") + 1
+    r.first = p.substr(0, i)
+    r.second = p.substr(i)
+    if r.first.size() > 0 and r.first != posixpath_repeat("/", r.first.size()):
+        r.first = posixpath_strip_trailing(r.first, "/")
+    return r
+
+` (root, ext): ext starts at the last dot of the last component.
+func posixpath_splitext(str(p)) -> PosixPathPair:
+    PosixPathPair r
+    int sep_index = p.rfind("/")
+    int dot_index = p.rfind(".")
+    r.first = p
+    r.second = ""
+    if dot_index > sep_index:
+        int filename_index = sep_index + 1
+        while filename_index < dot_index:
+            if posixpath_at(p, filename_index) != ".":
+                r.first = p.substr(0, dot_index)
+                r.second = p.substr(dot_index)
+                return r
+            filename_index += 1
+    return r
+
+` (drive, path): POSIX has no drive, so it is always empty.
+func posixpath_splitdrive(str(p)) -> PosixPathPair:
+    PosixPathPair r
+    r.first = ""
+    r.second = p
+    return r
+
+` (drive, root, tail): split a pathname into drive, root and the rest.
+func posixpath_splitroot(str(p)) -> PosixPathSplitRoot:
+    PosixPathSplitRoot r
+    r.drive = ""
+    if posixpath_at(p, 0) != "/":
+        r.root = ""
+        r.tail = p
+    else if posixpath_at(p, 1) != "/" or posixpath_at(p, 2) == "/":
+        r.root = "/"
+        r.tail = p.substr(1)
+    else:
+        r.root = p.substr(0, 2)
+        r.tail = p.substr(2)
+    return r
+
+func posixpath_basename(str(p)) -> str:
+    int i = p.rfind("/") + 1
+    return p.substr(i)
+
+func posixpath_dirname(str(p)) -> str:
+    int i = p.rfind("/") + 1
+    str head = p.substr(0, i)
+    if head.size() > 0 and head != posixpath_repeat("/", head.size()):
+        head = posixpath_strip_trailing(head, "/")
+    return head
+
+` Collapse "//", "/./" and "a/../", keeping a leading "//" (POSIX-defined).
+func posixpath_normpath(str(path)) -> str:
+    if path.size() == 0:
+        return "."
+    PosixPathSplitRoot sr = posixpath_splitroot(path)
+    array[str] comps = posixpath_splitall(sr.tail, "/")
+    array[str] new_comps
+    for comp in comps:
+        if comp.size() == 0 or comp == ".":
+            continue
+        if comp != ".." or (sr.root.size() == 0 and new_comps.size() == 0) or (new_comps.size() > 0 and new_comps[new_comps.size() - 1] == ".."):
+            new_comps.push_back(comp)
+        else if new_comps.size() > 0:
+            new_comps.pop_back()
+    str res = sr.root + posixpath_join_parts(new_comps, "/")
+    return res.size() == 0 ? "." : res
+
+` Longest common leading substring of all the paths.
+func posixpath_commonprefix(array[str](xs)) -> str:
+    if xs.size() == 0:
+        return ""
+    str prefix = xs[0]
+    for (int i = 1; i < xs.size(); i++):
+        int j = 0
+        while j < prefix.size() and j < xs[i].size() and prefix.substr(j, 1) == xs[i].substr(j, 1):
+            j += 1
+        prefix = prefix.substr(0, j)
+    return prefix
+
+` Longest common sub-path. Returns "" for an empty input or mixed
+` absolute/relative paths (Python raises ValueError).
+func posixpath_commonpath(array[str](paths)) -> str:
+    if paths.size() == 0:
+        return ""
+    bool abs_first = posixpath_isabs(paths[0])
+    array[array[str]] split_paths
+    for p in paths:
+        if posixpath_isabs(p) != abs_first:
+            return ""
+        array[str] parts
+        for c in posixpath_splitall(p, "/"):
+            if c.size() > 0 and c != ".":
+                parts.push_back(c)
+        split_paths.push_back(parts)
+    array[str] s1 = split_paths[0]
+    array[str] s2 = split_paths[0]
+    for sp in split_paths:
+        if posixpath_cmp(sp, s1) < 0:
+            s1 = sp
+        if posixpath_cmp(sp, s2) > 0:
+            s2 = sp
+    array[str] common
+    for (int i = 0; i < s1.size(); i++):
+        if i >= s2.size() or s1[i] != s2[i]:
+            break
+        common.push_back(s1[i])
+    str prefix = abs_first ? "/" : ""
+    return prefix + posixpath_join_parts(common, "/")

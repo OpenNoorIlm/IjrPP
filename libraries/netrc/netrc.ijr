@@ -1,0 +1,177 @@
+` ijr::netrc - parse .netrc files, ported from Python 3.14's netrc.
+` Works on the text of a .netrc file (no file / permission handling): parse
+` returns a Netrc with ok=false and an error message on syntax errors.
+
+class NetrcEntry():
+    Public str machine = ""
+    Public str login = ""
+    Public str account = ""
+    Public str password = ""
+
+class Netrc():
+    Public array[NetrcEntry] hosts
+    Public array[str] macro_names
+    Public array[str] macro_texts
+    Public bool ok = true
+    Public str error = ""
+    Public int error_line = 0
+
+    ` The entry for a machine name (the last one wins), or an empty entry.
+    Public func host(child: self, str(name)) -> NetrcEntry:
+        for (int i = self.hosts.size() - 1; i >= 0; i--):
+            if self.hosts[i].machine == name:
+                return self.hosts[i]
+        NetrcEntry none
+        return none
+
+    ` (login, account, password) entry for a host, falling back to "default".
+    Public func authenticators(child: self, str(name)) -> NetrcEntry:
+        NetrcEntry e = self.host(name)
+        if e.machine.size() > 0:
+            return e
+        return self.host("default")
+
+func netrc_is_space(str(c)) -> bool:
+    return c == "\n" or c == "\t" or c == "\r" or c == " "
+
+class NetrcLexer():
+    Public str src = ""
+    Public int pos = 0
+    Public int lineno = 1
+    Public str pushed = ""
+    Public bool has_pushed = false
+
+    Public func read_char(child: self) -> str:
+        if self.pos >= self.src.size():
+            return ""
+        str c = self.src.substr(self.pos, 1)
+        self.pos += 1
+        if c == "\n":
+            self.lineno += 1
+        return c
+
+    Public func push_token(child: self, str(t)) -> nothing:
+        self.pushed = t
+        self.has_pushed = true
+
+    Public func get_token(child: self) -> str:
+        if self.has_pushed:
+            self.has_pushed = false
+            return self.pushed
+        str token = ""
+        str ch = self.read_char()
+        while ch.size() > 0:
+            if netrc_is_space(ch):
+                ch = self.read_char()
+                continue
+            if ch == "\"":
+                ch = self.read_char()
+                while ch.size() > 0:
+                    if ch == "\"":
+                        return token
+                    else if ch == "\\":
+                        ch = self.read_char()
+                    token += ch
+                    ch = self.read_char()
+                return token
+            else:
+                if ch == "\\":
+                    ch = self.read_char()
+                token += ch
+                ch = self.read_char()
+                while ch.size() > 0:
+                    if netrc_is_space(ch):
+                        return token
+                    else if ch == "\\":
+                        ch = self.read_char()
+                    token += ch
+                    ch = self.read_char()
+                return token
+        return token
+
+    ` Consume the rest of the current line (like file.readline()).
+    Public func skip_line(child: self) -> nothing:
+        while self.pos < self.src.size():
+            str c = self.src.substr(self.pos, 1)
+            self.pos += 1
+            if c == "\n":
+                return
+
+    ` One whole line including its newline ("" at end of input).
+    Public func readline(child: self) -> str:
+        int start = self.pos
+        while self.pos < self.src.size() and self.src.substr(self.pos, 1) != "\n":
+            self.pos += 1
+        if self.pos < self.src.size():
+            self.pos += 1
+        return self.src.substr(start, self.pos - start)
+
+func netrc_parse(str(text)) -> Netrc:
+    Netrc r
+    NetrcLexer lex
+    lex.src = text
+    while true:
+        int saved_lineno = lex.lineno
+        str tt = lex.get_token()
+        if tt.size() == 0:
+            break
+        else if tt.substr(0, 1) == "#":
+            if lex.lineno == saved_lineno and tt.size() == 1:
+                lex.skip_line()
+            continue
+        str entryname = ""
+        if tt == "machine":
+            entryname = lex.get_token()
+        else if tt == "default":
+            entryname = "default"
+        else if tt == "macdef":
+            entryname = lex.get_token()
+            str macro = ""
+            while true:
+                str line = lex.readline()
+                if line.size() == 0:
+                    r.ok = false
+                    r.error = "Macro definition missing null line terminator."
+                    r.error_line = lex.lineno
+                    return r
+                if line == "\n":
+                    break
+                macro += line
+            r.macro_names.push_back(entryname)
+            r.macro_texts.push_back(macro)
+            continue
+        else:
+            r.ok = false
+            r.error = "bad toplevel token " + tt
+            r.error_line = lex.lineno
+            return r
+        if entryname.size() == 0:
+            r.ok = false
+            r.error = "missing name for " + tt
+            r.error_line = lex.lineno
+            return r
+        NetrcEntry entry
+        entry.machine = entryname
+        while true:
+            int prev_lineno = lex.lineno
+            tt = lex.get_token()
+            if tt.substr(0, 1) == "#":
+                if lex.lineno == prev_lineno:
+                    lex.skip_line()
+                continue
+            if tt.size() == 0 or tt == "machine" or tt == "default" or tt == "macdef":
+                r.hosts.push_back(entry)
+                lex.push_token(tt)
+                break
+            else if tt == "login" or tt == "user":
+                entry.login = lex.get_token()
+            else if tt == "account":
+                entry.account = lex.get_token()
+            else if tt == "password":
+                entry.password = lex.get_token()
+            else:
+                r.ok = false
+                r.error = "bad follower token " + tt
+                r.error_line = lex.lineno
+                return r
+    return r

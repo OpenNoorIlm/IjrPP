@@ -1,0 +1,125 @@
+` ijr::mimetypes - map filename extensions to MIME types, ported from
+` Python 3.14's mimetypes.  A representative subset of the standard table is
+` included; the database class / registry of the original is not.
+
+class MimeTypes():
+    ` types_map: parallel arrays, extension (lowercase) -> type.
+    Public static array[str] exts = [".html", ".htm", ".css", ".txt", ".xml", ".csv", ".md", ".json", ".js", ".mjs", ".pdf", ".zip", ".tar", ".bin", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".bmp", ".tif", ".tiff", ".ppm", ".pgm", ".pbm", ".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg", ".mp4", ".mpeg", ".avi", ".mov", ".mkv", ".ogv", ".webm", ".woff", ".woff2", ".ttf", ".otf", ".eot", ".wasm", ".py", ".c", ".h", ".sh", ".rst", ".yaml", ".yml", ".rtf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".gz", ".7z", ".rar", ".epub", ".deb", ".rpm", ".php", ".vtt", ".srt", ".vcf", ".eml", ".ps", ".eps", ".ai"]
+    Public static array[str] types = ["text/html", "text/html", "text/css", "text/plain", "text/xml", "text/csv", "text/markdown", "application/json", "text/javascript", "text/javascript", "application/pdf", "application/zip", "application/x-tar", "application/octet-stream", "image/png", "image/jpeg", "image/jpeg", "image/gif", "image/svg+xml", "image/webp", "image/vnd.microsoft.icon", "image/bmp", "image/tiff", "image/tiff", "image/x-portable-pixmap", "image/x-portable-graymap", "image/x-portable-bitmap", "audio/mpeg", "audio/vnd.wave", "audio/flac", "audio/aac", "audio/mp4", "audio/ogg", "video/mp4", "video/mpeg", "video/vnd.avi", "video/quicktime", "video/matroska", "video/ogg", "video/webm", "font/woff", "font/woff2", "font/ttf", "font/otf", "application/vnd.ms-fontobject", "application/wasm", "text/x-python", "text/plain", "text/plain", "application/x-sh", "text/x-rst", "application/yaml", "application/yaml", "text/rtf", "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/gzip", "application/x-7z-compressed", "application/vnd.rar", "application/epub+zip", "application/x-debian-package", "application/x-rpm", "application/x-httpd-php", "text/vtt", "text/plain", "text/x-vcard", "message/rfc822", "application/postscript", "application/postscript", "application/postscript"]
+
+    ` common_types: non-standard entries, used when strict is false.
+    Public static array[str] common_exts = [".rtf", ".apk", ".midi", ".mid", ".jpg", ".pict", ".pct", ".pic", ".xul"]
+    Public static array[str] common_types = ["application/rtf", "application/vnd.android.package-archive", "audio/midi", "audio/midi", "image/jpg", "image/pict", "image/pict", "image/pict", "text/xul"]
+
+    ` encodings_map: case-sensitive content-encoding suffixes.
+    Public static array[str] encoding_exts = [".gz", ".Z", ".bz2", ".xz", ".br"]
+    Public static array[str] encoding_names = ["gzip", "compress", "bzip2", "xz", "br"]
+
+    ` suffix_map: extension -> the extension it really stands for.
+    Public static array[str] suffix_exts = [".svgz", ".tgz", ".taz", ".tz", ".tbz2", ".txz"]
+    Public static array[str] suffix_targets = [".svg.gz", ".tar.gz", ".tar.gz", ".tar.gz", ".tar.bz2", ".tar.xz"]
+
+class MimeGuess():
+    Public str type = ""
+    Public str encoding = ""
+
+func mimetypes_index_of(array[str](xs), str(x)) -> int:
+    for (int i = 0; i < xs.size(); i++):
+        if xs[i] == x:
+            return i
+    return -1
+
+func mimetypes_lower(str(s)) -> str:
+    str r = s
+    for (int i = 0; i < r.size(); i++):
+        int c = r[i]
+        if c >= 65 and c <= 90:
+            r[i] = c + 32
+    return r
+
+` Extension (with the dot) of the last path component, or "".
+func mimetypes_ext(str(path)) -> str:
+    int slash = path.rfind("/")
+    int dot = path.rfind(".")
+    if dot > slash:
+        return path.substr(dot)
+    return ""
+
+func mimetypes_base(str(path)) -> str:
+    int slash = path.rfind("/")
+    int dot = path.rfind(".")
+    if dot > slash:
+        return path.substr(0, dot)
+    return path
+
+` (type, encoding) for a URL or filename; "" means unknown.
+func mimetypes_guess_type(str(url), bool(strict = true)) -> MimeGuess:
+    MimeGuess r
+    if url.substr(0, 5) == "data:":
+        int comma = url.find(",")
+        if comma < 0:
+            return r
+        str meta = url.substr(5, comma - 5)
+        int semi = meta.find(";")
+        str t = semi >= 0 ? meta.substr(0, semi) : meta
+        if t.find("=") != -1 or t.find("/") == -1:
+            t = "text/plain"
+        r.type = t
+        return r
+    str path = url
+    int q = path.find("?")
+    int h = path.find("#")
+    int cut = -1
+    if q != -1:
+        cut = q
+    if h != -1 and (cut == -1 or h < cut):
+        cut = h
+    if cut != -1:
+        path = path.substr(0, cut)
+    int scheme = path.find("://")
+    if scheme != -1:
+        path = path.substr(scheme + 3)
+    str ext = mimetypes_ext(path)
+    str base = mimetypes_base(path)
+    int si = mimetypes_index_of(MimeTypes::suffix_exts, mimetypes_lower(ext))
+    while si != -1:
+        str combined = base + MimeTypes::suffix_targets[si]
+        base = mimetypes_base(combined)
+        ext = mimetypes_ext(combined)
+        si = mimetypes_index_of(MimeTypes::suffix_exts, mimetypes_lower(ext))
+    int ei = mimetypes_index_of(MimeTypes::encoding_exts, ext)
+    if ei != -1:
+        r.encoding = MimeTypes::encoding_names[ei]
+        str b2 = base
+        base = mimetypes_base(b2)
+        ext = mimetypes_ext(b2)
+    str lower = mimetypes_lower(ext)
+    int ti = mimetypes_index_of(MimeTypes::exts, lower)
+    if ti != -1:
+        r.type = MimeTypes::types[ti]
+        return r
+    if strict:
+        return r
+    int ci = mimetypes_index_of(MimeTypes::common_exts, lower)
+    if ci != -1:
+        r.type = MimeTypes::common_types[ci]
+    return r
+
+func mimetypes_guess_all_extensions(str(t), bool(strict = true)) -> array[str]:
+    str tl = mimetypes_lower(t)
+    array[str] r
+    for (int i = 0; i < MimeTypes::exts.size(); i++):
+        if MimeTypes::types[i] == tl and mimetypes_index_of(r, MimeTypes::exts[i]) == -1:
+            r.push_back(MimeTypes::exts[i])
+    if not strict:
+        for (int i = 0; i < MimeTypes::common_exts.size(); i++):
+            if MimeTypes::common_types[i] == tl and mimetypes_index_of(r, MimeTypes::common_exts[i]) == -1:
+                r.push_back(MimeTypes::common_exts[i])
+    return r
+
+` The preferred extension for a type, or "" when unknown.
+func mimetypes_guess_extension(str(t), bool(strict = true)) -> str:
+    array[str] xs = mimetypes_guess_all_extensions(t, strict)
+    if xs.size() == 0:
+        return ""
+    return xs[0]

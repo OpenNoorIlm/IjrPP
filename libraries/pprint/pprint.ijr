@@ -1,0 +1,89 @@
+` ijr::pprint - pretty-printing of arrays, ported from the core of
+` Python 3.14's pprint.  Ijr++ has no dynamic object model, so only arrays of
+` strings and ints are ported; the repr dispatch, recursion detection and the
+` long-string wrapping of the original are not.
+
+class PrettyPrinter():
+    Public int indent = 1
+    Public int width = 80
+
+    Public func spaces(child: self, int(n)) -> str:
+        str r = ""
+        for (int i = 0; i < n; i++):
+            r += " "
+        return r
+
+    ` Items already formatted, one per element.
+    Public func format_items(child: self, array[str](reps)) -> str:
+        str single = "["
+        for (int i = 0; i < reps.size(); i++):
+            if i > 0:
+                single += ", "
+            single += reps[i]
+        single += "]"
+        if single.size() <= self.width:
+            return single
+        str res = "["
+        str delim = ""
+        str delimnl = ",\n" + self.spaces(self.indent)
+        for rep in reps:
+            res += delim
+            delim = delimnl
+            res += rep
+        return res + "]"
+
+    Public func pformat_strs(child: self, array[str](xs)) -> str:
+        array[str] reps
+        for x in xs:
+            reps.push_back(pprint_quote(x))
+        return self.format_items(reps)
+
+    Public func pformat_ints(child: self, array[int](xs)) -> str:
+        array[str] reps
+        for x in xs:
+            reps.push_back(str(x))
+        return self.format_items(reps)
+
+func pprint_hex2(int(c)) -> str:
+    str digits = "0123456789abcdef"
+    return digits.substr((c >> 4) & 15, 1) + digits.substr(c & 15, 1)
+
+func pprint_byte(str(s), int(i)) -> int:
+    int c = s[i]
+    return c < 0 ? c + 256 : c
+
+` Python-style quoted repr of a byte string.
+func pprint_quote(str(s)) -> str:
+    str q = "'"
+    if s.find("'") != -1 and s.find("\"") == -1:
+        q = "\""
+    str res = q
+    for (int i = 0; i < s.size(); i++):
+        int c = pprint_byte(s, i)
+        if c == 92:
+            res += "\\\\"
+        else if c == 10:
+            res += "\\n"
+        else if c == 9:
+            res += "\\t"
+        else if c == 13:
+            res += "\\r"
+        else if c == pprint_byte(q, 0):
+            res += "\\" + q
+        else if c >= 32 and c <= 126:
+            res += s.substr(i, 1)
+        else:
+            res += "\\x" + pprint_hex2(c)
+    return res + q
+
+` pformat for an array of strings (defaults: indent 1, width 80).
+func pprint_pformat_strs(array[str](xs), int(width = 80)) -> str:
+    PrettyPrinter p
+    p.width = width
+    return p.pformat_strs(xs)
+
+` pformat for an array of ints (defaults: indent 1, width 80).
+func pprint_pformat_ints(array[int](xs), int(width = 80)) -> str:
+    PrettyPrinter p
+    p.width = width
+    return p.pformat_ints(xs)

@@ -1,0 +1,70 @@
+import ijr::posixpath
+
+func main() -> int:
+    if PosixPath::sep != "/" or PosixPath::curdir != ".": return 1
+    if posixpath_join("a", "b") != "a/b": return 2
+    if posixpath_join("a/", "b") != "a/b": return 3
+    if posixpath_join("a", "/b") != "/b": return 4
+    if posixpath_join("", "b") != "b": return 5
+    if posixpath_join("a", "") != "a/": return 6
+    if posixpath_join("/", "a", "b") != "/a/b": return 7
+    sp1 := posixpath_split("/a/b/c")
+    if sp1.first != "/a/b" or sp1.second != "c": return 8
+    sp2 := posixpath_split("a/b/")
+    if sp2.first != "a/b" or sp2.second != "": return 9
+    sp3 := posixpath_split("a")
+    if sp3.first != "" or sp3.second != "a": return 10
+    sp4 := posixpath_split("///")
+    if sp4.first != "///" or sp4.second != "": return 11
+    sp5 := posixpath_split("//a")
+    if sp5.first != "//" or sp5.second != "a": return 12
+    sp6 := posixpath_split("")
+    if sp6.first != "" or sp6.second != "": return 13
+    se1 := posixpath_splitext("a/b.c")
+    if se1.first != "a/b" or se1.second != ".c": return 14
+    se2 := posixpath_splitext(".c")
+    if se2.first != ".c" or se2.second != "": return 15
+    se3 := posixpath_splitext("a.b/c")
+    if se3.first != "a.b/c" or se3.second != "": return 16
+    se4 := posixpath_splitext("a.")
+    if se4.first != "a" or se4.second != ".": return 17
+    se5 := posixpath_splitext("...")
+    if se5.first != "..." or se5.second != "": return 18
+    se6 := posixpath_splitext("a.tar.gz")
+    if se6.first != "a.tar" or se6.second != ".gz": return 19
+    sd := posixpath_splitdrive("a/b")
+    if sd.first != "" or sd.second != "a/b": return 20
+    sr1 := posixpath_splitroot("/foo")
+    if sr1.drive != "" or sr1.root != "/" or sr1.tail != "foo": return 21
+    sr2 := posixpath_splitroot("//foo")
+    if sr2.drive != "" or sr2.root != "//" or sr2.tail != "foo": return 22
+    sr3 := posixpath_splitroot("///foo")
+    if sr3.drive != "" or sr3.root != "/" or sr3.tail != "//foo": return 23
+    sr4 := posixpath_splitroot("foo")
+    if sr4.drive != "" or sr4.root != "" or sr4.tail != "foo": return 24
+    if posixpath_normpath("a//b/./../c") != "a/c": return 25
+    if posixpath_normpath("") != ".": return 26
+    if posixpath_normpath("//a//b") != "//a/b": return 27
+    if posixpath_normpath("/../a") != "/a": return 28
+    if posixpath_normpath("../../a") != "../../a": return 29
+    if posixpath_normpath("a/..") != ".": return 30
+    if posixpath_normpath("//") != "//": return 31
+    if posixpath_normpath("///") != "/": return 32
+    if posixpath_basename("/a/b") != "b": return 33
+    if posixpath_dirname("/a/b") != "/a": return 34
+    if posixpath_dirname("a") != "": return 35
+    if posixpath_normcase("Ab/C") != "Ab/C": return 36
+    if not posixpath_isabs("/x"): return 37
+    if posixpath_isabs("x"): return 38
+    array[str] cp = ["a/b", "a/c"]
+    if posixpath_commonprefix(cp) != "a/": return 39
+    array[str] cp2 = ["/a", "/b"]
+    if posixpath_commonprefix(cp2) != "/": return 40
+    array[str] cm = ["/a/b", "/a/c"]
+    if posixpath_commonpath(cm) != "/a": return 41
+    array[str] cm2 = ["a/b", "a/c"]
+    if posixpath_commonpath(cm2) != "a": return 42
+    array[str] cm3 = ["/a/b", "a/c"]
+    if posixpath_commonpath(cm3) != "": return 43
+    printl("posixpath ok")
+    return 0

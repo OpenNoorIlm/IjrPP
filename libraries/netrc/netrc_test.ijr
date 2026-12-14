@@ -1,0 +1,32 @@
+import ijr::netrc
+
+func main() -> int:
+    Netrc n = netrc_parse("machine example.com login me password secret\n")
+    if not n.ok: return 1
+    NetrcEntry e = n.authenticators("example.com")
+    if e.login != "me" or e.password != "secret": return 2
+    Netrc d = netrc_parse("default login anon password guest\nmachine other login x password y\n")
+    NetrcEntry de = d.authenticators("missing")
+    if de.machine != "default" or de.login != "anon": return 3
+    Netrc q = netrc_parse("machine \"a b\" login \"user name\" password p\\ q\n")
+    NetrcEntry qe = q.authenticators("a b")
+    if qe.login != "user name" or qe.password != "p q": return 4
+    Netrc c = netrc_parse("# leading comment\nmachine m # trailing\n  login u\n")
+    if not c.ok: return 5
+    if c.authenticators("m").login != "u": return 6
+    Netrc m = netrc_parse("machine m login u\nmacdef init\ncd /\nls\n\n")
+    if not m.ok or m.macro_names.size() != 1 or m.macro_names[0] != "init": return 7
+    if m.macro_texts[0] != "cd /\nls\n": return 8
+    Netrc bad = netrc_parse("bogus x\n")
+    if bad.ok: return 9
+    if bad.error != "bad toplevel token bogus": return 10
+    Netrc p = netrc_parse("machine m login u\n")
+    if p.authenticators("m").password != "": return 11
+    Netrc a = netrc_parse("machine m account acct login u password p\n")
+    if a.authenticators("m").account != "acct": return 12
+    Netrc last = netrc_parse("machine m login first\nmachine m login second\n")
+    if last.authenticators("m").login != "second": return 13
+    Netrc empty = netrc_parse("")
+    if not empty.ok or empty.hosts.size() != 0: return 14
+    printl("netrc ok")
+    return 0

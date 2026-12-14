@@ -1,0 +1,36 @@
+import ijr::mimetypes
+
+func main() -> int:
+    MimeGuess g = mimetypes_guess_type("index.html")
+    if g.type != "text/html" or g.encoding != "": return 1
+    MimeGuess tgz = mimetypes_guess_type("a/b/c.tar.gz")
+    if tgz.type != "application/x-tar" or tgz.encoding != "gzip": return 2
+    MimeGuess tgz2 = mimetypes_guess_type("x.tgz")
+    if tgz2.type != "application/x-tar" or tgz2.encoding != "gzip": return 3
+    MimeGuess svgz = mimetypes_guess_type("x.svgz")
+    if svgz.type != "image/svg+xml" or svgz.encoding != "gzip": return 4
+    MimeGuess unk = mimetypes_guess_type("x.unknown")
+    if unk.type != "" or unk.encoding != "": return 5
+    MimeGuess url = mimetypes_guess_type("http://host/path/a.css?x=1")
+    if url.type != "text/css": return 6
+    MimeGuess durl = mimetypes_guess_type("data:text/plain;base64,SGk=")
+    if durl.type != "text/plain": return 7
+    MimeGuess durl2 = mimetypes_guess_type("data:,hi")
+    if durl2.type != "text/plain": return 8
+    MimeGuess jpg = mimetypes_guess_type("x.JPG")
+    if jpg.type != "image/jpeg": return 9
+    MimeGuess z = mimetypes_guess_type("x.Z")
+    if z.encoding != "compress" or z.type != "": return 10
+    MimeGuess gz = mimetypes_guess_type("x.gz")
+    if gz.encoding != "gzip" or gz.type != "": return 11
+    MimeGuess pict_strict = mimetypes_guess_type("x.pict")
+    if pict_strict.type != "": return 12
+    MimeGuess pict = mimetypes_guess_type("x.pict", false)
+    if pict.type != "image/pict": return 13
+    if mimetypes_guess_extension("text/html") != ".html": return 14
+    array[str] jpegs = mimetypes_guess_all_extensions("image/jpeg")
+    if jpegs.size() != 2 or jpegs[0] != ".jpg" or jpegs[1] != ".jpeg": return 15
+    if mimetypes_guess_extension("no/such") != "": return 16
+    if mimetypes_guess_extension("IMAGE/PNG") != ".png": return 17
+    printl("mimetypes ok")
+    return 0

@@ -1,0 +1,56 @@
+import ijr::operator
+
+func main() -> int:
+    if not operator_lt(1, 2): return 1
+    if not operator_le(2, 2): return 2
+    if not operator_eq(3, 3): return 3
+    if not operator_ne(3, 4): return 4
+    if not operator_ge(4, 4): return 5
+    if not operator_gt(5, 4): return 6
+    str xb = "b"
+    str xa = "a"
+    if operator_lt(xb, xa): return 7
+    if not operator_eq("x", "x"): return 8
+    if operator_not_(true): return 9
+    if not operator_not_(false): return 10
+    if not operator_truth_int(5): return 11
+    if operator_truth_int(0): return 12
+    if not operator_truth_str("a"): return 13
+    if operator_truth_str(""): return 14
+    if operator_abs_int(-7) != 7: return 15
+    if operator_abs_float(-2.5) != 2.5: return 16
+    if operator_add(2, 3) != 5: return 17
+    str sa = "a"
+    str sb = "bc"
+    if operator_add(sa, sb) != "abc": return 18
+    if operator_sub(10, 4) != 6: return 19
+    if operator_mul(6, 7) != 42: return 20
+    if operator_floordiv(17, 5) != 3: return 21
+    if operator_mod(17, 5) != 2: return 22
+    if operator_and(6, 3) != 2: return 23
+    if operator_or(6, 3) != 7: return 24
+    if operator_xor(6, 3) != 5: return 25
+    if operator_lshift(1, 4) != 16: return 26
+    if operator_rshift(16, 4) != 1: return 27
+    if operator_inv(0) != -1: return 28
+    if operator_neg(9) != -9: return 29
+    if operator_pos(-9) != -9: return 30
+    if operator_index(7) != 7: return 31
+    array[int] xs = [10, 20, 30, 20]
+    if not operator_contains(xs, 20): return 32
+    if operator_contains(xs, 99): return 33
+    if operator_count_of(xs, 20) != 2: return 34
+    if operator_index_of(xs, 30) != 2: return 35
+    if operator_index_of(xs, 99) != -1: return 36
+    if operator_getitem(xs, 1) != 20: return 37
+    operator_setitem(xs, 1, 25)
+    if xs[1] != 25: return 38
+    operator_delitem(xs, 1)
+    if xs.size() != 3 or xs[1] != 30: return 39
+    if operator_length_hint(xs) != 3: return 40
+    if operator_concat("foo", "bar") != "foobar": return 41
+    array[str] ss = ["a", "b"]
+    str needle = "b"
+    if not operator_contains(ss, needle): return 42
+    printl("operator ok")
+    return 0

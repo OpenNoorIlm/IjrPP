@@ -1,0 +1,84 @@
+` ijr::sched - a general purpose event scheduler, ported from Python 3.14's
+` sched.  There is no threading and no clock inside: the caller owns `now`
+` (enter() schedules relative to it) and run(now) executes what is due.
+
+class SchedEvent():
+    Public int when = 0
+    Public int priority = 0
+    Public int sequence = 0
+    Public int argument = 0
+    Public func(int) -> nothing action
+
+class Scheduler():
+    Private array[SchedEvent] events
+    Private int sequence = 0
+    Public int now = 0
+
+    Private func before(child: self, SchedEvent(a), SchedEvent(b)) -> bool:
+        if a.when != b.when:
+            return a.when < b.when
+        if a.priority != b.priority:
+            return a.priority < b.priority
+        return a.sequence < b.sequence
+
+    Private func push(child: self, SchedEvent(e)) -> nothing:
+        self.events.push_back(e)
+        int i = self.events.size() - 1
+        while i > 0 and self.before(e, self.events[i - 1]):
+            self.events[i] = self.events[i - 1]
+            i -= 1
+        self.events[i] = e
+
+    ` Schedule action(argument) at an absolute time; returns the event id.
+    Public func enterabs(child: self, int(when), int(priority), func(int) -> nothing(action), int(argument = 0)) -> int:
+        SchedEvent e
+        e.when = when
+        e.priority = priority
+        e.sequence = self.sequence
+        e.argument = argument
+        e.action = action
+        self.sequence += 1
+        self.push(e)
+        return e.sequence
+
+    ` Schedule action(argument) at now + delay; returns the event id.
+    Public func enter(child: self, int(delay), int(priority), func(int) -> nothing(action), int(argument = 0)) -> int:
+        return self.enterabs(self.now + delay, priority, action, argument)
+
+    ` Remove an event by id; false when it is not queued (Python raises).
+    Public func cancel(child: self, int(id)) -> bool:
+        for (int i = 0; i < self.events.size(); i++):
+            if self.events[i].sequence == id:
+                for (int k = i; k + 1 < self.events.size(); k++):
+                    self.events[k] = self.events[k + 1]
+                self.events.pop_back()
+                return true
+        return false
+
+    Public func empty(child: self) -> bool:
+        return self.events.size() == 0
+
+    ` Time of the next event, or -1 when the queue is empty.
+    Public func peek_time(child: self) -> int:
+        if self.events.size() == 0:
+            return -1
+        return self.events[0].when
+
+    ` Run every event due at or before now; returns the next event time (-1
+    ` when nothing is left).  Actions may add or cancel events.
+    Public func run(child: self, int(now)) -> int:
+        self.now = now
+        while self.events.size() > 0 and self.events[0].when <= now:
+            SchedEvent e = self.events[0]
+            for (int k = 0; k + 1 < self.events.size(); k++):
+                self.events[k] = self.events[k + 1]
+            self.events.pop_back()
+            e.action(e.argument)
+        return self.peek_time()
+
+    ` The queued event ids, in execution order.
+    Public func queue(child: self) -> array[int]:
+        array[int] ids
+        for e in self.events:
+            ids.push_back(e.sequence)
+        return ids

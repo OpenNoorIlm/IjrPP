@@ -1,0 +1,538 @@
+` ijr::json - JSON encoder/decoder, ported from Python 3.14's json.
+` Values are JsonValue trees: kind (0 null, 1 false, 2 true, 3 number,
+` 4 string, 5 array, 6 object) plus a text payload, array items and object
+` keys.  Numbers keep their literal text: Ijr++ int is 32-bit, so arbitrary
+` JSON integers are not representable; use json_as_int / json_as_float.
+` Strings are byte strings, so non-ASCII text is passed through as UTF-8
+` (the ensure_ascii=False behaviour) and \uXXXX escapes are encoded as UTF-8.
+
+class JsonValue():
+    Public int kind = 0
+    Public str text = ""
+    Public array[JsonValue] items
+    Public array[str] keys
+
+class JsonResult():
+    Public bool ok = true
+    Public str error = ""
+    Public int pos = 0
+    Public int line = 1
+    Public int column = 1
+    Public JsonValue value
+
+func json_byte(str(s), int(i)) -> int:
+    int c = s[i]
+    return c < 0 ? c + 256 : c
+
+func json_hex2(int(c)) -> str:
+    str digits = "0123456789abcdef"
+    return digits.substr((c >> 4) & 15, 1) + digits.substr(c & 15, 1)
+
+func json_hexval(str(c)) -> int:
+    if c.size() != 1:
+        return -1
+    int code = c[0]
+    if code >= 48 and code <= 57:
+        return code - 48
+    if code >= 97 and code <= 102:
+        return code - 87
+    if code >= 65 and code <= 70:
+        return code - 55
+    return -1
+
+` UTF-8 bytes for a code point (lone surrogates included, like WTF-8).
+func json_utf8(int(cp)) -> str:
+    str res = ""
+    if cp < 128:
+        str one = " "
+        one[0] = cp
+        return one
+    if cp < 2048:
+        str two = "  "
+        two[0] = 192 + (cp >> 6)
+        two[1] = 128 + (cp & 63)
+        return two
+    if cp < 65536:
+        str three = "   "
+        three[0] = 224 + (cp >> 12)
+        three[1] = 128 + ((cp >> 6) & 63)
+        three[2] = 128 + (cp & 63)
+        return three
+    str four = "    "
+    four[0] = 240 + (cp >> 18)
+    four[1] = 128 + ((cp >> 12) & 63)
+    four[2] = 128 + ((cp >> 6) & 63)
+    four[3] = 128 + (cp & 63)
+    return four
+
+` Byte value for a simple JSON escape, or -1.
+func json_escape_code(str(esc)) -> int:
+    if esc == "\"": return 34
+    if esc == "\\": return 92
+    if esc == "/": return 47
+    if esc == "b": return 8
+    if esc == "f": return 12
+    if esc == "n": return 10
+    if esc == "r": return 13
+    if esc == "t": return 9
+    return -1
+
+class JsonParser():
+    Public str src = ""
+    Public int pos = 0
+    Public bool ok = true
+    Public str error = ""
+    Public int error_pos = 0
+
+    Public func at(child: self, int(i)) -> str:
+        if i < 0 or i >= self.src.size():
+            return ""
+        return self.src.substr(i, 1)
+
+    Public func fail(child: self, str(msg), int(p)) -> nothing:
+        if self.ok:
+            self.ok = false
+            self.error = msg
+            self.error_pos = p
+
+    Public func skip_ws(child: self) -> nothing:
+        while self.pos < self.src.size():
+            str c = self.src.substr(self.pos, 1)
+            if c != " " and c != "\t" and c != "\n" and c != "\r":
+                return
+            self.pos += 1
+
+    Public func is_digit(child: self, int(i)) -> bool:
+        str c = self.at(i)
+        return c >= "0" and c <= "9"
+
+    ` Four hex digits at i as an int, or -1.
+    Public func hex4(child: self, int(i)) -> int:
+        int n = 0
+        for (int k = 0; k < 4; k++):
+            int d = json_hexval(self.at(i + k))
+            if d < 0:
+                return -1
+            n = n * 16 + d
+        return n
+
+    ` Number at pos (JSON grammar), or "" when there is none.
+    Public func scan_number(child: self) -> str:
+        int start = self.pos
+        int i = self.pos
+        if self.at(i) == "-":
+            i += 1
+        if self.at(i) == "0":
+            i += 1
+        else if self.at(i) >= "1" and self.at(i) <= "9":
+            i += 1
+            while self.is_digit(i):
+                i += 1
+        else:
+            return ""
+        if self.at(i) == ".":
+            int j = i + 1
+            if not self.is_digit(j):
+                return ""
+            while self.is_digit(j):
+                j += 1
+            i = j
+        if self.at(i) == "e" or self.at(i) == "E":
+            int j = i + 1
+            if self.at(j) == "+" or self.at(j) == "-":
+                j += 1
+            if not self.is_digit(j):
+                return ""
+            while self.is_digit(j):
+                j += 1
+            i = j
+        self.pos = i
+        return self.src.substr(start, i - start)
+
+    ` String at pos (which must be the opening quote).
+    Public func parse_string(child: self) -> str:
+        int begin = self.pos
+        str res = ""
+        if self.at(self.pos) != "\"":
+            self.fail("Expecting value", self.pos)
+            return res
+        self.pos += 1
+        while true:
+            if self.pos >= self.src.size():
+                self.fail("Unterminated string starting at", begin)
+                return res
+            str c = self.src.substr(self.pos, 1)
+            if c == "\"":
+                self.pos += 1
+                return res
+            if c == "\\":
+                str esc = self.at(self.pos + 1)
+                if esc.size() == 0:
+                    self.fail("Unterminated string starting at", begin)
+                    return res
+                if esc == "u":
+                    int cp = self.hex4(self.pos + 2)
+                    if cp < 0:
+                        self.fail("Invalid \\uXXXX escape", self.pos)
+                        return res
+                    self.pos += 6
+                    if cp >= 55296 and cp <= 56319 and self.src.substr(self.pos, 2) == "\\u":
+                        int cp2 = self.hex4(self.pos + 2)
+                        if cp2 >= 56320 and cp2 <= 57343:
+                            cp = 65536 + ((cp - 55296) << 10) + (cp2 - 56320)
+                            self.pos += 6
+                    res += json_utf8(cp)
+                else:
+                    int code = json_escape_code(esc)
+                    if code < 0:
+                        self.fail("Invalid \\escape: '" + esc + "'", self.pos + 1)
+                        return res
+                    str ch = " "
+                    ch[0] = code
+                    res += ch
+                    self.pos += 2
+            else:
+                int code = json_byte(c, 0)
+                if code < 32:
+                    self.fail("Invalid control character at", self.pos)
+                    return res
+                res += c
+                self.pos += 1
+        return res
+
+    Public func parse_array(child: self) -> JsonValue:
+        JsonValue v
+        v.kind = 5
+        self.pos += 1
+        self.skip_ws()
+        if self.at(self.pos) == "]":
+            self.pos += 1
+            return v
+        while true:
+            JsonValue item = self.parse_value()
+            if not self.ok:
+                return v
+            v.items.push_back(item)
+            self.skip_ws()
+            str c = self.at(self.pos)
+            if c == "]":
+                self.pos += 1
+                return v
+            if c != ",":
+                self.fail("Expecting ',' delimiter", self.pos)
+                return v
+            int comma = self.pos
+            self.pos += 1
+            self.skip_ws()
+            if self.at(self.pos) == "]":
+                self.fail("Illegal trailing comma before end of array", comma)
+                return v
+        return v
+
+    Public func parse_object(child: self) -> JsonValue:
+        JsonValue v
+        v.kind = 6
+        self.pos += 1
+        self.skip_ws()
+        if self.at(self.pos) == "}":
+            self.pos += 1
+            return v
+        while true:
+            if self.at(self.pos) != "\"":
+                self.fail("Expecting property name enclosed in double quotes", self.pos)
+                return v
+            str key = self.parse_string()
+            if not self.ok:
+                return v
+            self.skip_ws()
+            if self.at(self.pos) != ":":
+                self.fail("Expecting ':' delimiter", self.pos)
+                return v
+            self.pos += 1
+            JsonValue item = self.parse_value()
+            if not self.ok:
+                return v
+            v.keys.push_back(key)
+            v.items.push_back(item)
+            self.skip_ws()
+            str c = self.at(self.pos)
+            if c == "}":
+                self.pos += 1
+                return v
+            if c != ",":
+                self.fail("Expecting ',' delimiter", self.pos)
+                return v
+            int comma = self.pos
+            self.pos += 1
+            self.skip_ws()
+            if self.at(self.pos) == "}":
+                self.fail("Illegal trailing comma before end of object", comma)
+                return v
+        return v
+
+    Public func parse_value(child: self) -> JsonValue:
+        JsonValue v
+        self.skip_ws()
+        str c = self.at(self.pos)
+        if c == "\"":
+            v.kind = 4
+            v.text = self.parse_string()
+        else if c == "{":
+            v = self.parse_object()
+        else if c == "[":
+            v = self.parse_array()
+        else if c == "n" and self.src.substr(self.pos, 4) == "null":
+            v.kind = 0
+            self.pos += 4
+        else if c == "t" and self.src.substr(self.pos, 4) == "true":
+            v.kind = 2
+            self.pos += 4
+        else if c == "f" and self.src.substr(self.pos, 5) == "false":
+            v.kind = 1
+            self.pos += 5
+        else:
+            int start = self.pos
+            str t = self.scan_number()
+            if t.size() > 0:
+                v.kind = 3
+                v.text = t
+            else:
+                self.fail("Expecting value", start)
+        return v
+
+` Parse a JSON document.
+func json_loads(str(s)) -> JsonResult:
+    JsonResult r
+    JsonParser p
+    p.src = s
+    p.skip_ws()
+    JsonValue v = p.parse_value()
+    if p.ok:
+        p.skip_ws()
+        if p.pos != s.size():
+            p.fail("Extra data", p.pos)
+    r.ok = p.ok
+    r.error = p.error
+    r.pos = p.error_pos
+    r.value = v
+    if not p.ok:
+        int line = 1
+        for (int i = 0; i < p.error_pos and i < s.size(); i++):
+            if s.substr(i, 1) == "\n":
+                line += 1
+        r.line = line
+        int last_nl = -1
+        if p.error_pos > 0:
+            last_nl = s.rfind("\n", p.error_pos - 1)
+        r.column = p.error_pos - last_nl
+    return r
+
+` ---- Encoding ----
+
+func json_escape(str(s)) -> str:
+    str res = "\""
+    for (int i = 0; i < s.size(); i++):
+        int c = json_byte(s, i)
+        if c == 34:
+            res += "\\\""
+        else if c == 92:
+            res += "\\\\"
+        else if c == 8:
+            res += "\\b"
+        else if c == 12:
+            res += "\\f"
+        else if c == 10:
+            res += "\\n"
+        else if c == 13:
+            res += "\\r"
+        else if c == 9:
+            res += "\\t"
+        else if c < 32:
+            res += "\\u00" + json_hex2(c)
+        else:
+            res += s.substr(i, 1)
+    return res + "\""
+
+func json_dumps(JsonValue(v)) -> str:
+    if v.kind == 0:
+        return "null"
+    if v.kind == 1:
+        return "false"
+    if v.kind == 2:
+        return "true"
+    if v.kind == 3:
+        return v.text
+    if v.kind == 4:
+        return json_escape(v.text)
+    if v.kind == 5:
+        str arr = "["
+        for (int i = 0; i < v.items.size(); i++):
+            if i > 0:
+                arr += ", "
+            arr += json_dumps(v.items[i])
+        return arr + "]"
+    str obj = "{"
+    for (int i = 0; i < v.keys.size(); i++):
+        if i > 0:
+            obj += ", "
+        obj += json_escape(v.keys[i]) + ": " + json_dumps(v.items[i])
+    return obj + "}"
+
+` ---- Building values ----
+
+func json_null() -> JsonValue:
+    JsonValue v
+    return v
+
+func json_bool(bool(b)) -> JsonValue:
+    JsonValue v
+    v.kind = b ? 2 : 1
+    return v
+
+func json_string(str(s)) -> JsonValue:
+    JsonValue v
+    v.kind = 4
+    v.text = s
+    return v
+
+func json_number(str(text)) -> JsonValue:
+    JsonValue v
+    v.kind = 3
+    v.text = text
+    return v
+
+func json_int(int(n)) -> JsonValue:
+    JsonValue v
+    v.kind = 3
+    v.text = str(n)
+    return v
+
+func json_float(float(f)) -> JsonValue:
+    JsonValue v
+    v.kind = 3
+    v.text = str(f)
+    return v
+
+func json_array(array[JsonValue](items)) -> JsonValue:
+    JsonValue v
+    v.kind = 5
+    v.items = items
+    return v
+
+func json_object() -> JsonValue:
+    JsonValue v
+    v.kind = 6
+    return v
+
+` Append a key/value pair (duplicate keys are kept, like object_pairs_hook).
+func json_put(ref JsonValue(v), str(key), JsonValue(item)) -> nothing:
+    v.keys.push_back(key)
+    v.items.push_back(item)
+
+func json_has(JsonValue(v), str(key)) -> bool:
+    for k in v.keys:
+        if k == key:
+            return true
+    return false
+
+` The value for key (the last duplicate wins), or a null value.
+func json_get(JsonValue(v), str(key)) -> JsonValue:
+    for (int i = v.keys.size() - 1; i >= 0; i--):
+        if v.keys[i] == key:
+            return v.items[i]
+    JsonValue none
+    return none
+
+` Number of array/object items (or bytes of a string).
+func json_size(JsonValue(v)) -> int:
+    if v.kind == 5 or v.kind == 6:
+        return v.items.size()
+    if v.kind == 4:
+        return v.text.size()
+    return 0
+
+` ---- Number conversion (32-bit, lossy for big or fractional values) ----
+
+func json_as_int(JsonValue(v)) -> int:
+    if v.kind != 3:
+        return 0
+    int sign = 1
+    int i = 0
+    str t = v.text
+    if t.substr(0, 1) == "-":
+        sign = -1
+        i = 1
+    int n = 0
+    while i < t.size():
+        str c = t.substr(i, 1)
+        if c < "0" or c > "9":
+            break
+        int d = c[0]
+        n = n * 10 + (d - 48)
+        i += 1
+    return sign * n
+
+func json_as_float(JsonValue(v)) -> float:
+    if v.kind != 3:
+        return 0.0
+    str t = v.text
+    float sign = 1.0
+    int i = 0
+    if t.substr(0, 1) == "-":
+        sign = -1.0
+        i = 1
+    ` Up to 9 significant digits, then one scaled division (avoids rounding twice).
+    int mant = 0
+    int digits = 0
+    int frac = 0
+    bool seen_dot = false
+    while i < t.size():
+        str c = t.substr(i, 1)
+        if c == ".":
+            seen_dot = true
+            i += 1
+            continue
+        if c < "0" or c > "9":
+            break
+        if digits < 9:
+            int d = c[0]
+            mant = mant * 10 + (d - 48)
+            digits += 1
+            if seen_dot:
+                frac += 1
+        else if not seen_dot:
+            frac -= 1
+        i += 1
+    int exp = 0
+    int exp_sign = 1
+    if i < t.size() and (t.substr(i, 1) == "e" or t.substr(i, 1) == "E"):
+        i += 1
+        if i < t.size() and t.substr(i, 1) == "-":
+            exp_sign = -1
+            i += 1
+        else if i < t.size() and t.substr(i, 1) == "+":
+            i += 1
+        while i < t.size():
+            str c = t.substr(i, 1)
+            if c < "0" or c > "9":
+                break
+            int d = c[0]
+            exp = exp * 10 + (d - 48)
+            i += 1
+    int total = exp_sign * exp - frac
+    float n = float(mant)
+    if total >= 0:
+        int scale = 1
+        for (int k = 0; k < total; k++):
+            if scale > 100000000:
+                break
+            scale = scale * 10
+        n = n * float(scale)
+    else:
+        int scale = 1
+        for (int k = 0; k < -total; k++):
+            if scale > 100000000:
+                break
+            scale = scale * 10
+        n = n / float(scale)
+    return sign * n
