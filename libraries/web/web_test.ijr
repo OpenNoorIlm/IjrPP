@@ -3,6 +3,7 @@
 ` requests against a server running in a $thread.
 ` No C header imports here on purpose: ijr::web brings its own.
 import ijr::web
+include <stdio.h>
 
 func HandleHome(HttpRequest(req)) -> HttpResponse:
     return web_text("home")
@@ -439,6 +440,107 @@ func HttpsGet(int(port), str(path)) -> str:
     close(fd)
     return resp
 
+` Write a binary file; 0 on success.
+func WriteFile(str(path), str(payload)) -> int:
+    FILE* fp = fopen(path.c_str(), "wb")
+    if fp == null: return -1
+    fwrite(payload.c_str(), 1, payload.size(), fp)
+    fclose(fp)
+    return 0
+
+` Read a whole (possibly binary) file.
+func ReadFile(str(path)) -> str:
+    FILE* fp = fopen(path.c_str(), "rb")
+    if fp == null: return ""
+    char* buf = malloc(4096)
+    str r = ""
+    int n = fread(buf, 1, 4096, fp)
+    while n > 0:
+        r.append(buf, n)
+        n = fread(buf, 1, 4096, fp)
+    free(buf)
+    fclose(fp)
+    return r
+
+` A CA plus a client certificate/key signed by it; 0 on success.
+func MakeClientCerts(str(dir)) -> int:
+    str cmd = "mkdir -p " + dir
+    if system(cmd.c_str()) != 0: return -1
+    cmd = "openssl req -x509 -newkey rsa:2048 -keyout " + dir + "/ca_key.pem -out " + dir + "/ca.pem -days 1 -nodes -subj /CN=IjrtCA 2>/dev/null"
+    if system(cmd.c_str()) != 0: return -1
+    cmd = "openssl req -newkey rsa:2048 -keyout " + dir + "/client_key.pem -out " + dir + "/client.csr -nodes -subj /CN=ijr-client 2>/dev/null"
+    if system(cmd.c_str()) != 0: return -1
+    cmd = "openssl x509 -req -in " + dir + "/client.csr -CA " + dir + "/ca.pem -CAkey " + dir + "/ca_key.pem -CAcreateserial -out " + dir + "/client.pem -days 1 2>/dev/null"
+    if system(cmd.c_str()) != 0: return -1
+    return 0
+
+` One HTTPS GET, optionally presenting a client certificate.
+func HttpsGetCert(int(port), str(path), str(cert), str(key)) -> str:
+    int fd = Connect(port)
+    if fd < 0: return ""
+    SSL_CTX* ctx = SSL_CTX_new(TLS_client_method())
+    if ctx == null:
+        close(fd)
+        return ""
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, null)
+    if cert.size() > 0:
+        SSL_CTX_use_certificate_file(ctx, cert.c_str(), SSL_FILETYPE_PEM)
+        SSL_CTX_use_PrivateKey_file(ctx, key.c_str(), SSL_FILETYPE_PEM)
+    SSL* ssl = SSL_new(ctx)
+    SSL_set_fd(ssl, fd)
+    if SSL_connect(ssl) <= 0:
+        SSL_free(ssl)
+        SSL_CTX_free(ctx)
+        close(fd)
+        return ""
+    str req = "GET " + path + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    SSL_write(ssl, req.c_str(), req.size())
+    char* buf = malloc(8192)
+    str resp = ""
+    int n = SSL_read(ssl, buf, 8192)
+    while n > 0:
+        resp.append(buf, n)
+        n = SSL_read(ssl, buf, 8192)
+    free(buf)
+    SSL_shutdown(ssl)
+    SSL_free(ssl)
+    SSL_CTX_free(ctx)
+    close(fd)
+    return resp
+
+` One h2 request over TLS (prior knowledge); returns the raw response.
+func H2TlsClient(int(port)) -> str:
+    int fd = Connect(port)
+    if fd < 0: return ""
+    SSL_CTX* ctx = SSL_CTX_new(TLS_client_method())
+    if ctx == null:
+        close(fd)
+        return ""
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, null)
+    SSL* ssl = SSL_new(ctx)
+    SSL_set_fd(ssl, fd)
+    if SSL_connect(ssl) <= 0:
+        SSL_free(ssl)
+        SSL_CTX_free(ctx)
+        close(fd)
+        return ""
+    str req = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+    req = req + web_h2_frame(4, 0, 0, "")
+    req = req + web_h2_frame(1, 5, 1, web_hpack_indexed(2) + web_hpack_indexed(4) + web_hpack_indexed(6))
+    SSL_write(ssl, req.c_str(), req.size())
+    char* buf = malloc(8192)
+    str resp = ""
+    int n = SSL_read(ssl, buf, 8192)
+    while n > 0:
+        resp.append(buf, n)
+        n = SSL_read(ssl, buf, 8192)
+    free(buf)
+    SSL_shutdown(ssl)
+    SSL_free(ssl)
+    SSL_CTX_free(ctx)
+    close(fd)
+    return resp
+
 func main() -> int:
     ` ---- request parsing from a raw string ----
     str raw = "POST /submit?name=ijr HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello"
@@ -713,6 +815,57 @@ func main() -> int:
     if not web_hpack_fields_ctx(e1, dectx, xn, xv): return 207
     if not web_hpack_fields_ctx(e2, dectx, xn, xv): return 208
     if not web_contains_str(xv, "text/plain; charset=utf-8"): return 209
+
+    ` ---- weighted round robin over the priority tree ----
+    Http2Conn wpc
+    Http2Stream wpa
+    wpa.id = 1
+    wpa.pending = "x"
+    wpa.weight = 1
+    Http2Stream wpb
+    wpb.id = 3
+    wpb.pending = "x"
+    wpb.weight = 3
+    wpc.streams.push_back(wpa)
+    wpc.streams.push_back(wpb)
+    int picks_a = 0
+    int picks_b = 0
+    int first_pick = wpc.streams[web_h2_pick(wpc)].id
+    for (int i = 0; i < 12; i++):
+        int who = wpc.streams[web_h2_pick(wpc)].id
+        if who == 1:
+            picks_a = picks_a + 1
+        else:
+            picks_b = picks_b + 1
+    if first_pick != 3: return 211
+    ` 1:3 weights over 12 picks -> 3 vs 9 (3133 repeating)
+    if picks_a != 3 or picks_b != 9: return 212
+
+    ` ---- ALPN select callback ----
+    AlpnSlot aslot
+    aslot.h2 = true
+    char* outbuf = malloc(16)
+    char* outlen = malloc(4)
+    str offered = web_byte_str(2) + "h2" + web_byte_str(8) + "http/1.1"
+    char* obuf = malloc(64)
+    memcpy(obuf, offered.c_str(), offered.size())
+    int rc = AlpnSelect(null, outbuf, outlen, obuf, offered.size(), &aslot)
+    if rc != 0 or aslot.selected != "h2": return 213
+    if outlen[0] != 2: return 214
+    AlpnSlot h1slot
+    h1slot.h2 = false
+    rc = AlpnSelect(null, outbuf, outlen, obuf, offered.size(), &h1slot)
+    if rc != 0 or h1slot.selected != "http/1.1": return 215
+    str only_h1 = web_byte_str(8) + "http/1.1"
+    memcpy(obuf, only_h1.c_str(), only_h1.size())
+    rc = AlpnSelect(null, outbuf, outlen, obuf, only_h1.size(), &aslot)
+    if rc != 0 or aslot.selected != "http/1.1": return 216
+    str unknown = web_byte_str(5) + "spdy/"
+    memcpy(obuf, unknown.c_str(), unknown.size())
+    if AlpnSelect(null, outbuf, outlen, obuf, unknown.size(), &aslot) != 2: return 217
+    free(obuf)
+    free(outbuf)
+    free(outlen)
     str fr = web_h2_frame(1, 5, 3, "xyz")
     Http2Frame pf2 = web_h2_parse(fr)
     if pf2.type != 1 or pf2.flags != 5 or pf2.stream != 3 or pf2.payload != "xyz": return 148
@@ -920,6 +1073,60 @@ func main() -> int:
     $join tls_thread
     if web_find(tresp, "HTTP/1.1 200 OK") != 0: return 253
     if web_find(tresp, "home") < 0: return 254
+
+    ` ---- end to end 6: mutual TLS (client certificate) ----
+    if MakeClientCerts("/tmp/ijr_web_mtls") != 0: return 260
+    Server msrv
+    msrv.cert = "/tmp/ijr_web_tls/cert.pem"
+    msrv.key = "/tmp/ijr_web_tls/key.pem"
+    msrv.verify_client = true
+    msrv.ca = "/tmp/ijr_web_mtls/ca.pem"
+    int bound6 = -1
+    for (int p = 8260; p < 8290; p++):
+        msrv.port = p
+        if web_bind(&msrv) == 0:
+            bound6 = p
+            break
+    if bound6 < 0: return 261
+    web_route(msrv.router, "GET", "/", HandleHome)
+    $thread mtls_thread = web_run(&msrv)
+    str mresp = HttpsGetCert(msrv.port, "/", "/tmp/ijr_web_mtls/client.pem", "/tmp/ijr_web_mtls/client_key.pem")
+    str mno = HttpsGetCert(msrv.port, "/", "", "")
+    web_stop(&msrv)
+    $join mtls_thread
+    if web_find(mresp, "HTTP/1.1 200 OK") != 0: return 262
+    if web_find(mresp, "home") < 0: return 263
+    if web_find(mno, "home") >= 0: return 264
+
+    ` ---- end to end 7: ALPN negotiates h2 over TLS ----
+    Server asrv
+    asrv.cert = "/tmp/ijr_web_tls/cert.pem"
+    asrv.key = "/tmp/ijr_web_tls/key.pem"
+    asrv.h2 = true
+    asrv.timeout_ms = 300
+    int bound7 = -1
+    for (int p = 8290; p < 8320; p++):
+        asrv.port = p
+        if web_bind(&asrv) == 0:
+            bound7 = p
+            break
+    if bound7 < 0: return 265
+    web_route(asrv.router, "GET", "/", HandleHome)
+    $thread alpn_thread = web_run(&asrv)
+    str h2req = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+    h2req = h2req + web_h2_frame(4, 0, 0, "")
+    h2req = h2req + web_h2_frame(1, 5, 1, web_hpack_indexed(2) + web_hpack_indexed(4) + web_hpack_indexed(6))
+    if WriteFile("/tmp/ijr_web_tls/req.bin", h2req) != 0: return 266
+    str cmd = "timeout 10 openssl s_client -connect 127.0.0.1:" + str(asrv.port) + " -alpn h2 < /tmp/ijr_web_tls/req.bin > /tmp/ijr_web_tls/resp.bin 2>&1"
+    system(cmd.c_str())
+    str are = ReadFile("/tmp/ijr_web_tls/resp.bin")
+    str asel = asrv.alpn.selected
+    str ah2 = H2TlsClient(asrv.port)
+    web_stop(&asrv)
+    $join alpn_thread
+    if asel != "h2": return 267
+    if web_find(are, "ALPN protocol: h2") < 0: return 268
+    if web_find(ah2, "home") < 0: return 269
 
     printl("web ok")
     return 0

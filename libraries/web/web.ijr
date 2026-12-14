@@ -48,8 +48,9 @@
 `   TLS: set Server.cert and Server.key (PEM files) and web_bind builds an
 `   OpenSSL context; accepted connections are wrapped with SSL_accept and all
 `   reads/writes go through SSL_read/SSL_write (HTTP/1.1, HTTP/2 and
-`   WebSocket alike). No ALPN is negotiated, so an h2 client over TLS must
-`   speak h2 directly (Server.h2).
+`   WebSocket alike). ALPN is negotiated ("h2" when the server runs h2,
+`   else "http/1.1") and the result picks the protocol per connection. Set
+`   Server.verify_client and Server.ca to require a client certificate.
 `   Connections are persistent (keep-alive) by default: each accepted socket
 `   serves requests until the peer closes, asks for Connection: close, or
 `   goes idle for Server.timeout_ms (SO_RCVTIMEO), so a stalled client can
@@ -59,9 +60,10 @@
 `
 ` Limits
 `   - TLS is OpenSSL-based (link -lssl -lcrypto) and needs Server.cert/key.
-`     There is no ALPN, so HTTP/2 over TLS is prior-knowledge only, and the
-`     framework sets no client verification. HTTP/2 needs Server.h2 - there
-`     is no Upgrade: h2c dance.
+`     Client certificates are checked against Server.ca only (no system
+`     trust store); the ALPN choice is recorded in one slot per server, so
+`     concurrent handshakes on one Server race. HTTP/2 without ALPN needs
+`     Server.h2 - there is no Upgrade: h2c dance.
 `   - HTTP/2 is minimal: one PUSH_PROMISE + response per registered push
 `     route (no nested pushes), strict highest-effective-weight sending (no
 `     weighted round-robin), no MAX_CONCURRENT_STREAMS, and received DATA is
@@ -145,6 +147,16 @@ class Router():
     Public bool has_before = false
     Public func(HttpRequest) -> HttpResponse before
 
+` ALPN selection slot for one server (the OpenSSL callback records the
+` protocol it chose here; concurrent TLS handshakes on one server race).
+class AlpnSlot():
+    Public bool h2 = false
+    Public str selected = ""
+
+` Scratch state for the ALPN callback (the protocol name it hands back).
+class AlpnState():
+    Public static char* buf = null
+
 ` A listening HTTP server. Pass `Server*` to the web_* server functions.
 class Server():
     Public str host = "127.0.0.1"
@@ -158,6 +170,9 @@ class Server():
     Public bool h2 = false
     Public str cert = ""
     Public str key = ""
+    Public bool verify_client = false
+    Public str ca = ""
+    Public AlpnSlot alpn
     Public SSL_CTX* tls_ctx = null
 
 ` One HTTP/2 frame (type -1 on EOF/error). Static members are the frame
@@ -197,6 +212,7 @@ class Http2Stream():
     Public int send_window = 65535
     Public int dep = 0
     Public int weight = 16
+    Public int credit = 0
 
 ` HPACK dynamic table state for one direction of one connection
 ` (RFC 7541 section 2.3): entries newest first, their total size, the
@@ -1270,7 +1286,7 @@ func web_ws_serve(ref Router(router), int(fd), HttpRequest(req), ref str(pending
     int idx = web_ws_find(router, req.path)
     if idx < 0: return false
     str hs = web_ws_handshake(req)
-    web_send(fd, hs)
+    web_send(fd, hs, ssl)
     if web_find(hs, "101") < 0:
         close(fd)
         return true
@@ -1788,18 +1804,26 @@ func web_h2_priority_of(ref Http2Conn(c), int(idx), int(depth)) -> int:
         w = w + web_h2_priority_of(c, pi, depth + 1)
     return w
 
-` Index of the ready stream with the highest effective priority, or -1.
-` Ready = queued DATA, open, and both flow-control windows positive.
+` Index of the next ready stream by weighted round robin over the
+` dependency tree, or -1. Ready = queued DATA, open, both windows positive.
+` Every ready stream gains its effective priority as credit; the winner is
+` charged the total, so weights interleave instead of starving.
 func web_h2_pick(ref Http2Conn(c)) -> int:
-    int best = -1
-    int bestp = -1
+    int total = 0
     for (int i = 0; i < c.streams.size(); i++):
         if c.streams[i].closed or c.streams[i].pending.size() == 0: continue
         if c.streams[i].send_window <= 0 or c.conn_window <= 0: continue
-        int pr = web_h2_priority_of(c, i, 0)
-        if pr > bestp or (pr == bestp and (best < 0 or c.streams[i].id < c.streams[best].id)):
-            bestp = pr
+        int w = web_h2_priority_of(c, i, 0)
+        c.streams[i].credit = c.streams[i].credit + w
+        total = total + w
+    int best = -1
+    for (int i = 0; i < c.streams.size(); i++):
+        if c.streams[i].closed or c.streams[i].pending.size() == 0: continue
+        if c.streams[i].send_window <= 0 or c.conn_window <= 0: continue
+        if best < 0 or c.streams[i].credit > c.streams[best].credit:
             best = i
+    if best >= 0:
+        c.streams[best].credit = c.streams[best].credit - total
     return best
 
 ` Send every ready stream in priority order.
@@ -1993,7 +2017,7 @@ func web_handle_h2(Server*(s), int(fd), ssl: SSL* = null) -> nothing:
     Http2Conn c
     c.fd = fd
     c.ssl = ssl
-    web_send(fd, web_h2_frame(Http2Frame::SETTINGS, 0, 0, ""))
+    web_send(fd, web_h2_frame(Http2Frame::SETTINGS, 0, 0, ""), ssl)
     bool alive = true
     while alive:
         alive = web_h2_step(s, c)
@@ -2016,6 +2040,32 @@ func web_tls_ctx(str(cert_path), str(key_path)) -> SSL_CTX*:
         SSL_CTX_free(ctx)
         return null
     return ctx
+
+` ALPN select callback (OpenSSL C ABI, reached through a cast to
+` SSL_CTX_alpn_select_cb_func): arg is the server's AlpnSlot*. Prefers h2
+` when the server can serve it, else http/1.1. Ijr cannot name the exact C
+` parameter types (const unsigned char**/unsigned int), hence the cast and
+` the memcpy write-back of the selected pointer.
+func AlpnSelect(ssl: SSL*, outp: char*, outlen: char*, inp: char*, inlen: int, arg: void*) -> int:
+    AlpnSlot* slot = arg
+    if slot == null: return 2
+    str offered = ""
+    offered.append(inp, inlen)
+    str best = ""
+    if slot->h2 and web_find(offered, web_byte_str(2) + "h2") >= 0:
+        best = "h2"
+    else if web_find(offered, web_byte_str(8) + "http/1.1") >= 0:
+        best = "http/1.1"
+    if best.size() == 0: return 2
+    slot->selected = best
+    if AlpnState::buf == null:
+        char* tmp = malloc(64)
+        AlpnState::buf = tmp
+    memcpy(AlpnState::buf, best.c_str(), best.size())
+    char* sel = AlpnState::buf
+    memcpy(outp, &sel, sizeof(long))
+    outlen[0] = best.size()
+    return 0
 
 ` Wrap a connection fd in a TLS session (SSL_accept); null on handshake error.
 func web_tls_accept(SSL_CTX*(ctx), int(fd)) -> SSL*:
@@ -2062,6 +2112,16 @@ func web_bind(Server*(s)) -> int:
             close(s->listen_fd)
             s->listen_fd = -1
             return -4
+        s->alpn.h2 = s->h2
+        SSL_CTX_set_alpn_select_cb(s->tls_ctx, SSL_CTX_alpn_select_cb_func(AlpnSelect), &s->alpn)
+        if s->verify_client:
+            if s->ca.size() > 0 and SSL_CTX_load_verify_locations(s->tls_ctx, s->ca.c_str(), null) <= 0:
+                SSL_CTX_free(s->tls_ctx)
+                s->tls_ctx = null
+                close(s->listen_fd)
+                s->listen_fd = -1
+                return -5
+            SSL_CTX_set_verify(s->tls_ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, null)
     s->running = 1
     return 0
 
@@ -2076,7 +2136,12 @@ func web_close(Server*(s)) -> nothing:
 
 ` Serve one connection: read requests until close/timeout, keep-alive aware.
 func web_handle(Server*(s), int(fd), ssl: SSL* = null) -> nothing:
-    if s->h2:
+    bool use_h2 = s->h2
+    if s->alpn.selected == "h2":
+        use_h2 = true
+    else if s->alpn.selected == "http/1.1":
+        use_h2 = false
+    if use_h2:
         web_handle_h2(s, fd, ssl)
         return
     timeval tv
@@ -2118,6 +2183,7 @@ func web_accept_loop(Server*(s)) -> nothing:
             break
         if fd < 0: continue
         if s->tls_ctx != null:
+            s->alpn.selected = ""
             SSL* ssl = web_tls_accept(s->tls_ctx, fd)
             if ssl == null:
                 close(fd)
@@ -2149,6 +2215,7 @@ func web_run_n(Server*(s), int(n)) -> nothing:
         int fd = accept(s->listen_fd, null, null)
         if fd < 0: continue
         if s->tls_ctx != null:
+            s->alpn.selected = ""
             SSL* ssl = web_tls_accept(s->tls_ctx, fd)
             if ssl == null:
                 close(fd)
