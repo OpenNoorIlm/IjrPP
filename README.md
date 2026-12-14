@@ -65,13 +65,19 @@ The front end can also be used on its own:
 
     ./ijr-interpreter --run hello.ijr    # run without g++ (milliseconds)
     ./ijr-interpreter --repl            # interactive session, declarations persist
+    ./ijr-interpreter --kernel          # notebook kernel (plain stdin/stdout protocol)
     ./ijr-interpreter hello.ijr         # same as --run
-    ./ijr-notebook                      # Qt Quick notebook: cells run in the interpreter
+    ./ijr-notebook                      # Qt Quick notebook: Jupyter-style cells
 
 `ijr-interpreter` is a tree-walking interpreter for quick edit-run cycles while
 debugging; `ijr-compile` remains the release path (and the full language).
-The notebook runs each cell through the interpreter, so trying a snippet is
-instant.
+The notebook keeps ONE interpreter session for every cell - a kernel process
+defined by `notebook/kernel.json` and driven by `notebook/kernel.ijr` - so
+declarations made in one cell are visible in the next. A **Normal** cell is
+top-level code (class/function declarations, imports); a **Main** cell is the
+body of `main()` and is indented into it automatically. Output is prefixed with
+the cell's execution count, errors do not kill the session, and "Restart"
+clears every declaration.
 
 ## A taste of the language
 

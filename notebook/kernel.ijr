@@ -1,0 +1,265 @@
+` kernel.ijr - the runtime layer of the Ijr-Notebook.
+` A notebook kernel is a long-lived `ijr-interpreter --kernel` process:
+` one interpreter session shared by every cell, executed in order, with
+` execution counts, errors that do not kill the session and a restart
+` that clears everything. The definition of the kernel (language and
+` display name, argv) is notebook/kernel.json, like Jupyter's kernelspec.
+`
+` The protocol is plain text over a pipe (see src/interp/kernel.hpp):
+`   (at startup) READY 1
+`   EXEC <id> <main|normal> <len>\n<len bytes of source>
+`   RESTART <id>
+`   QUIT
+` answered by
+`   RESULT <id> <count> <ok|error> <len>\n<len bytes>\nEND\n
+
+include <cstdio>
+include <cstdlib>
+include <csignal>
+include <chrono>
+include <thread>
+include <filesystem>
+include <fstream>
+
+` ---------------- shared helpers (also used by lib.ijr) ----------------
+
+func IsWindows() -> bool:
+    char* os = getenv("OS")
+    if os == nullptr:
+        return false
+    return str(os).find("Windows") != std::string::npos
+
+func NullDev() -> str:
+    if IsWindows():
+        return "NUL"
+    return "/dev/null"
+
+func TempDir() -> str:
+    if IsWindows():
+        char* tmp = getenv("TEMP")
+        if tmp != nullptr:
+            return str(tmp) + "\\ijr_notebook"
+    return "/tmp/ijr_notebook"
+
+func Q(str(s)) -> str:
+    if IsWindows():
+        return "\"" + s + "\""
+    str r = "'"
+    for (int i = 0; i < s.size(); i++):
+        if s.substr(i, 1) == "'":
+            r = r + "'\\''"
+        else:
+            r = r + s.substr(i, 1)
+    return r + "'"
+
+func Exists(str(path)) -> bool:
+    return std::filesystem::exists(path)
+
+func ReadAll(str(path)) -> str:
+    std::ifstream* f = new std::ifstream(path)
+    if not f->&good():
+        delete f
+        return ""
+    str line = ""
+    str r = ""
+    while std::getline(*f, line):
+        r = r + line + "\n"
+    f->&close()
+    delete f
+    return r
+
+func WriteAll(str(path), str(text)) -> nothing:
+    FILE* f = fopen(path.c_str(), "w")
+    if f == nullptr:
+        return
+    fprintf(f, "%s", text.c_str())
+    fclose(f)
+
+func InterpreterPath() -> str:
+    char* env = getenv("IJR_INTERPRETER")
+    if env != nullptr:
+        return str(env)
+    str find = "command -v ijr-interpreter"
+    if IsWindows():
+        find = "where ijr-interpreter"
+    if system((find + " >" + NullDev() + " 2>&1").c_str()) == 0:
+        return "ijr-interpreter"
+    if Exists("./ijr-interpreter"):
+        return "./ijr-interpreter"
+    if Exists("./ijr-parse"):
+        return "./ijr-parse --run"
+    char* home = getenv("HOME")
+    if home != nullptr and Exists(str(home) + "/IjrPP/bin/ijr-interpreter"):
+        return str(home) + "/IjrPP/bin/ijr-interpreter"
+    return "ijr-interpreter"
+
+` Split a protocol header line on single spaces.
+func KernelFields(str(s)) -> array[str]:
+    array[str] r = []
+    int start = 0
+    for (int i = 0; i < s.size(); i++):
+        if s.substr(i, 1) == " ":
+            if i > start:
+                r.push_back(s.substr(start, i - start))
+            start = i + 1
+    if start < s.size():
+        r.push_back(s.substr(start, s.size() - start))
+    return r
+
+` ---------------- the kernel client ----------------
+
+` Owns the kernel process and the notebook-wide interpreter session.
+` All state is static: one kernel per notebook process.
+class Kernel():
+    Public static FILE* pipe = nullptr
+    Public static str outPath = ""
+    Public static int nextId = 1
+    Public static int offset = 0
+    Public static bool running = false
+
+    ` The kernelspec file (notebook/kernel.json).
+    Public static func SpecPath() -> str:
+        char* env = getenv("IJR_KERNEL_SPEC")
+        if env != nullptr and Exists(str(env)):
+            return str(env)
+        if Exists("kernel.json"):
+            return "kernel.json"
+        if Exists("notebook/kernel.json"):
+            return "notebook/kernel.json"
+        return ""
+
+    Public static func Spec() -> str:
+        str p = Kernel::SpecPath()
+        if p == "":
+            return ""
+        return ReadAll(p)
+
+    ` A flat "key": "value" entry of the kernelspec, or `fallback`.
+    Public static func SpecValue(str(key), str(fallback)) -> str:
+        str text = Kernel::Spec()
+        int at = text.find("\"" + key + "\"")
+        if at == std::string::npos:
+            return fallback
+        int colon = text.find(":", at)
+        if colon == std::string::npos:
+            return fallback
+        int open = text.find("\"", colon)
+        if open == std::string::npos:
+            return fallback
+        int close = text.find("\"", open + 1)
+        if close == std::string::npos:
+            return fallback
+        return text.substr(open + 1, close - open - 1)
+
+    Public static func DisplayName() -> str:
+        return Kernel::SpecValue("display_name", "Ijr++")
+
+    ` Start the kernel process. Returns "" on success, else an error text.
+    Public static func Start() -> str:
+        if Kernel::running:
+            return ""
+        ` writing to a dead kernel must not kill the notebook
+        sigset_t sigs
+        sigemptyset(&sigs)
+        sigaddset(&sigs, SIGPIPE)
+        sigprocmask(SIG_BLOCK, &sigs, nullptr)
+        str dir = TempDir()
+        std::filesystem::create_directories(dir)
+        str stamp = std::to_string(std::chrono::system_clock::now().time_since_epoch().count())
+        Kernel::outPath = dir + "/kernel-" + stamp + ".out"
+        WriteAll(Kernel::outPath, "")
+        str cmd = InterpreterPath() + " --kernel > " + Q(Kernel::outPath) + " 2>&1"
+        Kernel::pipe = popen(cmd.c_str(), "w")
+        if Kernel::pipe == nullptr:
+            return "cannot start the kernel: " + cmd
+        Kernel::running = true
+        Kernel::offset = 0
+        Kernel::nextId = 1
+        ` wait for the kernel to announce itself (or for a shell error)
+        int waited = 0
+        while waited < 2000:
+            str all = ReadAll(Kernel::outPath)
+            int nl = all.find("\n")
+            if nl != std::string::npos:
+                str first = all.substr(0, nl)
+                if first == "READY 1":
+                    Kernel::offset = nl + 1
+                    return ""
+                Kernel::Finish()
+                return "cannot start the kernel: " + first
+            std::this_thread::sleep_for(std::chrono::milliseconds(5))
+            waited = waited + 1
+        Kernel::Finish()
+        return "kernel did not start: " + cmd
+
+    Public static func Ensure() -> str:
+        if Kernel::running:
+            return ""
+        return Kernel::Start()
+
+    Public static func Stop() -> nothing:
+        if Kernel::pipe != nullptr:
+            fprintf(Kernel::pipe, "%s", "QUIT\n")
+            fflush(Kernel::pipe)
+        Kernel::Finish()
+
+    ` Close the pipe and forget the session without talking to the kernel.
+    Public static func Finish() -> nothing:
+        if Kernel::pipe != nullptr:
+            pclose(Kernel::pipe)
+        Kernel::pipe = nullptr
+        Kernel::running = false
+        Kernel::offset = 0
+        Kernel::nextId = 1
+        if Kernel::outPath != "" and Exists(Kernel::outPath):
+            std::filesystem::remove(Kernel::outPath)
+        Kernel::outPath = ""
+
+    ` Kill the session and start an empty one (Jupyter's "restart kernel").
+    Public static func Restart() -> str:
+        Kernel::Stop()
+        str err = Kernel::Start()
+        if err != "":
+            return err
+        return "[kernel] restarted - all declarations cleared"
+
+    ` Run one cell. kind is "main" (body of main) or "normal" (top level).
+    Public static func Exec(str(code), str(kind)) -> str:
+        str err = Kernel::Ensure()
+        if err != "":
+            return err
+        int id = Kernel::nextId
+        Kernel::nextId = Kernel::nextId + 1
+        str header = "EXEC " + std::to_string(id) + " " + kind + " " + std::to_string(code.size()) + "\n"
+        fprintf(Kernel::pipe, "%s", header.c_str())
+        fwrite(code.c_str(), 1, code.size(), Kernel::pipe)
+        if fflush(Kernel::pipe) != 0:
+            Kernel::Finish()
+            return "[?] kernel died - press Restart"
+        return Kernel::ReadResult(id)
+
+    ` Wait for the RESULT block of request `id` and format it for the UI.
+    Public static func ReadResult(int(id)) -> str:
+        int before = Kernel::offset
+        int waited = 0
+        while waited < 12000:            ` 60 s at 5 ms
+            str all = ReadAll(Kernel::outPath)
+            if all.size() > before:
+                str part = all.substr(before, all.size() - before)
+                int hdrEnd = part.find("\n")
+                if hdrEnd != std::string::npos:
+                    array[str] f = KernelFields(part.substr(0, hdrEnd))
+                    if f.size() >= 5 and f[0] == "RESULT" and f[1] == std::to_string(id):
+                        int len = std::stoi(f[4])
+                        int need = hdrEnd + 1 + len + 5
+                        if part.size() >= need and part.substr(hdrEnd + 1 + len, 5) == "\nEND\n":
+                            str payload = part.substr(hdrEnd + 1, len)
+                            Kernel::offset = before + need
+                            if f[3] == "ok":
+                                if payload == "":
+                                    return "[" + f[2] + "] (no output)"
+                                return "[" + f[2] + "] " + payload
+                            return "[" + f[2] + "] " + payload
+            std::this_thread::sleep_for(std::chrono::milliseconds(5))
+            waited = waited + 1
+        return "[?] kernel timeout - no answer from " + InterpreterPath() + " --kernel"

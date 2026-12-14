@@ -24,42 +24,62 @@ Window {
     property color line: "#232838"
     property string notebookPath: "notebook.ijrnb"
 
-    function addCell(code) {
-        cells.append({ "code": code, "output": "" })
+    function addCell(code, kind) {
+        cells.append({ "code": code, "output": "", "kind": kind ? kind : "main" })
     }
 
     function runCell(i) {
         if (i < 0 || i >= cells.count) return
-        var code = cells.get(i).code
-        cells.setProperty(i, "output", ijr.RunCell(code))
+        var cell = cells.get(i)
+        cells.setProperty(i, "output", ijr.RunCellAs(cell.code, cell.kind))
     }
 
     function checkCell(i) {
         if (i < 0 || i >= cells.count) return
-        var code = cells.get(i).code
-        cells.setProperty(i, "output", ijr.CheckCell(code))
+        var cell = cells.get(i)
+        cells.setProperty(i, "output", ijr.CheckCellAs(cell.code, cell.kind))
     }
 
     function runAll() {
         for (var i = 0; i < cells.count; i++) runCell(i)
     }
 
+    // Notebook file: cells separated by "---cell--- <kind>" lines.
     function serialize() {
         var parts = []
-        for (var i = 0; i < cells.count; i++) parts.push(cells.get(i).code)
-        return parts.join("\n---cell---\n")
+        for (var i = 0; i < cells.count; i++) {
+            var c = cells.get(i)
+            parts.push("---cell--- " + c.kind + "\n" + c.code)
+        }
+        return parts.join("\n")
     }
 
     function deserialize(text) {
         cells.clear()
-        var parts = text.split("\n---cell---\n")
-        for (var i = 0; i < parts.length; i++) addCell(parts[i])
-        if (cells.count === 0) addCell("")
+        var lines = text.split("\n")
+        var kind = "normal"
+        var code = []
+        var started = false
+        for (var i = 0; i < lines.length; i++) {
+            var ln = lines[i]
+            if (ln.indexOf("---cell---") === 0) {
+                if (started) addCell(code.join("\n"), kind)
+                var k = ln.substring(10).trim()
+                kind = (k === "main") ? "main" : "normal"
+                code = []
+                started = true
+            } else {
+                if (!started) started = true   // legacy file: no kind markers
+                code.push(ln)
+            }
+        }
+        if (started) addCell(code.join("\n"), kind)
+        if (cells.count === 0) addCell("", "main")
     }
 
     ListModel {
         id: cells
-        Component.onCompleted: addCell("func main() -> int:\n    printl(\"hello from ijr-interpreter\")\n    return 0\n")
+        Component.onCompleted: addCell("\"hello from the Ijr kernel\"\n", "main")
     }
 
     Timer {
@@ -147,7 +167,7 @@ Window {
             }
             Column {
                 Text { text: "Ijr++ Notebook"; color: root.txt; font.pixelSize: 20; font.weight: Font.Bold }
-                Text { text: ijr.InterpInfo(); color: root.muted; font.pixelSize: 11 }
+                Text { text: ijr.KernelInfo(); color: root.muted; font.pixelSize: 11 }
             }
             Item { Layout.fillWidth: true }
             TextField {
@@ -163,6 +183,7 @@ Window {
             ActionButton { text: "Save"; onClicked: saveNote() }
             ActionButton { text: "＋ Cell"; onClicked: root.addCell("") }
             ActionButton { text: "Clear"; onClicked: { cells.clear(); root.addCell("") } }
+            ActionButton { text: "⟲ Restart"; onClicked: status.text = ijr.RestartKernel() }
             ActionButton { text: "▶ Run all"; primary: true; onClicked: root.runAll() }
         }
 
@@ -181,7 +202,7 @@ Window {
                 radius: 10
                 color: root.panel2
                 border.width: 1
-                border.color: root.line
+                border.color: model.kind === "main" ? root.accent : root.accent2
 
                 ColumnLayout {
                     id: cellColumn
@@ -191,8 +212,18 @@ Window {
 
                     RowLayout {
                         spacing: 8
-                        Rectangle { width: 8; height: 8; radius: 4; color: root.accent }
+                        Rectangle { width: 8; height: 8; radius: 4; color: model.kind === "main" ? root.accent : root.accent2 }
                         Text { text: "Cell " + (index + 1); color: root.muted; font.pixelSize: 12; font.weight: Font.DemiBold }
+                        ActionButton {
+                            text: "Main"
+                            primary: model.kind === "main"
+                            onClicked: cells.setProperty(index, "kind", "main")
+                        }
+                        ActionButton {
+                            text: "Normal"
+                            primary: model.kind === "normal"
+                            onClicked: cells.setProperty(index, "kind", "normal")
+                        }
                         Item { Layout.fillWidth: true }
                         ActionButton { text: "Check"; onClicked: root.checkCell(index) }
                         ActionButton { text: "▶ Run"; primary: true; onClicked: root.runCell(index) }
@@ -233,7 +264,7 @@ Window {
                             anchors.margins: 8
                             readOnly: true
                             text: model.output
-                            color: "#cfe9da"
+                            color: model.output.indexOf("error") >= 0 ? "#ff9c9c" : "#cfe9da"
                             font.family: "monospace"
                             font.pixelSize: 12
                             wrapMode: TextEdit.Wrap
@@ -249,7 +280,7 @@ Window {
             Layout.fillWidth: true
             color: root.muted
             font.pixelSize: 11
-            text: "Ctrl+Enter runs all cells - Ctrl+N adds a cell - Ctrl+S saves"
+            text: "Main = body of main() - Normal = top-level declarations - Ctrl+Enter runs all - Ctrl+N adds a cell - Ctrl+S saves"
             elide: Text.ElideRight
         }
     }

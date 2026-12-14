@@ -1,0 +1,11 @@
+{
+  "argv": ["ijr-interpreter", "--kernel"],
+  "display_name": "Ijr++",
+  "language": "ijr",
+  "language_info": {
+    "name": "ijr",
+    "version": "0.9.0",
+    "file_extension": ".ijr",
+    "mimetype": "text/x-ijr"
+  }
+}

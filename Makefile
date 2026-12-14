@@ -3,7 +3,7 @@ VERSION  = $(shell cat VERSION)
 CXXFLAGS = -std=c++17 -Wall -Wextra -O2 -Isrc -DIJR_VERSION=\"$(VERSION)\"
 SRC      = src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp \
            src/sema/sema.cpp src/codegen/codegen.cpp src/module/module.cpp \
-           src/qt/qtproject.cpp src/interp/interp.cpp src/main.cpp
+           src/qt/qtproject.cpp src/interp/interp.cpp src/interp/kernel.cpp src/main.cpp
 # The embedding API only needs the front end + interpreter (no main.cpp).
 EMBED_SRC = src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp \
             src/interp/interp.cpp src/embed/ijr_embed.cpp

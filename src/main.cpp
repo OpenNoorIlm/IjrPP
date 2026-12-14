@@ -5,6 +5,7 @@
 #include "module/module.hpp"
 #include "qt/qtproject.hpp"
 #include "interp/interp.hpp"
+#include "interp/kernel.hpp"
 #include "diag.hpp"
 #include <fstream>
 #include <iostream>
@@ -346,6 +347,7 @@ void print_usage() {
         "usage: ijr-parse  [--dump-ast|--check|--emit-cpp|--resolve|--internal-error|--external-error] <file.ijr>\n"
         "       ijr-interpreter [--run] <file.ijr> [args...]   run without g++ (fast debugging)\n"
         "       ijr-interpreter --repl                        interactive interpreter\n"
+        "       ijr-interpreter --kernel                      notebook kernel (stdin/stdout protocol)\n"
         "       ijr-compile compile <input.ijr> [--internal-error] [-o out] [-O0..-O3] [--native] [--debug] [--fast] [--no-cache] [--keep-cpp] [-Xcc <g++ flag>] [--link <linker flag>] [--simd-sdk <amd|intel|riscv|arm|none>] [--module-path <dir>]\n"
         "       ijr-compile compile <input.ijr> --qt-project [--inbuilt-qt|--outbuild-qt] [--qt-folder <Qt dir>] [--qt-version 5|6] [--qt-name <name>] [--qt-console] [--qt-qml] [--release|--debug] [-o out]\n"
         "       ijr-compile compile <input.ijr> --cmake [-o dir]   emit a CMake project instead of building\n"
@@ -354,7 +356,7 @@ void print_usage() {
 }
 
 int main(int argc, char** argv) {
-    enum class Action { Parse, DumpAst, Check, EmitCpp, Resolve, Compile, Test, Run, Repl, EmitGpu };
+    enum class Action { Parse, DumpAst, Check, EmitCpp, Resolve, Compile, Test, Run, Repl, Kernel, EmitGpu };
 
     std::string invoked = base_name(argc > 0 ? argv[0] : "ijr-parse");
     bool compile_tool = (invoked == "ijr-compile");
@@ -404,6 +406,7 @@ int main(int argc, char** argv) {
         else if (a == "--external-error") want_external = true;
         else if (a == "--run")       action = Action::Run;
         else if (a == "--repl")      action = Action::Repl;
+        else if (a == "--kernel")    action = Action::Kernel;
         else if (a == "--check")      action = Action::Check;
         else if (a == "--dump-ast")   action = Action::DumpAst;
         else if (a == "--emit-cpp")   action = Action::EmitCpp;
@@ -463,6 +466,12 @@ int main(int argc, char** argv) {
         }
         else if (!a.empty() && a[0] == '-') { std::cerr << "unknown option " << a << "\n"; return 1; }
         else files.push_back(a);
+    }
+
+    if (action == Action::Kernel) {
+        Ijr::Program empty;
+        Ijr::Kernel kernel(empty);
+        return kernel.serve();
     }
 
     if (action == Action::Repl || (action == Action::Run && files.empty())) {

@@ -1,21 +1,79 @@
-` notebook_test.ijr - headless test of the Ijr-Notebook backend.
+` notebook_test.ijr - headless test of the Ijr-Notebook backend and kernel.
+` Run with: make notebook-test
 import ijr::lib
 
+func Has(str(text), str(needle)) -> bool:
+    return text.find(needle) != std::string::npos
+
+func Fail(int(code), str(what), str(got)) -> int:
+    printl("FAIL (", code, "): ", what, " -> ", got)
+    Kernel::Stop()
+    return code
+
 func main() -> int:
-    str o = RunCell("func main() -> int:\n    printl(2 + 3)\n    return 0\n")
-    if o.find("5") == std::string::npos:
-        printl("RunCell failed: ", o)
-        return 1
-    str chk = CheckCell("func main() -> int:\n    return 0\n")
-    if chk.find("OK") == std::string::npos:
-        printl("CheckCell failed: ", chk)
-        return 2
+    ` --- a NORMAL cell declares a class, a function and a variable ---
+    str o = RunCellAs("class Greeter(int(n)):\n    Public func hello(child: self) -> str:\n        return \"hi \" + str(self.n)\n\nx : int = 9\nfunc twice(int(v)) -> int:\n    return v * 2\n", "normal")
+    if not Has(o, "(no output)"):
+        return Fail(1, "normal cell with declarations", o)
+
+    ` --- a MAIN cell uses all of it ---
+    str o2 = RunCellAs("printl(x)\nprintl(twice(x))\nGreeter g\ng.n = 3\nprintl(g.hello())\n", "main")
+    if not Has(o2, "9") or not Has(o2, "18") or not Has(o2, "hi 3"):
+        return Fail(2, "main cell sees declarations", o2)
+
+    ` --- a second MAIN cell sees state from the first ---
+    str o3 = RunCellAs("y := x + 10\nprintl(y)\n", "main")
+    if not Has(o3, "19"):
+        return Fail(3, "second main cell sets state", o3)
+    str o4 = RunCellAs("printl(y)\n", "main")
+    if not Has(o4, "19"):
+        return Fail(4, "state survives between main cells", o4)
+
+    ` --- errors are reported but do not kill the session ---
+    str o5 = RunCellAs("printl(1 / 0)\n", "main")
+    if not Has(o5, "division by zero"):
+        return Fail(5, "runtime error is reported", o5)
+    str o5b = RunCellAs("func broken( -> int:\n", "normal")
+    if not Has(o5b, "error"):
+        return Fail(15, "parse error is reported", o5b)
+    str o6 = RunCellAs("printl(\"alive\")\n", "main")
+    if not Has(o6, "alive"):
+        return Fail(6, "session survives an error", o6)
+
+    ` --- restart clears every declaration and the execution count ---
+    str r = RestartKernel()
+    if not Has(r, "restarted"):
+        return Fail(7, "restart message", r)
+    str o7 = RunCellAs("printl(x)\n", "main")
+    if not Has(o7, "undefined name"):
+        return Fail(8, "restart forgot old declarations", o7)
+    if not Has(o7, "[1]"):
+        return Fail(9, "restart resets the execution count", o7)
+    str o8 = RunCellAs("z : int = 5\nprintl(z)\n", "normal")
+    if not Has(o8, "5"):
+        return Fail(10, "session works after restart", o8)
+
+    ` --- compiler check still works, for main cells too ---
+    str chk = CheckCell("func helper() -> int:\n    return 1\n")
+    if not Has(chk, "OK"):
+        return Fail(11, "CheckCell normal", chk)
+    str chk2 = CheckCellAs("printl(\"checked\")\n", "main")
+    if not Has(chk2, "OK"):
+        return Fail(12, "CheckCellAs main", chk2)
+
+    ` --- notebook file roundtrip (kinds are part of the format) ---
     str path = TempDir() + "/test.ijrnb"
-    str text = "cell one\n---cell---\ncell two\n"
+    str text = "---cell--- main\nprintl(1)\n---cell--- normal\nint a = 1\n"
     SaveNotebook(path, text)
     str back = LoadNotebook(path)
     if back != text:
-        printl("notebook roundtrip failed")
-        return 3
+        return Fail(13, "notebook roundtrip", back)
+
+    ` --- kernelspec: language + display name ---
+    str info = KernelInfo()
+    if not Has(info, "Ijr++") or not Has(info, "ijr"):
+        return Fail(14, "kernelspec info", info)
+
+    Kernel::Stop()
     printl("notebook backend ok")
     return 0

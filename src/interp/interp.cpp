@@ -6,6 +6,7 @@
 //  milliseconds instead of seconds.
 // ============================================================
 #include "interp.hpp"
+#include "diag.hpp"
 #include "lexer/lexer.hpp"
 #include "parser/parser.hpp"
 
@@ -227,6 +228,56 @@ Value defaultForType(const TypeNode& t) {
 
 // ---------------------------------------------------------------- interpreter impl
 
+// Captures everything written to std::cout while it is alive (used to turn
+// a cell's prints into a kernel response).
+struct CoutCapture {
+    std::ostringstream buf;
+    std::streambuf* old = nullptr;
+    bool active = false;
+    explicit CoutCapture(bool on) {
+        if (on) { old = std::cout.rdbuf(buf.rdbuf()); active = true; }
+    }
+    ~CoutCapture() { if (active) std::cout.rdbuf(old); }
+    std::string str() { return buf.str(); }
+};
+
+std::vector<std::string> splitLines(const std::string& s) {
+    std::vector<std::string> out;
+    std::istringstream is(s);
+    std::string l;
+    while (std::getline(is, l)) out.push_back(l);
+    return out;
+}
+
+std::string joinLines(const std::vector<std::string>& v) {
+    std::string r;
+    for (auto& l : v) r += l + "\n";
+    return r;
+}
+
+bool blankLine(const std::string& l) {
+    return l.find_first_not_of(" \t\r") == std::string::npos;
+}
+
+bool indentedLine(const std::string& l) {
+    return !l.empty() && (l[0] == ' ' || l[0] == '\t');
+}
+
+// A Normal cell may mix top-level declarations (`class`, `func`, `data`...)
+// with executable statements. This is a Jupyter-style convenience: the
+// declarations are merged into the session, the rest runs. A block is a
+// declaration when it parses on its own as a top-level program.
+bool parsesAsDecls(const std::string& src) {
+    try {
+        Lexer lex(src);
+        Parser p(lex.tokenize());
+        p.parse_program();
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 struct InterpImpl {
     Program* prog = nullptr;
     std::unordered_map<std::string, FuncDecl*> funcs;
@@ -241,6 +292,14 @@ struct InterpImpl {
     std::vector<std::string> argv;
     int curLine = 0;
     std::vector<Value> caught;   // #error stack
+    // ---- persistent kernel session ----
+    // Base program the session started from; restart() re-indexes it to drop
+    // everything the session added.
+    Program* baseProg = nullptr;
+    // Every snippet parsed by the session: the function/class tables point
+    // into these Programs, so they must stay alive as long as the session.
+    std::vector<std::unique_ptr<Program>> keep;
+    int execCount = 0;
 
     // ---- program indexing ----
     void index(Program& p) {
@@ -1931,6 +1990,194 @@ struct InterpImpl {
         Value callee = eval(*c.callee, env);
         return callValue(callee, args, c.kwargs, c.line);
     }
+
+    // ---- persistent kernel session ----
+    struct SnippetResult {
+        bool ok = true;
+        std::string output;
+        std::string error;
+    };
+
+    std::unique_ptr<Program> parseProgram(const std::string& src) {
+        Lexer lex(src);
+        Parser p(lex.tokenize());
+        return p.parse_program();
+    }
+
+    // Register a parsed snippet's declarations so later cells can use them.
+    // The snippet Program is kept alive: the tables point into it.
+    void mergeDecls(std::unique_ptr<Program> sub, const std::string& skipFunc = "") {
+        for (auto& f : sub->free_funcs)
+            if (f->name != skipFunc) funcs[f->name] = f.get();
+        for (auto& c : sub->classes) classes[c->name] = c.get();
+        for (auto& e : sub->error_classes) eclasses[e->name] = e.get();
+        for (auto& d : sub->datas) datas[d->name] = d.get();
+        keep.push_back(std::move(sub));
+    }
+
+    // The wrapper adds one line at the top: map an error line back to the
+    // line the user actually typed.
+    static int cellLine(int wrappedLine) {
+        return wrappedLine > 1 ? wrappedLine - 1 : wrappedLine;
+    }
+
+    // Some parser messages embed the line in the text ("... at line N")
+    // instead of carrying a location: shift them the same way.
+    static std::string adjustLineMentions(const std::string& msg) {
+        std::string r = msg;
+        const std::string tag = " at line ";
+        size_t p = r.find(tag);
+        while (p != std::string::npos) {
+            size_t b = p + tag.size();
+            size_t e = b;
+            while (e < r.size() && r[e] >= '0' && r[e] <= '9') e++;
+            if (e == b) break;
+            int n = std::atoi(r.substr(b, e - b).c_str());
+            r = r.substr(0, b) + std::to_string(cellLine(n)) + r.substr(e);
+            p = r.find(tag, b);
+        }
+        return r;
+    }
+
+    void startSession(Program& p) {
+        baseProg = &p;
+        index(p);
+        globals = std::make_shared<Env>();
+        argv.clear();
+        keep.clear();
+        execCount = 0;
+        staticFields.clear();
+        caught.clear();
+    }
+
+    void restartSession() {
+        if (baseProg) index(*baseProg);
+        globals = std::make_shared<Env>();
+        keep.clear();
+        execCount = 0;
+        staticFields.clear();
+        caught.clear();
+    }
+
+    // Parse one cell, merge its declarations into the session and run it.
+    // Main cells run as the body of main(); Normal cells run at top level
+    // (declaration blocks are merged, statement blocks executed in order).
+    // `capture` redirects std::cout into the returned output (the REPL keeps
+    // it off so prompts and input() stay interactive).
+    SnippetResult runSnippet(const std::string& code, bool mainCell, bool capture = true) {
+        SnippetResult r;
+        CoutCapture cap(capture);
+        if (!globals) globals = std::make_shared<Env>();
+        try {
+            const std::string entryName = mainCell ? "main" : "__ijr_kernel__";
+            std::vector<std::string> lines = splitLines(code);
+            std::vector<std::string> declLines(lines.size());
+            std::vector<std::string> stmtLines(lines.size());
+            bool haveStmt = false;
+            bool haveDecl = false;
+
+            if (mainCell) {
+                stmtLines = lines;
+                for (auto& l : lines) if (!blankLine(l)) haveStmt = true;
+            } else {
+                // Group top-level blocks (a line at column 0 plus its indented
+                // body) and classify each one as declaration or statement.
+                size_t i = 0;
+                while (i < lines.size()) {
+                    if (blankLine(lines[i])) { i++; continue; }
+                    size_t start = i;
+                    bool indented = indentedLine(lines[i]);
+                    i++;
+                    while (i < lines.size() &&
+                           (indentedLine(lines[i]) || blankLine(lines[i]))) {
+                        // A blank line ends the block only when the next
+                        // non-blank line is at column 0.
+                        if (blankLine(lines[i])) {
+                            size_t j = i;
+                            while (j < lines.size() && blankLine(lines[j])) j++;
+                            if (j >= lines.size() || !indentedLine(lines[j])) break;
+                            i = j;
+                            continue;
+                        }
+                        i++;
+                    }
+                    std::vector<std::string> block(lines.begin() + start, lines.begin() + i);
+                    bool isDecl = !indented && parsesAsDecls(joinLines(block));
+                    auto& dst = isDecl ? declLines : stmtLines;
+                    for (size_t k = start; k < i; k++) dst[k] = lines[k];
+                    if (isDecl) haveDecl = true;
+                    else for (size_t k = start; k < i; k++) if (!blankLine(lines[k])) haveStmt = true;
+                }
+            }
+
+            // Declarations: merge them into the session (no execution -
+            // top-level code does not run by itself in Ijr).
+            if (haveDecl) {
+                try {
+                    std::unique_ptr<Program> sub = parseProgram(joinLines(declLines));
+                    mergeDecls(std::move(sub));
+                } catch (...) {
+                    // Not really declarations after all: run the whole cell
+                    // as statements so nothing is lost.
+                    declLines.assign(lines.size(), "");
+                    stmtLines = lines;
+                    haveStmt = true;
+                }
+            }
+
+            // Statements: run them as the body of the entry function, with
+            // blank lines kept so error line numbers match the cell.
+            if (haveStmt) {
+                std::string src = "func " + entryName + "() -> int:\n";
+                for (auto& l : stmtLines) src += "    " + l + "\n";
+                std::unique_ptr<Program> sub = parseProgram(src);
+                FuncDecl* entry = nullptr;
+                for (auto& f : sub->free_funcs)
+                    if (f->name == entryName) entry = f.get();
+                mergeDecls(std::move(sub), entryName);
+                if (entry) {
+                    // Like Jupyter: only a trailing expression is displayed
+                    // (an assignment is an expression statement too, but its
+                    // value is not shown).
+                    bool lastIsExpr = false;
+                    if (!entry->body.empty()) {
+                        if (auto* es = dynamic_cast<const ExprStmt*>(entry->body.back().get()))
+                            lastIsExpr = dynamic_cast<const AssignExpr*>(es->expr.get()) == nullptr;
+                    }
+                    try {
+                        Value v = execBlock(entry->body, globals);
+                        if (lastIsExpr && v.k != VK::Null) std::cout << toStr(v) << "\n";
+                    } catch (ReturnSig& rs) {
+                        // main's exit code is not output; a top-level expression
+                        // in a Normal cell shows its value, like the REPL.
+                        if (!mainCell && rs.v.k != VK::Null) std::cout << toStr(rs.v) << "\n";
+                    }
+                }
+            }
+        } catch (RuntimeErr& e) {
+            r.ok = false;
+            r.error = "runtime error: " + toStr(e.err);
+            if (e.line > 0) r.error += "  (line " + std::to_string(cellLine(e.line)) + ")";
+        } catch (Diagnostic& e) {
+            r.ok = false;
+            r.error = std::string("error: ") + e.what();
+            if (e.line > 0) r.error += "  (line " + std::to_string(cellLine(e.line)) + ")";
+        } catch (BreakSig&) {
+            r.ok = false;
+            r.error = "error: 'break' outside a loop";
+        } catch (ContinueSig&) {
+            r.ok = false;
+            r.error = "error: 'continue' outside a loop";
+        } catch (std::exception& e) {
+            r.ok = false;
+            r.error = adjustLineMentions(std::string("error: ") + e.what());
+        } catch (...) {
+            r.ok = false;
+            r.error = "error: unknown failure";
+        }
+        r.output = cap.str();
+        return r;
+    }
 };
 
 } // namespace
@@ -1978,11 +2225,7 @@ int Interpreter::run(Program& prog, const std::vector<std::string>& args) {
 
 int Interpreter::repl(Program& prog) {
     auto& in = impl_->in;
-    in.index(prog);
-    in.globals = std::make_shared<Env>();
-    in.argv.clear();
-    // Keep every parsed snippet alive: function/class tables point into them.
-    std::vector<std::unique_ptr<Program>> keep;
+    in.startSession(prog);
     std::cout << "Ijr++ interpreter - type code, blank line runs, :quit exits\n";
     std::string pending;
     std::string line;
@@ -1996,7 +2239,7 @@ int Interpreter::repl(Program& prog) {
             continue;
         }
         if (pending.empty() && line == ":reset") {
-            in.globals = std::make_shared<Env>();
+            in.restartSession();
             std::cout << "cleared\n";
             continue;
         }
@@ -2009,41 +2252,32 @@ int Interpreter::repl(Program& prog) {
         if (!line.empty()) continue;   // keep reading until a blank line
         std::string code = pending;
         pending.clear();
-        try {
-            // Wrap the snippet in a function, then run its body directly in
-            // the global environment so declarations persist between inputs.
-            std::string src = "func __ijr_repl__() -> int:\n";
-            std::istringstream is(code);
-            std::string l;
-            while (std::getline(is, l)) src += "    " + l + "\n";
-            Lexer lex(src);
-            Parser p(lex.tokenize());
-            keep.push_back(p.parse_program());
-            Program& sub = *keep.back();
-            FuncDecl* replFn = nullptr;
-            for (auto& f : sub.free_funcs) {
-                if (f->name == "__ijr_repl__") replFn = f.get();
-                else in.funcs[f->name] = f.get();
-            }
-            for (auto& c : sub.classes) in.classes[c->name] = c.get();
-            for (auto& e : sub.error_classes) in.eclasses[e->name] = e.get();
-            if (replFn) {
-                try {
-                    Value r = in.execBlock(replFn->body, in.globals);
-                    if (r.k != VK::Null) std::cout << toStr(r) << "\n";
-                } catch (ReturnSig& r) {
-                    if (r.v.k != VK::Null) std::cout << toStr(r.v) << "\n";
-                }
-            }
-        } catch (RuntimeErr& e) {
-            std::cerr << "runtime error: " << toStr(e.err);
-            if (e.line > 0) std::cerr << "  (line " << e.line << ")";
-            std::cerr << "\n";
-        } catch (std::exception& e) {
-            std::cerr << "error: " << e.what() << "\n";
-        }
+        // The snippet runs in the shared session, so declarations persist;
+        // output is not captured so prompts and input() stay interactive.
+        auto r = in.runSnippet(code, false, false);
+        if (!r.ok) std::cerr << r.error << "\n";
     }
     return 0;
+}
+
+void Interpreter::startSession(Program& prog) {
+    impl_->in.startSession(prog);
+}
+
+void Interpreter::restartSession() {
+    impl_->in.restartSession();
+}
+
+CellResult Interpreter::execCell(const std::string& code, CellKind kind) {
+    auto& in = impl_->in;
+    in.execCount++;
+    auto r = in.runSnippet(code, kind == CellKind::Main);
+    CellResult out;
+    out.ok = r.ok;
+    out.count = in.execCount;
+    out.output = r.output;
+    out.error = r.error;
+    return out;
 }
 
 } // namespace Ijr
