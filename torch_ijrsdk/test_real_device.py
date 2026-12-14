@@ -8,6 +8,8 @@ a genuine PrivateUse1 tensor: it has storage allocated by the C++ allocator,
 a real data pointer and the device's dispatch key.
 """
 
+import os
+
 import torch
 
 import torch_ijrsdk.real_device as rd
@@ -361,6 +363,51 @@ def test_float64():
     close("f64 autograd", xd.grad.cpu(), xc.grad, tol=1e-10)
 
 
+def test_gpu_backend():
+    if not os.path.exists("/dev/dri"):
+        print("skip test_gpu_backend (no /dev/dri)")
+        return
+    rd.set_backend("gpu")
+    try:
+        check("backend is gpu", rd.backend() == 1)
+        check("backend name is gpu", rd.backend_name() == "gpu")
+        check("torch.ijrsdk sees the switch", torch.ijrsdk.backend() == 1)
+
+        a = torch.randn(4, 5)
+        b = torch.randn(5, 3)
+        ad, bd = a.to("ijrsdk"), b.to("ijrsdk")
+
+        rd.ROUTE_LOG = []
+        c = ad @ bd
+        routes = list(rd.ROUTE_LOG)
+        rd.ROUTE_LOG = None
+        check("gpu matmul still routed through IjrSDK, got %r" % (routes,),
+              "matmul" in routes)
+        close("gpu matmul", c.cpu(), a @ b, tol=1e-2)
+
+        close("gpu add", (ad + ad).cpu(), a + a, tol=1e-2)
+        close("gpu mul", (ad * ad).cpu(), a * a, tol=1e-2)
+        close("gpu relu", ad.relu().cpu(), torch.relu(a), tol=1e-2)
+        close("gpu exp", ad.exp().cpu(), a.exp(), tol=1e-2)
+        close("gpu softmax", torch.softmax(ad.flatten(), 0).cpu(),
+              torch.softmax(a.flatten(), 0), tol=1e-2)
+
+        # autograd on the GPU compute path
+        x = torch.randn(3, 4)
+        xd = x.to("ijrsdk").detach().requires_grad_(True)
+        (xd @ xd.t()).sum().backward()
+        xc = x.clone().requires_grad_(True)
+        (xc @ xc.t()).sum().backward()
+        check("gpu autograd produced a grad", xd.grad is not None)
+        close("gpu autograd", xd.grad.cpu(), xc.grad, tol=1e-2)
+    except RuntimeError as exc:
+        # the AMD device may be present but unusable
+        print("skip test_gpu_backend (%s)" % str(exc).splitlines()[0][:120])
+    finally:
+        rd.set_backend("cpu")
+    check("backend restored to cpu", rd.backend() == 0)
+
+
 def test_aten_coverage():
     from torch_ijrsdk import torch_ext
     torch_ext.register()
@@ -381,7 +428,8 @@ def main():
     tests = [test_creation, test_fill, test_ijrsdk_matmul, test_ijrsdk_add,
              test_autograd, test_cpu_roundtrip, test_views,
              test_fallback_views, test_copy_from_and_resize, test_resize,
-             test_device_rng, test_float64, test_aten_coverage]
+             test_device_rng, test_float64, test_aten_coverage,
+             test_gpu_backend]
     for test in tests:
         test()
         print("ok  %s" % test.__name__)

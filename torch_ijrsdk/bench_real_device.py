@@ -7,13 +7,17 @@ Run with a torch-enabled python:
 The device's memory is host memory and the IjrSDK CPU kernels are scalar
 loops over Tensor get/set, so these numbers describe the current cost of the
 device path (Python kernel + ctypes bridge + Ijr loop), not its potential.
+The device is timed with both IjrSDK backends: cpu, and the AMD gpu when
+/dev/dri is usable.  Small tensors may not gain from the gpu - the per-op
+dispatch and the host<->device copies dominate there.
 """
 
+import os
 import time
 
 import torch
 
-import torch_ijrsdk.real_device  # noqa: F401  (sets the ijrsdk backend up)
+import torch_ijrsdk.real_device as rd
 
 
 def bench(fn, warmup=3, iters=10):
@@ -31,29 +35,46 @@ def bench(fn, warmup=3, iters=10):
 def run(name, cpu_args, op, iters=10):
     dev_args = [t.to("ijrsdk") for t in cpu_args]
     cpu_t = bench(lambda: op(*cpu_args), iters=iters)
-    dev_t = bench(lambda: op(*dev_args), iters=iters)
-    print("%-22s cpu %9.3f ms   device %9.3f ms   x%8.1f"
-          % (name, cpu_t * 1e3, dev_t * 1e3, dev_t / cpu_t), flush=True)
-    return cpu_t, dev_t
+
+    rd.set_backend("cpu")
+    dev_cpu_t = bench(lambda: op(*dev_args), iters=iters)
+
+    dev_gpu_t = None
+    if os.path.exists("/dev/dri"):
+        try:
+            rd.set_backend("gpu")
+            op(*dev_args)          # initialize the GPU path before timing
+            dev_gpu_t = bench(lambda: op(*dev_args), iters=iters)
+        except RuntimeError as exc:
+            print("  gpu backend unavailable: %s"
+                  % str(exc).splitlines()[0][:80])
+        finally:
+            rd.set_backend("cpu")
+
+    gpu_col = "         n/a" if dev_gpu_t is None else "%11.3f" % (dev_gpu_t * 1e3)
+    print("%-22s cpu %8.3f   device-cpu %8.3f   device-gpu %s   (ms)"
+          % (name, cpu_t * 1e3, dev_cpu_t * 1e3, gpu_col), flush=True)
+    return cpu_t, dev_cpu_t, dev_gpu_t
 
 
 def main():
     torch.manual_seed(0)
-    a = torch.randn(128, 128)
-    b = torch.randn(128, 128)
-    run("matmul f32 128x128", (a, b), torch.matmul)
 
-    a64, b64 = a.double(), b.double()
+    a = torch.randn(256, 256)
+    b = torch.randn(256, 256)
+    run("matmul f32 256x256", (a, b), torch.matmul)
+
+    a64, b64 = a[:128, :128].double(), b[:128, :128].double()
     run("matmul f64 128x128", (a64, b64), torch.matmul)
 
-    x = torch.randn(65536)
-    y = torch.randn(65536)
-    run("add f32 64k", (x, y), torch.add)
-    run("mul f32 64k", (x, y), torch.mul)
-    run("relu f32 64k", (x,), torch.relu)
-    run("exp f32 64k", (x,), torch.exp)
+    x = torch.randn(262144)
+    y = torch.randn(262144)
+    run("add f32 256k", (x, y), torch.add)
+    run("mul f32 256k", (x, y), torch.mul)
+    run("relu f32 256k", (x,), torch.relu)
+    run("exp f32 256k", (x,), torch.exp)
 
-    x64, y64 = x.double(), y.double()
+    x64, y64 = x[:65536].double(), y[:65536].double()
     run("add f64 64k", (x64, y64), torch.add)
     return 0
 

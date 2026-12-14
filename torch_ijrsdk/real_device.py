@@ -27,6 +27,11 @@ kernels of its own.
 
 Requires ``libijrsdk.so`` next to this package (``make torchsdk-bridge``).
 
+``torch.ijrsdk.set_backend("gpu")`` (or ``real_device.set_backend("gpu")``)
+switches IjrSDK's compute to the AMD GPU backend - the device, its allocator
+and the PrivateUse1 kernels do not change, only the kernels libijrsdk runs
+internally.  ``torch.ijrsdk.backend()`` / ``backend_name()`` query it.
+
 Note: do not import this module and :mod:`torch_ijrsdk.device` in the same
 process - both claim the PrivateUse1 backend.
 """
@@ -109,6 +114,18 @@ class _IjrSdkModule:
     def set_rng_state(self, state, device=None):
         _ext.set_rng_state(state)
 
+    def set_backend(self, which):
+        """torch.ijrsdk.set_backend("cpu" | "gpu") - the IjrSDK compute backend."""
+        return set_backend(which)
+
+    def backend(self):
+        """torch.ijrsdk.backend() - 0 = cpu, 1 = gpu."""
+        return backend()
+
+    def backend_name(self):
+        """torch.ijrsdk.backend_name() - "cpu" or "gpu"."""
+        return backend_name()
+
 
 def _setup_device_name():
     global DEVICE
@@ -133,6 +150,38 @@ def _ijr():
         import torch_ijrsdk
         _ijr_mod = torch_ijrsdk
     return _ijr_mod
+
+
+def set_backend(which):
+    """Select the IjrSDK compute backend: ``"cpu"``/0 or ``"gpu"``/1.
+
+    This only changes which kernels libijrsdk runs inside (the bridge picks
+    the CPU or the AMD GPU ``Device``); the device's tensors, allocator and
+    the PrivateUse1 kernels are unchanged, so every op keeps calling the same
+    C ABI.  ``"gpu"`` needs a usable AMD GPU (``/dev/dri``); ops raise
+    RuntimeError if it is not there.  The f64 bridge entry points stay on the
+    CPU ``Device64`` kernels either way.
+    """
+    if which in ("cpu", 0):
+        value = 0
+    elif which in ("gpu", 1):
+        value = 1
+    else:
+        raise ValueError('backend must be "cpu"/0 or "gpu"/1, got %r' % (which,))
+    status = _ijr().set_backend(value)
+    if status != 0:
+        raise RuntimeError("ijrsdk_set_backend(%d) failed: %d" % (value, status))
+    return value
+
+
+def backend():
+    """The current IjrSDK compute backend: 0 = cpu, 1 = gpu."""
+    return _ijr().backend()
+
+
+def backend_name():
+    """The current IjrSDK compute backend as ``"cpu"`` or ``"gpu"``."""
+    return "cpu" if backend() == 0 else "gpu"
 
 
 def _log(name):

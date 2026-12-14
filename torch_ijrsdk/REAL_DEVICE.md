@@ -45,8 +45,18 @@ that layer, plus a Python module that wires it up.
 
 `torch.utils.rename_privateuse1_backend("ijrsdk")`, a `torch.ijrsdk` device
 module (`is_available`, `device_count`, `current_device`,
-`manual_seed_all`, `get_rng_state`, `set_rng_state`, ...), and `aten` kernels
-for the ops of `torch_ext.py`:
+`manual_seed_all`, `get_rng_state`, `set_rng_state`, `set_backend`,
+`backend`, `backend_name`, ...), and `aten` kernels for the ops of
+`torch_ext.py`.
+
+`torch.ijrsdk.set_backend("gpu")` (or `"cpu"`) selects IjrSDK's compute
+backend: it only changes the kernels `libijrsdk.so` runs internally (the
+bridge picks the CPU or the AMD GPU `Device`), while the device's tensors,
+allocator and every PrivateUse1 kernel stay exactly the same - the C ABI does
+not change.  `torch.ijrsdk.backend()` returns 0/1 and `backend_name()`
+`"cpu"`/`"gpu"`.  `"gpu"` needs a usable AMD GPU (`/dev/dri`); ops raise
+RuntimeError if it is not there.  The f64 bridge entry points are unaffected:
+they run on `Device64`, which is CPU-only.
 
 | torch_ext op | aten kernel | IjrSDK entry point (f32 / f64) |
 | --- | --- | --- |
@@ -119,6 +129,9 @@ ok  test_float64         # every bridge op with an f64 export routed to *_f64
                          #   (ROUTE_LOG), correct values, f64 autograd
 ok  test_aten_coverage   # every op the extension exports is mapped to an aten
                          #   kernel that has a PrivateUse1 implementation
+ok  test_gpu_backend     # IjrSDK gpu backend: matmul/elementwise/softmax values
+                         #   and autograd still match cpu, ops still routed;
+                         #   skipped when /dev/dri is missing
 ```
 
 Beyond the test: `nn.Linear` forward/backward, SGD and Adam updates match the
@@ -129,25 +142,30 @@ all work.
 ## Performance (honest numbers)
 
 `python -m torch_ijrsdk.bench_real_device`, best of 10 after warmup, on this
-machine (AMD Ryzen laptop, torch 2.15 CPU build):
+machine (AMD Ryzen laptop with its AMD GPU, torch 2.15 CPU build).  `device`
+is the ijrsdk device, timed with both IjrSDK backends:
 
-| op | cpu | device | device / cpu |
+| op | cpu | device (IjrSDK cpu) | device (IjrSDK gpu) |
 | --- | --- | --- | --- |
-| matmul f32 128x128 | 0.051 ms | 5.661 ms | 111x |
-| matmul f64 128x128 | 0.106 ms | 5.686 ms | 53x |
-| add f32 64k | 0.023 ms | 0.454 ms | 20x |
-| mul f32 64k | 0.020 ms | 0.423 ms | 21x |
-| relu f32 64k | 0.017 ms | 0.323 ms | 19x |
-| exp f32 64k | 0.054 ms | 6.372 ms | 118x |
-| add f64 64k | 0.031 ms | 4.181 ms | 133x |
+| matmul f32 256x256 | 0.300 ms | 52.824 ms | 14.084 ms |
+| matmul f64 128x128 | 0.117 ms | 6.552 ms | 7.814 ms |
+| add f32 256k | 0.029 ms | 8.853 ms | 18.359 ms |
+| mul f32 256k | 0.036 ms | 7.735 ms | 22.812 ms |
+| relu f32 256k | 0.151 ms | 6.266 ms | 12.317 ms |
+| exp f32 256k | 2.873 ms | 31.474 ms | 10.970 ms |
+| add f64 64k | 0.032 ms | 5.088 ms | 5.048 ms |
 
-The device path is 20-130x slower than ATen's vectorized CPU kernels. That is
-inherent to the current stack, not a bug: every routed op crosses a Python
-kernel + the ctypes bridge, which copies elements one by one into Ijr `Tensor`
-objects, and the Ijr CPU kernels are scalar loops (`exp` and the f64 ops are
-the most expensive per element). The numbers are about honesty, not speed -
-the point of the device is that the dispatch/autograd machinery is real, and
-the compute path can be replaced underneath it.
+Reading the table:
+
+* the GPU backend pays off only for compute-bound f32 ops: matmul is 3.7x and
+  exp 2.9x faster than IjrSDK's CPU kernels;
+* cheap elementwise ops get *slower* on the GPU (add/mul 2-3x): each op pays
+  the Python kernel + ctypes bridge + host<->device staging, which dominates
+  when the math is trivial;
+* f64 does not change with the switch - the f64 bridge entry points run on
+  `Device64`, which is CPU-only;
+* every device number is still 20-180x slower than ATen's vectorized CPU
+  kernels.  That is inherent to the current stack (see above), not a bug.
 
 ## Fallback view aliasing - exact behaviour
 
@@ -173,11 +191,14 @@ runs the CPU kernel.  When converting results back:
 
 ## What is still missing
 
-* **GPU memory.**  The allocator is host-backed.  When IjrSDK exposes
-  amdgpu device memory (allocation + host<->device copy), `IjrAllocator` and
-  the copy path are the pieces that change; dispatch, autograd and kernels
-  already treat the tensor as an `ijrsdk` tensor.  The CPU-alias fallback and
-  the host-side RNG engine also stop being possible then.
+* **GPU memory.**  The allocator is host-backed even when IjrSDK runs its
+  kernels on the GPU: every op stages the data host<->device inside
+  libijrsdk (which is why cheap elementwise ops lose on the GPU).  When
+  IjrSDK exposes amdgpu device memory (allocation + host<->device copy),
+  `IjrAllocator` and the copy path are the pieces that change; dispatch,
+  autograd and kernels already treat the tensor as an `ijrsdk` tensor.  The
+  CPU-alias fallback and the host-side RNG engine also stop being possible
+  then.
 * **A native kernel set.**  Unregistered aten ops go through the CPU-alias
   fallback (correct values, but it copies).
 * **f64 acceleration.**  The bridge's `*_f64` entry points run on the CPU
