@@ -85,5 +85,14 @@ func main() -> int:
     if w != 2: return 23
     if words[1] != "cX": return 24
 
+    ` front()/back()/at() name elements, like C++ references
+    array[int] fa = [1, 2]
+    fa.front() += 5
+    if fa[0] != 6: return 25
+    fa.at(1) = 9
+    if fa[1] != 9: return 26
+    fa.back() *= 2
+    if fa[1] != 18: return 27
+
     printl("compound assign ok")
     return 0

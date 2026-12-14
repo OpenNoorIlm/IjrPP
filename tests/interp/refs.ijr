@@ -1,4 +1,10 @@
 ` interpreter test: ref parameters and pointers
+class Box:
+    Public int v = 1
+
+class Counter:
+    Public static int total = 3
+
 func bump(ref int(x)) -> nothing:
     x = x + 1
 
@@ -18,4 +24,30 @@ func main() -> int:
     *p = 9
     if a != 9: return 3
     if *p != 9: return 4
+    ` a local ref aliases the target cell, primitives included
+    int r = 3
+    ref int rr = r
+    rr = 8
+    if r != 8: return 5
+    if rr != 8: return 6
+    ` refs to fields and array elements write through
+    Box bx
+    ref int bv = bx.v
+    bv = 4
+    if bx.v != 4: return 7
+    array[int] xs = [5]
+    ref int xe = xs[0]
+    xe = 7
+    if xs[0] != 7: return 8
+    ` assigning a ref to an object rebinds the target
+    Box b2
+    b2.v = 10
+    ref Box br = bx
+    br = b2
+    if bx.v != 10: return 9
+    ` refs to static fields share storage too
+    ref int sr = Counter::total
+    sr = 11
+    if Counter::total != 11: return 10
+    printl("refs ok")
     return 0

@@ -162,5 +162,35 @@ func main() -> int:
     int* pb = pa
     if pa != pb: return 35
 
+    ` 36-41: pointers order by address (a strict total order over distinct
+    ` objects), consistently with equality
+    Node* n14 = new Node()
+    Node* n15 = new Node()
+    if n14 == n15: return 36
+    if not (n14 < n15 or n15 < n14): return 37
+    if n14 < n14: return 38
+    if not (n14 <= n14): return 39
+    if n14 > n14: return 40
+    if not (n14 >= n14): return 41
+
+    ` 42-44: equal pointers are neither less nor greater
+    Node* n16 = n14
+    if n16 < n14: return 42
+    if n14 < n16: return 43
+    if n14 != n16: return 44
+
+    ` 45: for-in over array[T*] aliases the element pointer
+    for p in ptrs:
+        p->&value = 12
+    if n6->&value != 12: return 45
+
+    ` 46-50: null is address 0 in pointer ordering
+    Node* n17 = null
+    if not (n17 < n14): return 46
+    if n14 < n17: return 47
+    if n17 < n17: return 48
+    if n17 > n14: return 49
+    if not (n14 > n17): return 50
+
     printl("object semantics ok")
     return 0

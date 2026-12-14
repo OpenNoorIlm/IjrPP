@@ -9,5 +9,36 @@ func main() -> int:
     array[array[int]] lit = [inner]
     inner.push_back(4)
     if lit[0].size() != 3: return 2
+
+    ` 3-7: arrays compare and order by content like std::vector
+    array[int] a = [1, 2]
+    array[int] b = [1, 2]
+    array[int] c = [1, 3]
+    if a != b: return 3
+    if a == c: return 4
+    if not (a < c): return 5
+    if c < a: return 6
+    array[array[int]] n1 = [[1], [2]]
+    array[array[int]] n2 = [[1], [2]]
+    if n1 != n2: return 7
+
+    ` 8-10: for-in binds a reference to the element (auto&&)
+    array[int] ys = [1, 2]
+    for y in ys:
+        y = 99
+    if ys[0] != 99: return 8
+    array[str] ss = ["ab"]
+    for e in ss:
+        e = "zz"
+    if ss[0] != "zz": return 9
+    str t = "ab"
+    for ch in t:
+        ch = 90
+    if t != "ZZ": return 10
+
+    ` 11-13: bool is an integer in C++ comparisons
+    if 1 != true: return 11
+    if 0 != false: return 12
+    if not (true < 2): return 13
     printl("value semantics ok")
     return 0

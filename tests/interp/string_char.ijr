@@ -19,5 +19,20 @@ func main() -> int:
     for ch in "AB":
         total = total + int(ch)
     if total != 65 + 66: return 9
+    ` str() follows the compiled to_str overloads
+    if str(true) != "true": return 10
+    if str(false) != "false": return 11
+    if str(0.5) != "0.500000": return 12
+    if str(3.0) != "3.000000": return 13
+    str u = "a"
+    if str(u[0]) != "97": return 14      ` char promotes to int
+    ` at()/front()/back() name characters, like C++ references
+    str w = "ab"
+    w.at(0) = 90
+    if w != "Zb": return 15
+    w.front() = 89
+    if w != "Yb": return 16
+    w.back() = 88
+    if w != "YX": return 17
     printl("string char ok")
     return 0
