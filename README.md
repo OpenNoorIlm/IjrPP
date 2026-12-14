@@ -75,9 +75,13 @@ The notebook keeps ONE interpreter session for every cell - a kernel process
 defined by `notebook/kernel.json` and driven by `notebook/kernel.ijr` - so
 declarations made in one cell are visible in the next. A **Normal** cell is
 top-level code (class/function declarations, imports); a **Main** cell is the
-body of `main()` and is indented into it automatically. Output is prefixed with
-the cell's execution count, errors do not kill the session, and "Restart"
-clears every declaration.
+body of `main()` and is indented into it automatically. `import` inside a cell
+resolves like in a file program, from the kernel's working directory plus
+`IJR_MODULE_PATH`. Output is prefixed with the cell's execution count, errors do
+not kill the session, a cell that runs too long is interrupted
+(`IJR_CELL_TIMEOUT_MS`, default 60000, `0` disables it), and "Restart" clears
+every declaration. Legacy notebooks (no cell kinds) load as Normal cells; a cell
+that declares its own `main()` is flagged in the UI.
 
 ## A taste of the language
 

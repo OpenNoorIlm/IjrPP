@@ -11,6 +11,7 @@
 #include "parser/parser.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -102,6 +103,8 @@ struct FuncVal {
 struct ReturnSig { Value v; };
 struct BreakSig {};
 struct ContinueSig {};
+// Thrown when a notebook cell runs past its deadline (see checkDeadline).
+struct TimeoutSig {};
 
 // A language-level runtime error. `err` is an Error value (kind Error).
 struct RuntimeErr { Value err; int line = 0; };
@@ -302,6 +305,15 @@ struct InterpImpl {
     // into these Programs, so they must stay alive as long as the session.
     std::vector<std::unique_ptr<Program>> keep;
     int execCount = 0;
+    // Optional per-cell deadline (a cell that never returns must be killable).
+    bool hasDeadline = false;
+    std::chrono::steady_clock::time_point deadline;
+    // False while a notebook cell runs: stdin is then the kernel protocol,
+    // so input() must not read it.
+    bool interactive = true;
+    // Host-provided module resolution for `import` inside cells.
+    ModuleLoaderFn moduleLoader;
+    std::vector<std::string> modulePaths;
 
     // ---- program indexing ----
     void index(Program& p) {
@@ -315,6 +327,14 @@ struct InterpImpl {
 
     [[noreturn]] void fail(const std::string& msg) {
         throw RuntimeErr{mkError(msg), curLine};
+    }
+
+    // Abort the current cell when it runs past its deadline. Checked per
+    // statement (and per loop iteration), so `while true:` cannot hang the
+    // notebook forever.
+    void checkDeadline() {
+        if (hasDeadline && std::chrono::steady_clock::now() > deadline)
+            throw TimeoutSig{};
     }
 
     // ---- value copies ----
@@ -448,6 +468,7 @@ struct InterpImpl {
 
     Value execStmt(const Stmt& s, std::shared_ptr<Env> env) {
         curLine = s.line;
+        checkDeadline();
         // Note: all statement kinds are matched by dynamic_cast below.
         if (auto* v = dynamic_cast<const VarDecl*>(&s)) {
             return execVarDecl(*v, env);
@@ -513,6 +534,7 @@ struct InterpImpl {
         }
         if (auto* w = dynamic_cast<const WhileStmt*>(&s)) {
             while (truthy(eval(*w->cond, env))) {
+                checkDeadline();
                 try { execScoped(w->body, env); }
                 catch (BreakSig&) { break; }
                 catch (ContinueSig&) { continue; }
@@ -525,6 +547,7 @@ struct InterpImpl {
             std::string var = f->init ? f->init->name : "";
             int guard = 0;
             while (!f->cond || truthy(eval(*f->cond, fe))) {
+                checkDeadline();
                 if (++guard > 50000000) fail("loop guard: for loop ran too long");
                 try { execScoped(f->body, fe); }
                 catch (BreakSig&) { break; }
@@ -555,6 +578,7 @@ struct InterpImpl {
             if (it.k == VK::Array && it.arr) {
                 size_t count = it.arr->size();   // range captured once, like C++
                 for (size_t k = 0; k < count && k < it.arr->size(); ++k) {
+                    checkDeadline();
                     auto e = child(env);
                     e->vars[fe->name] = Cell(it.arr, &(*it.arr)[k]);
                     try { execBlock(fe->body, e); }
@@ -566,6 +590,7 @@ struct InterpImpl {
             if (it.k != VK::Str) fail("for-in needs an array or a string");
             size_t count = it.s.size();
             for (size_t k = 0; k < count && k < it.s.size(); ++k) {
+                checkDeadline();
                 auto e = child(env);
                 Cell c = e->declare(fe->name, mkChar((long long)it.s[k]));
                 // str chars are not cells: write the loop variable back after
@@ -1187,6 +1212,8 @@ struct InterpImpl {
             return mkNull();
         }
         if (n == "input" || n == "inputl" || n == "input_int" || n == "input_float") {
+            if (!interactive)
+                fail("input() is not available in the notebook kernel");
             if (!args.empty()) { std::cout << toStr(args[0]); std::cout.flush(); }
             std::string line;
             if (!std::getline(std::cin, line)) line = "";
@@ -2123,9 +2150,13 @@ struct InterpImpl {
     // (declaration blocks are merged, statement blocks executed in order).
     // `capture` redirects std::cout into the returned output (the REPL keeps
     // it off so prompts and input() stay interactive).
-    SnippetResult runSnippet(const std::string& code, bool mainCell, bool capture = true) {
+    SnippetResult runSnippet(const std::string& code, bool mainCell, bool capture = true,
+                             int timeoutMs = 0) {
         SnippetResult r;
         CoutCapture cap(capture);
+        hasDeadline = timeoutMs > 0;
+        if (hasDeadline)
+            deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         if (!globals) globals = std::make_shared<Env>();
         try {
             const std::string entryName = mainCell ? "main" : "__ijr_kernel__";
@@ -2172,15 +2203,24 @@ struct InterpImpl {
             // Declarations: merge them into the session (no execution -
             // top-level code does not run by itself in Ijr).
             if (haveDecl) {
+                std::unique_ptr<Program> sub;
                 try {
-                    std::unique_ptr<Program> sub = parseProgram(joinLines(declLines));
-                    mergeDecls(std::move(sub));
+                    sub = parseProgram(joinLines(declLines));
                 } catch (...) {
                     // Not really declarations after all: run the whole cell
                     // as statements so nothing is lost.
                     declLines.assign(lines.size(), "");
                     stmtLines = lines;
                     haveStmt = true;
+                }
+                if (sub) {
+                    // Imports in a cell resolve like a file program's, using
+                    // the session's working directory and module roots. A
+                    // resolution error is a cell error (reported below), not
+                    // a reason to re-run the code as statements.
+                    if (moduleLoader && !sub->imports.empty())
+                        moduleLoader(*sub, ".", modulePaths);
+                    mergeDecls(std::move(sub));
                 }
             }
 
@@ -2227,6 +2267,11 @@ struct InterpImpl {
         } catch (ContinueSig&) {
             r.ok = false;
             r.error = "error: 'continue' outside a loop";
+        } catch (TimeoutSig&) {
+            r.ok = false;
+            caught.clear();   // an interrupt may have unwound #error handling
+            r.error = "interrupted: the cell ran longer than " +
+                      std::to_string(timeoutMs) + " ms (declarations are kept; Restart clears them)";
         } catch (std::exception& e) {
             r.ok = false;
             r.error = adjustLineMentions(std::string("error: ") + e.what());
@@ -2234,6 +2279,7 @@ struct InterpImpl {
             r.ok = false;
             r.error = "error: unknown failure";
         }
+        hasDeadline = false;
         r.output = cap.str();
         return r;
     }
@@ -2327,10 +2373,21 @@ void Interpreter::restartSession() {
     impl_->in.restartSession();
 }
 
-CellResult Interpreter::execCell(const std::string& code, CellKind kind) {
+void Interpreter::setModuleLoader(ModuleLoaderFn fn) {
+    impl_->in.moduleLoader = std::move(fn);
+}
+
+void Interpreter::setModulePaths(const std::vector<std::string>& paths) {
+    impl_->in.modulePaths = paths;
+}
+
+CellResult Interpreter::execCell(const std::string& code, CellKind kind, int timeoutMs) {
     auto& in = impl_->in;
     in.execCount++;
-    auto r = in.runSnippet(code, kind == CellKind::Main);
+    bool oldInteractive = in.interactive;
+    in.interactive = false;   // stdin is the kernel protocol
+    auto r = in.runSnippet(code, kind == CellKind::Main, true, timeoutMs);
+    in.interactive = oldInteractive;
     CellResult out;
     out.ok = r.ok;
     out.count = in.execCount;

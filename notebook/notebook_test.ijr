@@ -11,6 +11,27 @@ func Fail(int(code), str(what), str(got)) -> int:
     return code
 
 func main() -> int:
+    ` --- test setup: an importable module and a short cell deadline ---
+    str moddir = TempDir() + "/modules"
+    std::filesystem::create_directories(moddir)
+    WriteAll(moddir + "/greet.ijr", "func greet(str(name)) -> str:\n    return \"hello \" + name\n\nclass Counter(int(n)):\n    Public func bump(child: self) -> int:\n        self.n = self.n + 1\n        return self.n\n")
+    setenv("IJR_MODULE_PATH", moddir.c_str(), 1)
+    setenv("IJR_CELL_TIMEOUT_MS", "1500", 1)
+
+    ` --- a NORMAL cell can import a module and use it right away ---
+    str imp = RunCellAs("import ijr::greet\nprintl(greet(\"cell\"))\n", "normal")
+    if not Has(imp, "hello cell"):
+        return Fail(16, "import inside a normal cell", imp)
+    str imp2 = RunCellAs("Counter c\nc.n = 4\nprintl(c.bump())\n", "main")
+    if not Has(imp2, "5"):
+        return Fail(17, "imported class in a main cell", imp2)
+    str imp3 = RunCellAs("import ijr::missing_module\n", "normal")
+    if not Has(imp3, "module not found"):
+        return Fail(18, "missing module is an error, not a crash", imp3)
+    str imp4 = RunCellAs("printl(\"still here\")\n", "main")
+    if not Has(imp4, "still here"):
+        return Fail(19, "session survives a bad import", imp4)
+
     ` --- a NORMAL cell declares a class, a function and a variable ---
     str o = RunCellAs("class Greeter(int(n)):\n    Public func hello(child: self) -> str:\n        return \"hi \" + str(self.n)\n\nx : int = 9\nfunc twice(int(v)) -> int:\n    return v * 2\n", "normal")
     if not Has(o, "(no output)"):
@@ -53,6 +74,38 @@ func main() -> int:
     if not Has(o8, "5"):
         return Fail(10, "session works after restart", o8)
 
+    ` --- a cell that never returns is interrupted at its deadline ---
+    str to = RunCellAs("int i = 0\nwhile true:\n    i = i + 1\n", "main")
+    if not Has(to, "interrupted"):
+        return Fail(20, "infinite loop is interrupted", to)
+    str after = RunCellAs("printl(\"after interrupt\")\n", "main")
+    if not Has(after, "after interrupt"):
+        return Fail(21, "session survives an interrupt", after)
+    str inp = RunCellAs("inputl(\"name: \")\n", "main")
+    if not Has(inp, "not available"):
+        return Fail(27, "input() is refused in the kernel", inp)
+
+    ` --- a dead/wedged kernel can be killed and restarted ---
+    Kernel::Kill()
+    str dead = RunCellAs("printl(1)\n", "main")
+    if not Has(dead, "kernel died"):
+        return Fail(22, "dead kernel is detected", dead)
+    str revived = Kernel::Restart()
+    if not Has(revived, "restarted"):
+        return Fail(23, "restart after a kill", revived)
+    str alive = RunCellAs("printl(\"revived\")\n", "main")
+    if not Has(alive, "revived"):
+        return Fail(24, "kernel works after a kill + restart", alive)
+
+    ` --- a wedged kernel is killed on restart instead of blocking pclose ---
+    Kernel::wedged = true
+    str revived2 = Kernel::Restart()
+    if not Has(revived2, "restarted"):
+        return Fail(28, "restart of a wedged kernel", revived2)
+    str alive2 = RunCellAs("printl(\"unwedged\")\n", "main")
+    if not Has(alive2, "unwedged"):
+        return Fail(29, "kernel works after a wedged restart", alive2)
+
     ` --- compiler check still works, for main cells too ---
     str chk = CheckCell("func helper() -> int:\n    return 1\n")
     if not Has(chk, "OK"):
@@ -68,6 +121,14 @@ func main() -> int:
     str back = LoadNotebook(path)
     if back != text:
         return Fail(13, "notebook roundtrip", back)
+
+    ` --- legacy cells: a whole program with its own main() is flagged ---
+    str legacy = LegacyNote("func main() -> int:\n    printl(1)\n    return 0\n")
+    if not Has(legacy, "legacy"):
+        return Fail(25, "legacy main() cell is detected", legacy)
+    str modern = LegacyNote("class A():\n    int x = 1\n")
+    if modern != "":
+        return Fail(26, "modern cell has no legacy note", modern)
 
     ` --- kernelspec: language + display name ---
     str info = KernelInfo()

@@ -6,7 +6,7 @@
 ` display name, argv) is notebook/kernel.json, like Jupyter's kernelspec.
 `
 ` The protocol is plain text over a pipe (see src/interp/kernel.hpp):
-`   (at startup) READY 1
+`   (at startup) READY 1 <pid>
 `   EXEC <id> <main|normal> <len>\n<len bytes of source>
 `   RESTART <id>
 `   QUIT
@@ -116,6 +116,9 @@ class Kernel():
     Public static int nextId = 1
     Public static int offset = 0
     Public static bool running = false
+    Public static int pid = 0
+    Public static bool wedged = false
+    Public static int timeoutMs = 60000
 
     ` The kernelspec file (notebook/kernel.json).
     Public static func SpecPath() -> str:
@@ -163,6 +166,10 @@ class Kernel():
         sigemptyset(&sigs)
         sigaddset(&sigs, SIGPIPE)
         sigprocmask(SIG_BLOCK, &sigs, nullptr)
+        Kernel::timeoutMs = 60000
+        char* limit = getenv("IJR_CELL_TIMEOUT_MS")
+        if limit != nullptr:
+            Kernel::timeoutMs = std::atoi(limit)
         str dir = TempDir()
         std::filesystem::create_directories(dir)
         str stamp = std::to_string(std::chrono::system_clock::now().time_since_epoch().count())
@@ -181,12 +188,15 @@ class Kernel():
             str all = ReadAll(Kernel::outPath)
             int nl = all.find("\n")
             if nl != std::string::npos:
-                str first = all.substr(0, nl)
-                if first == "READY 1":
+                array[str] f = KernelFields(all.substr(0, nl))
+                if f.size() >= 2 and f[0] == "READY" and f[1] == "1":
+                    if f.size() >= 3:
+                        Kernel::pid = std::stoi(f[2])
                     Kernel::offset = nl + 1
+                    Kernel::wedged = false
                     return ""
                 Kernel::Finish()
-                return "cannot start the kernel: " + first
+                return "cannot start the kernel: " + all.substr(0, nl)
             std::this_thread::sleep_for(std::chrono::milliseconds(5))
             waited = waited + 1
         Kernel::Finish()
@@ -204,16 +214,27 @@ class Kernel():
         Kernel::Finish()
 
     ` Close the pipe and forget the session without talking to the kernel.
+    ` A wedged kernel (a cell that never returned) is killed first so
+    ` pclose() cannot block the notebook forever.
     Public static func Finish() -> nothing:
         if Kernel::pipe != nullptr:
+            if Kernel::wedged and Kernel::pid > 0:
+                kill(Kernel::pid, SIGKILL)
             pclose(Kernel::pipe)
         Kernel::pipe = nullptr
         Kernel::running = false
+        Kernel::wedged = false
+        Kernel::pid = 0
         Kernel::offset = 0
         Kernel::nextId = 1
         if Kernel::outPath != "" and Exists(Kernel::outPath):
             std::filesystem::remove(Kernel::outPath)
         Kernel::outPath = ""
+
+    ` Force the kernel process to die (a cell that cannot be interrupted).
+    Public static func Kill() -> nothing:
+        if Kernel::pid > 0:
+            kill(Kernel::pid, SIGKILL)
 
     ` Kill the session and start an empty one (Jupyter's "restart kernel").
     Public static func Restart() -> str:
@@ -242,7 +263,15 @@ class Kernel():
     Public static func ReadResult(int(id)) -> str:
         int before = Kernel::offset
         int waited = 0
-        while waited < 12000:            ` 60 s at 5 ms
+        int limit = 120000                 ` no deadline: 10 min backstop
+        if Kernel::timeoutMs > 0:
+            limit = Kernel::timeoutMs / 5 + 6000   ` cell deadline + 30 s
+        while waited < limit:
+            ` the kernel process may be gone while its shell still holds the
+            ` pipe open: do not wait for a response that can never come
+            if Kernel::pid > 0 and kill(Kernel::pid, 0) != 0:
+                Kernel::wedged = true
+                return "[?] kernel died - press Restart"
             str all = ReadAll(Kernel::outPath)
             if all.size() > before:
                 str part = all.substr(before, all.size() - before)
@@ -262,4 +291,5 @@ class Kernel():
                             return "[" + f[2] + "] " + payload
             std::this_thread::sleep_for(std::chrono::milliseconds(5))
             waited = waited + 1
-        return "[?] kernel timeout - no answer from " + InterpreterPath() + " --kernel"
+        Kernel::wedged = true
+        return "[?] kernel timeout - no answer from " + InterpreterPath() + " --kernel (press Restart)"

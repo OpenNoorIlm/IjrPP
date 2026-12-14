@@ -5,10 +5,21 @@
 //  and output containing newlines (or even "END") intact.
 // ============================================================
 #include "kernel.hpp"
+#include "module/module.hpp"
 
+#include <cstdlib>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <vector>
+
+#ifdef _WIN32
+#include <process.h>
+#define IJR_KERNEL_GETPID _getpid
+#else
+#include <unistd.h>
+#define IJR_KERNEL_GETPID getpid
+#endif
 
 namespace Ijr {
 
@@ -23,14 +34,44 @@ void writeResult(int id, const CellResult& r) {
     std::cout.flush();
 }
 
+// IJR_MODULE_PATH is a list of extra module roots, ':' separated (';' on
+// Windows) - the notebook's equivalent of repeated --module-path flags.
+std::vector<std::string> envModulePaths() {
+    std::vector<std::string> out;
+    const char* raw = std::getenv("IJR_MODULE_PATH");
+    if (!raw || !*raw) return out;
+    std::string s(raw);
+    size_t b = 0;
+    while (b <= s.size()) {
+        size_t e = s.find_first_of(":;", b);
+        if (e == std::string::npos) e = s.size();
+        if (e > b) out.push_back(s.substr(b, e - b));
+        b = e + 1;
+    }
+    return out;
+}
+
+int envCellTimeout() {
+    const char* raw = std::getenv("IJR_CELL_TIMEOUT_MS");
+    if (!raw || !*raw) return 60000;
+    return std::atoi(raw);
+}
+
 } // namespace
 
-Kernel::Kernel(Program& base) {
+Kernel::Kernel(Program& base, std::vector<std::string> modulePaths) {
+    for (auto& p : envModulePaths()) modulePaths.push_back(p);
+    interp_.setModuleLoader(
+        [](Program& p, const std::string& dir, const std::vector<std::string>& paths) {
+            ModuleLoader().load(p, dir, paths);
+        });
+    interp_.setModulePaths(modulePaths);
     interp_.startSession(base);
+    timeoutMs_ = envCellTimeout();
 }
 
 CellResult Kernel::exec(const std::string& code, CellKind kind) {
-    return interp_.execCell(code, kind);
+    return interp_.execCell(code, kind, timeoutMs_);
 }
 
 void Kernel::restart() {
@@ -40,8 +81,9 @@ void Kernel::restart() {
 int Kernel::serve() {
     // The client waits for this line before sending the first request: a
     // missing interpreter or a broken pipe is reported right away instead
-    // of showing up as a timeout.
-    std::cout << "READY 1\n";
+    // of showing up as a timeout. The pid lets the client kill a wedged
+    // kernel instead of blocking in pclose().
+    std::cout << "READY 1 " << (long)IJR_KERNEL_GETPID() << "\n";
     std::cout.flush();
     std::string line;
     while (std::getline(std::cin, line)) {

@@ -114,6 +114,32 @@ $QML func Env(str(name)) -> str:
         return ""
     return str(v)
 
+` ---------------- legacy notebook cells ----------------
+` Old notebook files had no cell kinds: a cell could be a whole program
+` with its own `func main()`. Such a cell is loaded as Normal (its
+` declaration stays valid) but main is not run by itself any more.
+
+` A top-level line starts with `func main(`?
+func DefinesMain(str(code)) -> bool:
+    int at = 0
+    while at <= code.size():
+        int nl = code.find("\n", at)
+        int end = code.size()
+        if nl != std::string::npos:
+            end = nl
+        if code.substr(at, end - at).find("func main(") == 0:
+            return true
+        if nl == std::string::npos:
+            break
+        at = nl + 1
+    return false
+
+` Warning shown on legacy cells that declare their own main(), else "".
+$QML func LegacyNote(str(code)) -> str:
+    if DefinesMain(code):
+        return "legacy cell: declares main() - it is not run by itself. Put main() in a Main cell, or call main() here."
+    return ""
+
 ` ---------------- notebook files ----------------
 ` A notebook file is plain text: cells separated by a line with ---cell---.
 ` The separator may carry the cell kind: "---cell--- main" / "---cell--- normal".

@@ -24,8 +24,8 @@ Window {
     property color line: "#232838"
     property string notebookPath: "notebook.ijrnb"
 
-    function addCell(code, kind) {
-        cells.append({ "code": code, "output": "", "kind": kind ? kind : "main" })
+    function addCell(code, kind, note) {
+        cells.append({ "code": code, "output": "", "kind": kind ? kind : "main", "note": note ? note : "" })
     }
 
     function runCell(i) {
@@ -58,13 +58,15 @@ Window {
         cells.clear()
         var lines = text.split("\n")
         var kind = "normal"
+        var legacy = true
         var code = []
         var started = false
         for (var i = 0; i < lines.length; i++) {
             var ln = lines[i]
             if (ln.indexOf("---cell---") === 0) {
-                if (started) addCell(code.join("\n"), kind)
+                if (started) addLegacyCell(code.join("\n"), kind, legacy)
                 var k = ln.substring(10).trim()
+                legacy = (k === "")        // old separator: no cell kind at all
                 kind = (k === "main") ? "main" : "normal"
                 code = []
                 started = true
@@ -73,8 +75,15 @@ Window {
                 code.push(ln)
             }
         }
-        if (started) addCell(code.join("\n"), kind)
+        if (started) addLegacyCell(code.join("\n"), kind, legacy)
         if (cells.count === 0) addCell("", "main")
+    }
+
+    // Old notebooks can hold a whole program with its own main(): keep it as
+    // a Normal cell and warn instead of silently doing nothing on Run.
+    function addLegacyCell(code, kind, legacy) {
+        if (legacy) addCell(code, "normal", ijr.LegacyNote(code))
+        else addCell(code, kind)
     }
 
     ListModel {
@@ -97,6 +106,11 @@ Window {
         if (shot.length > 0) {
             shotTimer.target = shot
             shotTimer.start()
+        }
+        var open = ijr.Env("NOTEBOOK_OPEN")
+        if (open.length > 0) {
+            notebookPath.text = open
+            openNote()
         }
     }
 
@@ -236,6 +250,15 @@ Window {
                         }
                     }
 
+                    Text {
+                        visible: model.note.length > 0
+                        Layout.fillWidth: true
+                        text: "⚠ " + model.note
+                        color: root.amber
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+
                     TextArea {
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.max(64, Math.min(220, contentHeight + 16))
@@ -247,7 +270,7 @@ Window {
                         selectByMouse: true
                         selectionColor: root.accent
                         background: Rectangle { radius: 6; color: "#0a0d13"; border.width: 1; border.color: "#1c2230" }
-                        onTextChanged: if (model.code !== text) model.code = text
+                        onTextChanged: if (model.code !== text) { model.code = text; cells.setProperty(index, "note", "") }
                     }
 
                     Rectangle {

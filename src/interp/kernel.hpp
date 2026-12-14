@@ -4,14 +4,16 @@
 //
 //  One Kernel owns ONE persistent interpreter session:
 //    - cells run in order and share declarations,
+//    - imports inside cells resolve like a file program's,
 //    - execution counts are tracked,
 //    - errors are returned, never thrown out (the session lives on),
+//    - a cell that never returns is aborted at its deadline,
 //    - restart() clears the session.
 //
 //  serve() speaks a tiny length-prefixed protocol over stdin/stdout
 //  (no network, no ZMQ):
 //
-//      READY 1                                  (written once at startup)
+//      READY 1 <pid>                            (written once at startup)
 //      EXEC <id> <main|normal> <len>\n<len bytes of source>
 //      RESTART <id>
 //      QUIT
@@ -26,12 +28,15 @@
 #include "interp.hpp"
 
 #include <string>
+#include <vector>
 
 namespace Ijr {
 
 class Kernel {
 public:
-    explicit Kernel(Program& base);
+    // `modulePaths` are extra roots for cell imports (like --module-path);
+    // IJR_MODULE_PATH in the environment is appended to them.
+    explicit Kernel(Program& base, std::vector<std::string> modulePaths = {});
 
     // Run one cell in the shared session (never throws for cell errors).
     CellResult exec(const std::string& code, CellKind kind);
@@ -43,6 +48,7 @@ public:
 
 private:
     Interpreter interp_;
+    int timeoutMs_ = 60000;   // IJR_CELL_TIMEOUT_MS overrides; 0 disables
 };
 
 } // namespace Ijr

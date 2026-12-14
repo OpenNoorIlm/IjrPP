@@ -470,13 +470,19 @@ int main(int argc, char** argv) {
 
     if (action == Action::Kernel) {
         Ijr::Program empty;
-        Ijr::Kernel kernel(empty);
+        Ijr::Kernel kernel(empty, copts.module_paths);
         return kernel.serve();
     }
 
     if (action == Action::Repl || (action == Action::Run && files.empty())) {
         Ijr::Program empty;
         Ijr::Interpreter interp;
+        // Imports typed into the REPL resolve like a file program's.
+        interp.setModuleLoader(
+            [](Ijr::Program& p, const std::string& dir, const std::vector<std::string>& paths) {
+                Ijr::ModuleLoader().load(p, dir, paths);
+            });
+        interp.setModulePaths(copts.module_paths);
         return interp.repl(empty);
     }
 
