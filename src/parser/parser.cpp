@@ -130,6 +130,19 @@ ParamNode Parser::parse_param() {
     return p;
 }
 
+// Generic constraints: `where T: Base, U: Other`, shared by funcs and classes.
+void Parser::parse_constraints(std::vector<Ijr::TypeConstraint>& out) {
+    if (!(check(TokenKind::IDENT) && peek().text == "where")) return;
+    advance();
+    do {
+        TypeConstraint tc;
+        tc.param = expect_ident("constraint parameter").text;
+        expect(TokenKind::COLON, ":");
+        tc.type = parse_type_ref();
+        out.push_back(std::move(tc));
+    } while (match(TokenKind::COMMA));
+}
+
 ParamNode Parser::parse_param_base() {
     ParamNode p;
     if (match(TokenKind::DOLLAR_CONST)) p.is_const = true; // $const param
@@ -411,6 +424,7 @@ std::unique_ptr<ClassDecl> Parser::parse_class(std::vector<std::string> decors,
         expect(TokenKind::RPAREN, ")");
     }
     if (match(TokenKind::ARROW)) cls->output = parse_type_ref();
+    parse_constraints(cls->constraints);   // where T: Base, U: Other
     expect(TokenKind::COLON, ":");
     skip_newlines();
     parse_class_body(*cls);
@@ -667,17 +681,7 @@ std::unique_ptr<FuncDecl> Parser::parse_func(Access acc, std::vector<std::string
             if (f->ret.type_union) prog->uses_dyn = true;
         }
     }
-    // Generic constraints: `where T: Base, U: Other` before the body colon.
-    if (check(TokenKind::IDENT) && peek().text == "where") {
-        advance();
-        do {
-            TypeConstraint tc;
-            tc.param = expect_ident("constraint parameter").text;
-            expect(TokenKind::COLON, ":");
-            tc.type = parse_type_ref();
-            f->constraints.push_back(std::move(tc));
-        } while (match(TokenKind::COMMA));
-    }
+    parse_constraints(f->constraints);   // where T: Base, U: Other
     expect(TokenKind::COLON, ":");
     skip_newlines();
     bool inline_body = !check(TokenKind::INDENT);

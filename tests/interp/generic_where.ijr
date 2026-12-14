@@ -1,4 +1,4 @@
-` generic_where.ijr - `where T: Base` constraints on generic functions.
+` generic_where.ijr - `where T: Base` constraints on generic functions and classes.
 class Animal():
     func speak(child: self) -> str:
         return "..."
@@ -6,6 +6,24 @@ class Animal():
 class Dog(inherits: Animal):
     func speak(child: self) -> str:
         return "woof"
+
+class Drawable():
+    func draw(child: self) -> str:
+        return "draw"
+
+temp@type[T] class Kennel(int(capacity)) where T: Animal:
+    Public func resident(child: self) -> str:
+        return "animal"
+
+temp@type[T, U] class Gallery(int(rooms)) where T: Animal, U: Drawable:
+    Public func label(child: self) -> str:
+        return "gallery"
+
+temp@type[T] class Crate(T(item)) where T: Animal:
+    Public func pet(child: self) -> T:
+        return self.item
+    Public func adopt(child: self, other: T) -> str where T: Animal:
+        return other.speak()
 
 temp@type[T] func describe(a: T) -> str where T: Animal:
     return a.speak()
@@ -17,5 +35,15 @@ func main() -> int:
     Dog d
     if describe(d) != "woof": return 1
     if bump(41) != 42: return 2
+    Kennel[Dog] k
+    k.capacity = 2
+    if k.resident() != "animal": return 3
+    Gallery[Dog, Drawable] g
+    g.rooms = 1
+    if g.label() != "gallery": return 4
+    Crate[Dog] c
+    c.item = d
+    if c.pet().speak() != "woof": return 5
+    if c.adopt(d) != "woof": return 6
     printl("generic where ok")
     return 0

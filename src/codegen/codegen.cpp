@@ -148,6 +148,14 @@ std::string CodeGen::emit(Program& prog) {
         if (!f->template_params.empty()) template_funcs_.insert(f->name);
     // Preamble: forward declarations so fragments compile standalone.
     out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n#include <cmath>\n#include <functional>\n";
+    // where-constraints are enforced with std::is_base_of_v / std::is_same_v.
+    bool has_constraints = false;
+    for (auto& f : prog.free_funcs) if (!f->constraints.empty()) has_constraints = true;
+    for (auto& c : prog.classes) {
+        if (!c->constraints.empty()) has_constraints = true;
+        for (auto& m : c->funcs) if (!m->constraints.empty()) has_constraints = true;
+    }
+    if (has_constraints) out << "#include <type_traits>\n";
     if (prog.uses_thread) out << "#include <thread>\n";
     if (prog.uses_insn) out << R"(
 // $insn: exact instructions. Portable builtins where GCC has one; the
@@ -450,6 +458,9 @@ void CodeGen::emit_class(ClassDecl& c) {
     if (c.packed) layout += " __attribute__((packed))";
     out << "struct" << layout << " " << c.name << inherit << " {\n";
     indent = 1;
+    // where T: Base on the class - a static_assert member is checked when the
+    // class template is instantiated (C++17 allows it at class scope).
+    emit_constraint_asserts(c.constraints, c.template_params);
     std::vector<std::pair<std::string, std::string>> bitfields;
     for (auto& f : c.fields) {
         if (f->is_signal) {
@@ -612,9 +623,14 @@ std::string CodeGen::param_list(FuncDecl& f, bool with_defaults) {
 // primitive constraint (T: int) is an exact match. Value template params
 // are skipped (the constraint names a type).
 void CodeGen::emit_constraint_asserts(const FuncDecl& f) {
-    for (auto& tc : f.constraints) {
+    emit_constraint_asserts(f.constraints, f.template_params);
+}
+
+void CodeGen::emit_constraint_asserts(const std::vector<TypeConstraint>& constraints,
+                                      const std::vector<TemplateParam>& template_params) {
+    for (auto& tc : constraints) {
         bool is_type = true;
-        for (auto& tp : f.template_params)
+        for (auto& tp : template_params)
             if (tp.name == tc.param && tp.kind != "type") is_type = false;
         if (!is_type) continue;
         std::string c = type_to_str(tc.type);

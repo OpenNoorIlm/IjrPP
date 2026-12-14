@@ -235,6 +235,7 @@ struct ClassDecl {
     bool packed = false;              // $packed: no padding between members
     int align = 0;                    // $align(N): class alignment in bytes
     std::vector<TemplateParam> template_params; // temp@type[T] / temp@int[N]
+    std::vector<TypeConstraint> constraints; // where T: Base, U: Other
     std::vector<std::unique_ptr<FuncDecl>> funcs;
     std::vector<std::unique_ptr<FieldDecl>> fields;
     std::vector<std::unique_ptr<PropertyDecl>> props;
