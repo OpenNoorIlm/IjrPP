@@ -1286,11 +1286,18 @@ ExprPtr Parser::parse_multiplicative() {
 }
 
 ExprPtr Parser::parse_unary() {
-    if (match(TokenKind::AWAIT_KW)) {
+    if (check(TokenKind::AWAIT_KW)) {
+        // await only means something inside a function/lambda body: there a
+        // suspension point exists. A field initializer, a parameter default or
+        // a property body has no resumable frame of its own.
+        if (await_scope_.empty())
+            throw std::runtime_error("await is only allowed inside a function or lambda body at line " +
+                                     std::to_string(peek().line));
+        advance();
         auto aw = std::make_unique<AwaitExpr>();
         aw->value = parse_unary();
         prog->uses_await = true;
-        if (!await_scope_.empty()) await_scope_.back() = true;
+        await_scope_.back() = true;
         return aw;
     }
     if (match(TokenKind::MINUS)) {

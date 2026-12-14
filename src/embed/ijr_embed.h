@@ -20,7 +20,7 @@
 // emitted into generated C++ as IJR_RUNTIME_ABI; docs/runtime_abi.md is the
 // inventory of the runtime surface and the compatibility rules.
 #ifndef IJR_RUNTIME_ABI
-#define IJR_RUNTIME_ABI 2
+#define IJR_RUNTIME_ABI 3
 #endif
 
 #ifdef __cplusplus

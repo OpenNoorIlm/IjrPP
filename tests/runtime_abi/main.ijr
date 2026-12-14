@@ -75,4 +75,10 @@ func main() -> int:
     ` await: resumable function + awaitable handle
     int av = await ijr::after(1, 5)
     if av != 5: return 11
+    ` a callback-driven source and an on_complete handler
+    ijr::Awaitable[int] cb = ijr::after_fn(1, ||: return 6 * 7)
+    int fired = 0
+    cb.on_complete(||: fired = 1)
+    if await cb != 42: return 12
+    if fired != 1: return 13
     return 0

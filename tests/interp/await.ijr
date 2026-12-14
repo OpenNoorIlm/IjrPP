@@ -49,5 +49,24 @@ func main() -> int:
 
     ` an async call from a function without await runs on its own fiber
     if outer() != 6: return 8
+
+    ` a callback-driven source: the closure produces the value after N turns
+    ijr::Awaitable[int] cb = ijr::after_fn(2, ||: return 21 * 2)
+    int fired = 0
+    cb.on_complete(||: fired = 1)
+    if await cb != 42: return 9
+    if fired != 1: return 10
+
+    ` on_complete on an already-completed handle runs immediately
+    ijr::Awaitable[int] done = ijr::after(0, 3)
+    int ran = 0
+    done.on_complete(||: ran = 1)
+    if ran != 1: return 11
+    if await done != 3: return 12
+
+    ` complete() resolves a handle from outside its source
+    ijr::Awaitable[int] manual = ijr::after(5, 1)
+    manual.complete(9)
+    if await manual != 9: return 13
     printl("await ok")
     return 0

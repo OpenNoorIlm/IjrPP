@@ -99,7 +99,10 @@ struct Object {
 // counterpart of ijr::Awaitable<T> in the generated runtime).
 struct AwaitState {
     bool ready = false;
-    long long ticks = 0;   // scheduler turns left; completes at 0
+    long long ticks = 0;                    // tick-driven source (ijr::after)
+    std::function<bool()> source;           // callback-driven source (ijr::after_fn):
+                                           // one event-loop turn, true when completed
+    std::vector<std::function<void()>> callbacks;   // on_complete handlers
     Value value;
 };
 
@@ -785,21 +788,77 @@ struct InterpImpl {
         checkConstraints(fn.constraints, fn.template_params, fn.params, args);
     }
 
-    // Advance the awaitable until it completes, giving every pending source a
-    // scheduler turn (the interpreter's stand-in for a host event loop).
+    // Complete an awaitable exactly once, then run its on_complete handlers.
+    // Handlers run as independent contexts (a handler that awaits gets its own
+    // fiber), never on the suspended fiber's stack.
+    void completeAwait(std::shared_ptr<AwaitState> aw, Value v) {
+        if (!aw || aw->ready) return;
+        aw->ready = true;
+        aw->value = std::move(v);
+        auto cbs = std::move(aw->callbacks);
+        aw->callbacks.clear();
+        Fiber* saved = curFiber;
+        curFiber = nullptr;
+        try { for (auto& cb : cbs) cb(); }
+        catch (...) { curFiber = saved; throw; }
+        curFiber = saved;
+    }
+
+    // Drop finished handles (and handles whose value died): the pending list
+    // must not grow with every await.
+    void pruneAwaitables() {
+        awaitables.erase(
+            std::remove_if(awaitables.begin(), awaitables.end(),
+                           [](const std::weak_ptr<AwaitState>& w) {
+                               auto st = w.lock();
+                               return !st || st->ready;
+                           }),
+            awaitables.end());
+    }
+
+    // One turn of the event loop: poll every live source. Tick sources count
+    // down, callback sources run their closure. Returns true while something
+    // can still make progress.
+    bool awaitTurn() {
+        std::vector<std::shared_ptr<AwaitState>> live;
+        live.reserve(awaitables.size());
+        for (auto& w : awaitables) {
+            auto st = w.lock();
+            if (st && !st->ready) live.push_back(st);
+        }
+        bool pending = false;
+        for (auto& st : live) {
+            if (st->ready) continue;
+            if (st->source) {
+                pending = true;
+                if (st->source()) completeAwait(st, st->value);
+            } else if (st->ticks > 0) {
+                pending = true;
+                if (--st->ticks == 0) completeAwait(st, st->value);
+            }
+        }
+        pruneAwaitables();
+        return pending;
+    }
+
+    // Advance the awaitable until it completes by turning the event loop.
     void driveAwait(std::shared_ptr<AwaitState> aw) {
         long long guard = 0;
         while (aw && !aw->ready) {
             if (++guard > 10000000) fail("await: awaitable never completed");
-            bool pending = false;
-            for (auto& w : awaitables) {
-                auto st = w.lock();
-                if (!st || st->ready || st->ticks <= 0) continue;
-                pending = true;
-                if (--st->ticks == 0) st->ready = true;
-            }
-            if (!pending) fail("await: nothing can complete the awaitable");
+            if (!awaitTurn()) fail("await: nothing can complete the awaitable");
         }
+    }
+
+    // Run an Ijr callback as its own resumable context.
+    Value callCallback(Value fn) {
+        Fiber* saved = curFiber;
+        curFiber = nullptr;
+        Value r = mkNull();
+        try { r = callValue(fn, {}, {}, curLine); }
+        catch (...) { curFiber = saved; throw; }
+        curFiber = saved;
+        return r;
     }
 
     // Suspend this fiber until `aw` completes. Returns only once it is ready.
@@ -1233,6 +1292,21 @@ struct InterpImpl {
 
     // ---- native members ----
     Value nativeMember(Value& obj, const std::string& name, std::vector<Value> args, bool hasArgs) {
+        if (obj.k == VK::Await && obj.aw) {
+            auto aw = obj.aw;
+            if (name == "ready") return mkBool(aw->ready);
+            if (name == "get") return aw->value;
+            if (name == "complete") { if (hasArgs) completeAwait(aw, args[0]); return mkNull(); }
+            if (name == "on_complete") {
+                if (!hasArgs) fail("on_complete needs a callback");
+                Value fn = args[0];
+                if (aw->ready) { callCallback(fn); return mkNull(); }
+                InterpImpl* self = this;
+                aw->callbacks.push_back([self, fn] { self->callCallback(fn); });
+                return mkNull();
+            }
+            fail("awaitable has no member '" + name + "'");
+        }
         if (obj.k == VK::Array && obj.arr) {
             auto& a = *obj.arr;
             if (name == "size" || name == "length") return mkInt((long long)a.size());
@@ -2161,6 +2235,27 @@ struct InterpImpl {
                 aw->value = args[1];
                 if (aw->ticks <= 0) aw->ready = true;
                 else awaitables.push_back(aw);
+                Value r; r.k = VK::Await; r.aw = aw;
+                return r;
+            }
+            // A callback-driven source: the event loop runs the closure after
+            // `ticks` turns and completes the handle with its result.
+            if (name == "ijr::after_fn") {
+                if (args.size() != 2) fail("ijr::after_fn needs (ticks, callback)");
+                auto aw = std::make_shared<AwaitState>();
+                long long left = asInt(args[0]);
+                Value fn = args[1];
+                std::weak_ptr<AwaitState> weak = aw;
+                InterpImpl* self = this;
+                aw->source = [weak, left, fn, self]() mutable -> bool {
+                    if (left > 0) --left;
+                    if (left > 0) return false;
+                    auto st = weak.lock();
+                    if (!st || st->ready) return true;
+                    st->value = self->callCallback(fn);
+                    return true;
+                };
+                awaitables.push_back(aw);
                 Value r; r.k = VK::Await; r.aw = aw;
                 return r;
             }

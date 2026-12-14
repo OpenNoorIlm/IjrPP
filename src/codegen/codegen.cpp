@@ -8,7 +8,7 @@ namespace Ijr {
 // Generated-runtime ABI version. Bump it when the emitted runtime surface in
 // namespace ijr changes incompatibly; docs/runtime_abi.md is the inventory and
 // tests/runtime_abi keeps this, the doc and the embed header in sync.
-static constexpr int kRuntimeAbi = 2;
+static constexpr int kRuntimeAbi = 3;
 
 void CodeGen::pad() { for (int i = 0; i < indent; ++i) out << "    "; }
 void CodeGen::line(const std::string& s) { pad(); out << s << "\n"; }
@@ -1528,6 +1528,20 @@ struct AfterSource : ijr::AwaitSource {
         return true;
     }
 };
+// A callback-driven source: after N turns it runs the closure to produce the
+// value (the host-event-loop shape Godot would use).
+template<class T>
+struct FnSource : ijr::AwaitSource {
+    int left = 0;
+    std::function<T()> fn;
+    std::weak_ptr<typename ijr::Awaitable<T>::Typed> target;
+    bool poll() override {
+        if (left > 0) --left;
+        if (left > 0) return false;
+        if (auto t = target.lock()) { t->value = fn(); t->finish(); }
+        return true;
+    }
+};
 }
 namespace ijr {
 template<class T>
@@ -1537,6 +1551,18 @@ inline Awaitable<T> after(int ticks, T v) {
     auto src = std::make_shared<ijr_detail::AfterSource<T>>();
     src->left = ticks;
     src->value = std::move(v);
+    src->target = aw.st;
+    AwaitScheduler::instance().add(src);
+    return aw;
+}
+template<class F>
+inline auto after_fn(int ticks, F f) -> Awaitable<decltype(f())> {
+    using T = decltype(f());
+    Awaitable<T> aw;
+    if (ticks <= 0) { aw.complete(f()); return aw; }
+    auto src = std::make_shared<ijr_detail::FnSource<T>>();
+    src->left = ticks;
+    src->fn = std::function<T()>(std::move(f));
     src->target = aw.st;
     AwaitScheduler::instance().add(src);
     return aw;
