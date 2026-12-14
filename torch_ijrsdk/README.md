@@ -65,6 +65,11 @@ loss.backward()
 | `sqrt(a)` | IjrSDK | `g / (2 * out)` |
 | `scale(a, s)` | IjrSDK | `s * g` |
 | `softmax(a)` | IjrSDK | in Torch |
+| `dot(a, b)` | IjrSDK | `g*b`, `g*a` |
+| `sum(a)` | IjrSDK | broadcast `g` |
+
+All ops take float32 tensors; any other dtype raises `TypeError` (the
+bridge ABI is `float*`, so silently reinterpreting bytes is never done).
 
 ## Demos
 

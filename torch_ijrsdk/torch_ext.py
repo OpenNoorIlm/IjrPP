@@ -9,6 +9,14 @@ torch_vulkan uses Vulkan tensors and torch_xla uses XLA devices.
 import torch
 
 
+def _f32(*ts):
+    """The bridge speaks float32 only - refuse anything else instead of
+    reinterpreting the bytes of another dtype."""
+    for t in ts:
+        if t.dtype != torch.float32:
+            raise TypeError("torch_ijrsdk ops are float32 only, got %s" % t.dtype)
+
+
 def _flat(c, shape):
     return torch.frombuffer(c, dtype=torch.float32).reshape(shape).clone()
 
@@ -26,6 +34,7 @@ class IjrMatmul(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
+        _f32(a, b)
         rows, inner = a.shape
         cols = b.shape[1]
         ctx.save_for_backward(a, b)
@@ -47,6 +56,7 @@ class IjrVecadd(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
+        _f32(a, b)
         import torch_ijrsdk as ti
         n = a.numel()
         c = ti.vecadd(a.contiguous(), b.contiguous(), n)
@@ -63,6 +73,7 @@ class IjrMul(torch.autograd.Function):
     @staticmethod
     def forward(ctx, a, b):
         import torch_ijrsdk as ti
+        _f32(a, b)
         ctx.save_for_backward(a, b)
         return _flat(ti.mul(a.contiguous(), b.contiguous(), a.numel()), a.shape)
 
@@ -81,6 +92,7 @@ class IjrDiv(torch.autograd.Function):
     @staticmethod
     def forward(ctx, a, b):
         import torch_ijrsdk as ti
+        _f32(a, b)
         ctx.save_for_backward(a, b)
         return _flat(ti.div(a.contiguous(), b.contiguous(), a.numel()), a.shape)
 
@@ -95,6 +107,7 @@ class IjrSub(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
+        _f32(a, b)
         import torch_ijrsdk as ti
         return _flat(ti.sub(a.contiguous(), b.contiguous(), a.numel()), a.shape)
 
@@ -108,6 +121,7 @@ class IjrSqrt(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
+        _f32(a)
         import torch_ijrsdk as ti
         y = _flat(ti.sqrt(a.contiguous(), a.numel()), a.shape)
         ctx.save_for_backward(y)
@@ -124,6 +138,7 @@ class IjrNeg(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
+        _f32(a)
         import torch_ijrsdk as ti
         return _flat(ti.neg(a.contiguous(), a.numel()), a.shape)
 
@@ -137,6 +152,7 @@ class IjrExp(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
+        _f32(a)
         import torch_ijrsdk as ti
         y = _flat(ti.exp(a.contiguous(), a.numel()), a.shape)
         ctx.save_for_backward(y)
@@ -153,6 +169,7 @@ class IjrRelu(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
+        _f32(a)
         import torch_ijrsdk as ti
         c = ti.relu(a.contiguous(), a.numel())
         y = _flat(c, a.shape)
@@ -170,6 +187,7 @@ class IjrScale(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, s):
+        _f32(a)
         import torch_ijrsdk as ti
         c = ti.scale(a.contiguous(), a.numel(), float(s))
         ctx.s = float(s)
@@ -185,6 +203,7 @@ class IjrSoftmax(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
+        _f32(a)
         import torch_ijrsdk as ti
         n = a.numel()
         c = ti.softmax(a.contiguous(), n)
@@ -197,6 +216,38 @@ class IjrSoftmax(torch.autograd.Function):
         (y,) = ctx.saved_tensors
         gy = (g * y).sum()
         return y * (g - gy)
+
+
+class IjrDot(torch.autograd.Function):
+    """a . b (a scalar) computed by IjrSDK; backward is (g*b, g*a)."""
+
+    @staticmethod
+    def forward(ctx, a, b):
+        _f32(a, b)
+        import torch_ijrsdk as ti
+        ctx.save_for_backward(a, b)
+        return torch.tensor(ti.dot(a.contiguous(), b.contiguous(), a.numel()),
+                            dtype=torch.float32)
+
+    @staticmethod
+    def backward(ctx, g):
+        a, b = ctx.saved_tensors
+        return g * b, g * a
+
+
+class IjrSum(torch.autograd.Function):
+    """The sum of all elements, computed by IjrSDK; backward broadcasts g."""
+
+    @staticmethod
+    def forward(ctx, a):
+        _f32(a)
+        import torch_ijrsdk as ti
+        ctx.input_shape = a.shape
+        return torch.tensor(ti.tsum(a.contiguous(), a.numel()), dtype=torch.float32)
+
+    @staticmethod
+    def backward(ctx, g):
+        return g.expand(ctx.input_shape)
 
 
 _registered = None
@@ -219,6 +270,8 @@ def register():
     lib.define("sub(Tensor a, Tensor b) -> Tensor")
     lib.define("sqrt(Tensor a) -> Tensor")
     lib.define("scale(Tensor a, float s) -> Tensor")
+    lib.define("dot(Tensor a, Tensor b) -> Tensor")
+    lib.define("sum(Tensor a) -> Tensor")
     lib.impl("matmul", IjrMatmul.apply)
     lib.impl("vecadd", IjrVecadd.apply)
     lib.impl("softmax", IjrSoftmax.apply)
@@ -230,5 +283,7 @@ def register():
     lib.impl("sub", IjrSub.apply)
     lib.impl("sqrt", IjrSqrt.apply)
     lib.impl("scale", IjrScale.apply)
+    lib.impl("dot", IjrDot.apply)
+    lib.impl("sum", IjrSum.apply)
     _registered = lib
     return lib

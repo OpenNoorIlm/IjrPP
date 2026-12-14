@@ -91,6 +91,24 @@ def main():
     torch.ops.torch_ijrsdk.sqrt(sq).sum().backward()
     if close("sqrt grad", sq.grad, 0.5 / torch.sqrt(sq.detach())) != 0: return 26
 
+    dv1 = torch.tensor([1.0, 2.0, 3.0], requires_grad=True)
+    dv2 = torch.tensor([4.0, 5.0, 6.0], requires_grad=True)
+    if close("dot", torch.ops.torch_ijrsdk.dot(dv1, dv2), (dv1 * dv2).sum()) != 0: return 27
+    torch.ops.torch_ijrsdk.dot(dv1, dv2).backward()
+    if not torch.equal(dv1.grad, dv2.detach()) or not torch.equal(dv2.grad, dv1.detach()): return 28
+
+    sm = torch.tensor([[1.0, 2.0], [3.0, 4.0]], requires_grad=True)
+    if close("sum", torch.ops.torch_ijrsdk.sum(sm), sm.sum()) != 0: return 29
+    torch.ops.torch_ijrsdk.sum(sm).backward()
+    if not torch.equal(sm.grad, torch.ones_like(sm)): return 30
+
+    # only float32 tensors are accepted - never reinterpret another dtype
+    try:
+        torch.ops.torch_ijrsdk.relu(torch.ones(3, dtype=torch.float64))
+        return 31
+    except TypeError:
+        pass
+
     # the nn layers on top of the ops
     from torch_ijrsdk import nn
     net = nn.MLP([4, 8, 2])
