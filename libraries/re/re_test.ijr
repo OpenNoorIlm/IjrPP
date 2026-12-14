@@ -1,0 +1,75 @@
+import ijr::re
+
+func main() -> int:
+    ReMatch m = re_match("abc", "abc")
+    if not m.ok or m.end != 3 or m.groups[0] != "abc": return 1
+    if re_match("abc", "xabc").ok: return 2
+    ReMatch sr = re_search("abc", "xabc")
+    if not sr.ok or sr.start != 1 or sr.end != 4: return 3
+    if not re_fullmatch("a+", "aaa").ok: return 4
+    if re_fullmatch("a+", "aaab").ok: return 5
+    if not re_match(".", "x").ok: return 6
+    if re_match(".", "\n").ok: return 7
+    if not re_compile(".", Re::DOTALL).match("\n").ok: return 8
+    ReMatch cl = re_compile("[a-z]+").search("12abcD")
+    if not cl.ok or cl.groups[0] != "abc": return 9
+    ReMatch ncl = re_compile("[^0-9]+").search("12ab3")
+    if not ncl.ok or ncl.groups[0] != "ab": return 10
+    ReMatch dg = re_compile("\\d+").search("a123")
+    if not dg.ok or dg.groups[0] != "123": return 11
+    ReMatch wd = re_compile("\\w+").search("-- a_1 --")
+    if not wd.ok or wd.groups[0] != "a_1": return 12
+    ReMatch sp = re_compile("\\s+").search("ab \t cd")
+    if not sp.ok or sp.groups[0] != " \t ": return 13
+    if not re_match("ab*c", "ac").ok: return 14
+    if not re_match("ab*c", "abbbc").ok: return 15
+    if re_match("ab+c", "ac").ok: return 16
+    if not re_match("ab?c", "ac").ok: return 17
+    if not re_fullmatch("a{2,3}", "aaa").ok: return 18
+    if re_fullmatch("a{2,3}", "aaaa").ok: return 19
+    if not re_fullmatch("a{2}", "aa").ok: return 20
+    if re_fullmatch("a{2}", "a").ok: return 21
+    if not re_fullmatch("a{2,}", "aaaaa").ok: return 22
+    ReMatch alt = re_search("cat|dog", "hotdog")
+    if not alt.ok or alt.groups[0] != "dog": return 23
+    ReMatch grp = re_match("(ab)+", "ababab")
+    if not grp.ok or grp.groups.size() != 2 or grp.groups[1] != "ab": return 24
+    if not re_compile("^abc", Re::MULTILINE).search("x\nabc").ok: return 25
+    if re_compile("^abc", Re::MULTILINE).search("xabc").ok: return 26
+    if not re_search("^abc", "abc").ok: return 27
+    ReMatch eol = re_search("$", "abc\n")
+    if not eol.ok or eol.start != 3: return 28
+    if not re_search("\\bcat\\b", "a cat here").ok: return 29
+    if re_search("\\bcat\\b", "scatter").ok: return 30
+    ReMatch lazy = re_match("a+?", "aaa")
+    if not lazy.ok or lazy.groups[0] != "a": return 31
+    ` real backtracking: the greedy star must give back one 'a'
+    if not re_fullmatch("a*a", "aaa").ok: return 32
+    ReMatch greedy = re_match(".*c", "abcabc")
+    if not greedy.ok or greedy.end != 6: return 33
+    array[str] fa = re_findall("\\d+", "a1b22c333")
+    if fa.size() != 3 or fa[0] != "1" or fa[1] != "22" or fa[2] != "333": return 34
+    array[str] sp2 = re_split("[,;]", "a,b;c")
+    if sp2.size() != 3 or sp2[0] != "a" or sp2[1] != "b" or sp2[2] != "c": return 35
+    if re_sub("\\d+", "#", "a1b22") != "a#b#": return 36
+    if re_sub("(\\d+)", "[\\1]", "x7y") != "x[7]y": return 37
+    if not re_compile("abc", Re::IGNORECASE).match("ABC").ok: return 38
+    if re_compile("abc", Re::IGNORECASE).match("abd").ok: return 39
+    if not re_compile("A", Re::IGNORECASE).match("a").ok: return 40
+    if re_compile("(", 0).ok: return 41
+    if re_compile("[abc", 0).ok: return 42
+    if re_compile("a**", 0).ok: return 43
+    if re_compile("\\q", 0).ok: return 44
+    if re_compile("a{3,2}", 0).ok: return 45
+    if not re_compile("(?:ab)+", 0).fullmatch("abab").ok: return 46
+    if not re_compile("\\Aabc\\Z", 0).fullmatch("abc").ok: return 47
+    if re_compile("\\Aabc", 0).search("xabc").ok: return 48
+    if not re_compile("[\\d]+", 0).fullmatch("123").ok: return 49
+    if not re_compile("[\\D]+", 0).fullmatch("abc").ok: return 50
+    if re_compile("[\\D]+", 0).fullmatch("ab1").ok: return 51
+    if not re_compile("[^a-c]+", 0).fullmatch("xyz").ok: return 52
+    if not re_compile("a|", 0).match("").ok: return 53
+    ` pathological pattern is cut off by the step limit instead of hanging
+    if re_compile("(a*)*b", 0).match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").ok: return 54
+    printl("re ok")
+    return 0

@@ -1,0 +1,58 @@
+import ijr::pickle
+
+func main() -> int:
+    PickleResult n = pickle_loads("N.")
+    if not n.ok or n.value.kind != 0: return 1
+    PickleResult t = pickle_loads("I01\n.")
+    if not t.ok or t.value.kind != 2: return 2
+    PickleResult f = pickle_loads("I00\n.")
+    if not f.ok or f.value.kind != 1: return 3
+    PickleResult i = pickle_loads("I42\n.")
+    if not i.ok or pickle_as_int(i.value) != 42: return 4
+    PickleResult neg = pickle_loads("I-7\n.")
+    if not neg.ok or pickle_as_int(neg.value) != -7: return 5
+    PickleResult fl = pickle_loads("F1.5\n.")
+    if not fl.ok or pickle_as_float(fl.value) != 1.5: return 6
+    PickleResult s = pickle_loads("Vabc\np0\n.")
+    if not s.ok or pickle_as_str(s.value) != "abc": return 7
+    PickleResult lst = pickle_loads("(lp0\nI1\naI2\naI3\na.")
+    if not lst.ok or lst.value.kind != 6 or lst.value.items.size() != 3: return 8
+    if pickle_as_int(lst.value.items[2]) != 3: return 9
+    PickleResult tup = pickle_loads("(I1\nI2\ntp0\n.")
+    if not tup.ok or tup.value.kind != 7 or tup.value.items.size() != 2: return 10
+    PickleResult dct = pickle_loads("(dp0\nVa\np1\nI1\nsVb\np2\n(lp3\nI2\naI3\nas.")
+    if not dct.ok or dct.value.kind != 8: return 11
+    if pickle_as_int(pickle_get(dct.value, "a")) != 1: return 12
+    if pickle_get(dct.value, "b").items.size() != 2: return 13
+    PickleResult mem = pickle_loads("Va\np0\ng0\n.")
+    if not mem.ok or pickle_as_str(mem.value) != "a": return 14
+    PickleResult glue = pickle_loads("c_codecs\nencode\n.")
+    if glue.ok: return 15
+    if glue.error.substr(0, 6) != "global": return 16
+    if pickle_loads("I12\n").ok: return 17
+    if pickle_loads("").ok: return 18
+    if pickle_dumps(pickle_int(42)) != "I42\n.": return 19
+    PickleValue dl = pickle_dict()
+    pickle_put(dl, "k", pickle_int(5))
+    PickleResult rt = pickle_loads(pickle_dumps(dl))
+    if not rt.ok or pickle_as_int(pickle_get(rt.value, "k")) != 5: return 20
+    array[PickleValue] items
+    items.push_back(pickle_str("x"))
+    items.push_back(pickle_float(2.5))
+    PickleResult rt2 = pickle_loads(pickle_dumps(pickle_tuple(items)))
+    if not rt2.ok or rt2.value.kind != 7: return 21
+    if pickle_as_str(rt2.value.items[0]) != "x": return 22
+    if pickle_as_float(rt2.value.items[1]) != 2.5: return 23
+    PickleResult rt3 = pickle_loads(pickle_dumps(pickle_list(items)))
+    if not rt3.ok or rt3.value.kind != 6 or rt3.value.items.size() != 2: return 24
+    PickleResult rt4 = pickle_loads(pickle_dumps(pickle_bool(true)))
+    if not rt4.ok or rt4.value.kind != 2: return 25
+    PickleResult rt5 = pickle_loads(pickle_dumps(pickle_none()))
+    if not rt5.ok or rt5.value.kind != 0: return 26
+    PickleValue inner = pickle_list(items)
+    array[PickleValue] outer_items
+    outer_items.push_back(inner)
+    PickleResult rt6 = pickle_loads(pickle_dumps(pickle_list(outer_items)))
+    if not rt6.ok or rt6.value.items[0].items.size() != 2: return 27
+    printl("pickle ok")
+    return 0

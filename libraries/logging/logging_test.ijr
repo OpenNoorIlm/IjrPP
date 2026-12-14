@@ -1,0 +1,56 @@
+import ijr::logging
+
+func main() -> int:
+    if Logging::DEBUG != 10 or Logging::CRITICAL != 50: return 1
+    if logging_get_level_name(20) != "INFO": return 2
+    if logging_get_level_name(25) != "Level 25": return 3
+    logging_add_level_name(25, "NOTICE")
+    if logging_get_level_name(25) != "NOTICE": return 4
+    Formatter f
+    LogRecord r
+    r.name = "app"
+    r.levelno = 30
+    r.levelname = "WARNING"
+    r.msg = "disk full"
+    if f.format(r) != "WARNING:app:disk full": return 5
+    Formatter f2
+    f2.fmt = "[%(levelname)s] %(message)s (%% done)"
+    if f2.format(r) != "[WARNING] disk full (% done)": return 6
+    Logger lg
+    lg.name = "app"
+    lg.level = Logging::INFO
+    Handler h
+    lg.add_handler(h)
+    lg.debug("hidden")
+    if lg.handlers[0].output.size() != 0: return 7
+    lg.info("visible")
+    if lg.handlers[0].output.size() != 1: return 8
+    if lg.handlers[0].output[0] != "INFO:app:visible": return 9
+    lg.error("boom", 123)
+    if lg.handlers[0].output[1] != "ERROR:app:boom": return 10
+    Handler hf
+    hf.level = Logging::ERR
+    lg.add_handler(hf)
+    lg.warning("warn")
+    if lg.handlers[0].output.size() != 3: return 11
+    if lg.handlers[1].output.size() != 0: return 12
+    lg.error("err2")
+    if lg.handlers[1].output.size() != 1: return 13
+    Logger root
+    Handler rh
+    root.add_handler(rh)
+    root.info("nope")
+    if root.handlers[0].output.size() != 0: return 14
+    root.warning("yes")
+    if root.handlers[0].output.size() != 1: return 15
+    if not root.is_enabled_for(30): return 16
+    if root.is_enabled_for(20): return 17
+    root.set_level(Logging::DEBUG)
+    if not root.is_enabled_for(10): return 18
+    root.clear_handlers()
+    if root.handlers.size() != 0: return 19
+    Logger made = logging_new_logger("svc", Logging::ERR)
+    if made.name != "svc" or made.level != 40: return 20
+    if made.handlers.size() != 1: return 21
+    printl("logging ok")
+    return 0

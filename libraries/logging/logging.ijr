@@ -1,0 +1,148 @@
+` ijr::logging - the core of Python 3.14's logging: level constants, level
+` names, LogRecord, Formatter, Handler and Logger.  Threads, files, timers,
+` log rotation and the config-file machinery are not ported.  Ijr++ objects
+` are value types, so there is no shared getLogger() registry: keep one
+` Logger per subsystem.  Handlers collect their formatted lines in `output`
+` (and print them when `echo` is set) so output is testable.
+
+class Logging():
+    Public static int NOTSET = 0
+    Public static int DEBUG = 10
+    Public static int INFO = 20
+    Public static int WARNING = 30
+    Public static int ERR = 40  ` Python calls this ERROR (a reserved word in Ijr++)
+    Public static int CRITICAL = 50
+    ` The effective level of a Logger whose own level is NOTSET.
+    Public static int ROOT_LEVEL = 30
+    Public static array[int] level_numbers = [10, 20, 30, 40, 50]
+    Public static array[str] level_names = ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+
+` "INFO" for 20; "Level 25" for a custom level.
+func logging_get_level_name(int(level)) -> str:
+    for (int i = 0; i < Logging::level_numbers.size(); i++):
+        if Logging::level_numbers[i] == level:
+            return Logging::level_names[i]
+    return "Level " + str(level)
+
+` Register a name for a custom level.
+func logging_add_level_name(int(level), str(name)) -> nothing:
+    Logging::level_numbers.push_back(level)
+    Logging::level_names.push_back(name)
+
+class LogRecord():
+    Public str name = ""
+    Public int levelno = 0
+    Public str levelname = ""
+    Public str msg = ""
+    Public int created = 0
+
+class Formatter():
+    Public str fmt = "%(levelname)s:%(name)s:%(message)s"
+
+    Public func field(child: self, LogRecord(r), str(key)) -> str:
+        if key == "name":
+            return r.name
+        if key == "levelname":
+            return r.levelname
+        if key == "levelno":
+            return str(r.levelno)
+        if key == "message" or key == "msg":
+            return r.msg
+        if key == "created":
+            return str(r.created)
+        return ""
+
+    ` Substitute %(key)s and %% in the format string.
+    Public func format(child: self, LogRecord(r)) -> str:
+        str res = ""
+        int i = 0
+        while i < self.fmt.size():
+            str c = self.fmt.substr(i, 1)
+            if c == "%" and i + 1 < self.fmt.size() and self.fmt.substr(i + 1, 1) == "%":
+                res += "%"
+                i += 2
+            else if c == "%" and i + 1 < self.fmt.size() and self.fmt.substr(i + 1, 1) == "(":
+                int close = self.fmt.find(")", i + 2)
+                if close == -1:
+                    res += c
+                    i += 1
+                else:
+                    str key = self.fmt.substr(i + 2, close - i - 2)
+                    res += self.field(r, key)
+                    i = close + 2
+            else:
+                res += c
+                i += 1
+        return res
+
+class Handler():
+    Public int level = 0
+    Public Formatter formatter
+    Public array[str] output
+    Public bool echo = false
+
+    Public func handle(child: self, LogRecord(r)) -> nothing:
+        if r.levelno < self.level:
+            return
+        str line = self.formatter.format(r)
+        self.output.push_back(line)
+        if self.echo:
+            printl(line)
+
+class Logger():
+    Public str name = "root"
+    Public int level = 0
+    Public bool propagate = true
+    Public array[Handler] handlers
+
+    Public func get_effective_level(child: self) -> int:
+        return self.level == 0 ? Logging::ROOT_LEVEL : self.level
+
+    Public func is_enabled_for(child: self, int(level)) -> bool:
+        return level >= self.get_effective_level()
+
+    Public func set_level(child: self, int(level)) -> nothing:
+        self.level = level
+
+    Public func add_handler(child: self, Handler(h)) -> nothing:
+        self.handlers.push_back(h)
+
+    Public func clear_handlers(child: self) -> nothing:
+        self.handlers.clear()
+
+    Public func log(child: self, int(level), str(msg), int(created = 0)) -> nothing:
+        if not self.is_enabled_for(level):
+            return
+        LogRecord r
+        r.name = self.name
+        r.levelno = level
+        r.levelname = logging_get_level_name(level)
+        r.msg = msg
+        r.created = created
+        for (int i = 0; i < self.handlers.size(); i++):
+            self.handlers[i].handle(r)
+
+    Public func debug(child: self, str(msg), int(created = 0)) -> nothing:
+        self.log(Logging::DEBUG, msg, created)
+
+    Public func info(child: self, str(msg), int(created = 0)) -> nothing:
+        self.log(Logging::INFO, msg, created)
+
+    Public func warning(child: self, str(msg), int(created = 0)) -> nothing:
+        self.log(Logging::WARNING, msg, created)
+
+    Public func error(child: self, str(msg), int(created = 0)) -> nothing:
+        self.log(Logging::ERR, msg, created)
+
+    Public func critical(child: self, str(msg), int(created = 0)) -> nothing:
+        self.log(Logging::CRITICAL, msg, created)
+
+` A ready-made logger: name, level, and one echoing handler.
+func logging_new_logger(str(name), int(level = 0)) -> Logger:
+    Logger lg
+    lg.name = name
+    lg.level = level
+    Handler h
+    h.echo = true
+    lg.add_handler(h)
+    return lg

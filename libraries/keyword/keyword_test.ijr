@@ -1,0 +1,20 @@
+import ijr::keyword
+
+func main() -> int:
+    if Keyword::kwlist.size() != 35: return 1
+    if Keyword::softkwlist.size() != 4: return 2
+    if not keyword_iskeyword("if"): return 3
+    if not keyword_iskeyword("yield"): return 4
+    if keyword_iskeyword("match"): return 5
+    if not keyword_issoftkeyword("match"): return 6
+    if not keyword_issoftkeyword("_"): return 7
+    if keyword_issoftkeyword("if"): return 8
+    if keyword_iskeyword("hello"): return 9
+    if not keyword_isidentifier("hello"): return 10
+    if keyword_isidentifier("class"): return 11
+    if keyword_isidentifier("1abc"): return 12
+    if not keyword_isidentifier("_x1"): return 13
+    if keyword_isidentifier("x-y"): return 14
+    if keyword_isidentifier(""): return 15
+    printl("keyword ok")
+    return 0

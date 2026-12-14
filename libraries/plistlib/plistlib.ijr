@@ -1,0 +1,511 @@
+` ijr::plistlib - XML property lists, ported from the XML part of Python
+` 3.14's plistlib.  Values are PlistValue trees.  The binary format, UID,
+` date conversion and the object-hook API are not ported.
+` kind: 0 string, 1 integer, 2 real, 3 true, 4 false, 5 array, 6 dict,
+`       7 data (base64 text), 8 date (raw text)
+
+class PlistValue():
+    Public int kind = 0
+    Public str text = ""
+    Public int inum = 0
+    Public float fnum = 0.0
+    Public array[PlistValue] items
+    Public array[str] keys
+
+class PlistResult():
+    Public bool ok = false
+    Public str error = ""
+    Public PlistValue value
+
+class PlistTag():
+    Public bool ok = false
+    Public str name = ""
+    Public bool closing = false
+    Public bool selfclose = false
+
+func plist_ch(int(code)) -> str:
+    str s = " "
+    s[0] = code
+    return s
+
+func plist_byte(str(s), int(i)) -> int:
+    int c = s[i]
+    return c < 0 ? c + 256 : c
+
+func plist_hexval(str(c)) -> int:
+    if c.size() != 1:
+        return -1
+    int code = c[0]
+    if code >= 48 and code <= 57:
+        return code - 48
+    if code >= 97 and code <= 102:
+        return code - 87
+    if code >= 65 and code <= 70:
+        return code - 55
+    return -1
+
+func plist_escape(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        if c == "&":
+            r += "&amp;"
+        else if c == "<":
+            r += "&lt;"
+        else if c == ">":
+            r += "&gt;"
+        else:
+            r += c
+    return r
+
+` Resolve the XML entities of a text node.
+func plist_unescape(str(s)) -> str:
+    str r = ""
+    int i = 0
+    while i < s.size():
+        if s.substr(i, 1) == "&":
+            int semi = s.find(";", i)
+            if semi == -1:
+                r += s.substr(i, 1)
+                i += 1
+                continue
+            str ent = s.substr(i + 1, semi - i - 1)
+            if ent == "amp":
+                r += "&"
+            else if ent == "lt":
+                r += "<"
+            else if ent == "gt":
+                r += ">"
+            else if ent == "quot":
+                r += "\""
+            else if ent == "apos":
+                r += "'"
+            else if ent.substr(0, 1) == "#":
+                int cp = 0
+                bool good = true
+                int k = 1
+                bool ishex = ent.substr(1, 1) == "x"
+                if ishex:
+                    k = 2
+                while k < ent.size():
+                    int d = ishex ? plist_hexval(ent.substr(k, 1)) : -1
+                    if not ishex:
+                        int code = ent[k]
+                        d = (code >= 48 and code <= 57) ? code - 48 : -1
+                    if d < 0:
+                        good = false
+                    cp = cp * (ishex ? 16 : 10) + (d < 0 ? 0 : d)
+                    k += 1
+                if good:
+                    r += plist_ch(cp)
+                else:
+                    r += s.substr(i, semi - i + 1)
+            else:
+                r += s.substr(i, semi - i + 1)
+            i = semi + 1
+        else:
+            r += s.substr(i, 1)
+            i += 1
+    return r
+
+` ---- base64 (for <data>) ----
+
+func plist_b64digits() -> str:
+    return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+func plist_b64encode(str(s)) -> str:
+    str digits = plist_b64digits()
+    str r = ""
+    int i = 0
+    while i + 2 < s.size():
+        int n = (plist_byte(s, i) << 16) | (plist_byte(s, i + 1) << 8) | plist_byte(s, i + 2)
+        r += digits.substr((n >> 18) & 63, 1) + digits.substr((n >> 12) & 63, 1)
+        r += digits.substr((n >> 6) & 63, 1) + digits.substr(n & 63, 1)
+        i += 3
+    int rem = s.size() - i
+    if rem == 1:
+        int n = plist_byte(s, i) << 16
+        r += digits.substr((n >> 18) & 63, 1) + digits.substr((n >> 12) & 63, 1) + "=="
+    else if rem == 2:
+        int n = (plist_byte(s, i) << 16) | (plist_byte(s, i + 1) << 8)
+        r += digits.substr((n >> 18) & 63, 1) + digits.substr((n >> 12) & 63, 1) + digits.substr((n >> 6) & 63, 1) + "="
+    return r
+
+func plist_b64val(str(c)) -> int:
+    str digits = plist_b64digits()
+    return digits.find(c)
+
+func plist_b64decode(str(s)) -> str:
+    str r = ""
+    int acc = 0
+    int sextets = 0
+    for (int i = 0; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        if c == "=" or c == "\n" or c == "\r" or c == " " or c == "\t":
+            continue
+        int v = plist_b64val(c)
+        if v < 0:
+            continue
+        acc = (acc << 6) | v
+        sextets += 1
+        if sextets == 4:
+            r += plist_ch((acc >> 16) & 255) + plist_ch((acc >> 8) & 255) + plist_ch(acc & 255)
+            acc = 0
+            sextets = 0
+    if sextets == 2:
+        r += plist_ch((acc >> 4) & 255)
+    else if sextets == 3:
+        r += plist_ch((acc >> 10) & 255) + plist_ch((acc >> 2) & 255)
+    return r
+
+` ---- XML parser ----
+
+class PlistParser():
+    Public str src = ""
+    Public int pos = 0
+    Public bool ok = true
+    Public str error = ""
+
+    Public func fail(child: self, str(msg)) -> nothing:
+        if self.ok:
+            self.ok = false
+            self.error = msg
+
+    Public func at(child: self, int(i)) -> str:
+        if i < 0 or i >= self.src.size():
+            return ""
+        return self.src.substr(i, 1)
+
+    Public func starts(child: self, str(s)) -> bool:
+        return self.src.substr(self.pos, s.size()) == s
+
+    Public func skip_ws(child: self) -> nothing:
+        while self.pos < self.src.size():
+            str c = self.src.substr(self.pos, 1)
+            if c != " " and c != "\t" and c != "\n" and c != "\r":
+                return
+            self.pos += 1
+
+    ` Skip whitespace, <?...?>, <!--...--> and <!DOCTYPE ...>.
+    Public func skip_misc(child: self) -> nothing:
+        while true:
+            self.skip_ws()
+            if self.starts("<?"):
+                int at = self.src.find("?>", self.pos)
+                self.pos = at == -1 ? self.src.size() : at + 2
+            else if self.starts("<!--"):
+                int at = self.src.find("-->", self.pos)
+                self.pos = at == -1 ? self.src.size() : at + 3
+            else if self.starts("<!"):
+                int at = self.src.find(">", self.pos)
+                self.pos = at == -1 ? self.src.size() : at + 1
+            else:
+                return
+
+    Public func read_tag(child: self) -> PlistTag:
+        PlistTag t
+        self.skip_misc()
+        if self.at(self.pos) != "<":
+            self.fail("expected '<'")
+            return t
+        self.pos += 1
+        if self.at(self.pos) == "/":
+            t.closing = true
+            self.pos += 1
+        int start = self.pos
+        while self.pos < self.src.size():
+            str c = self.src.substr(self.pos, 1)
+            if c == ">" or c == " " or c == "\t" or c == "\n" or c == "\r" or c == "/":
+                break
+            self.pos += 1
+        t.name = self.src.substr(start, self.pos - start)
+        while self.pos < self.src.size() and self.src.substr(self.pos, 1) != ">":
+            if self.src.substr(self.pos, 1) == "/":
+                t.selfclose = true
+            self.pos += 1
+        if self.pos >= self.src.size():
+            self.fail("unterminated tag")
+            return t
+        self.pos += 1
+        t.ok = t.name.size() > 0
+        if not t.ok:
+            self.fail("empty tag name")
+        return t
+
+    ` Raw text up to the next '<', entity-resolved.
+    Public func read_text(child: self) -> str:
+        int start = self.pos
+        int at = self.src.find("<", start)
+        if at == -1:
+            at = self.src.size()
+        str raw = self.src.substr(start, at - start)
+        self.pos = at
+        return plist_unescape(raw)
+
+    Public func expect_close(child: self, str(name)) -> nothing:
+        PlistTag t = self.read_tag()
+        if not t.ok or not t.closing or t.name != name:
+            self.fail("expected </" + name + ">")
+
+    Public func to_int(child: self, str(t)) -> int:
+        int sign = 1
+        int i = 0
+        if t.substr(0, 1) == "-":
+            sign = -1
+            i = 1
+        int n = 0
+        while i < t.size():
+            int c = t[i]
+            if c < 48 or c > 57:
+                return sign * n
+            n = n * 10 + (c - 48)
+            i += 1
+        return sign * n
+
+    Public func to_float(child: self, str(t)) -> float:
+        float sign = 1.0
+        int i = 0
+        if t.substr(0, 1) == "-":
+            sign = -1.0
+            i = 1
+        float whole = 0.0
+        int digits = 0
+        while i < t.size():
+            str c = t.substr(i, 1)
+            if c < "0" or c > "9":
+                break
+            whole = whole * 10.0 + float(plist_byte(c, 0) - 48)
+            digits += 1
+            i += 1
+        if i < t.size() and t.substr(i, 1) == ".":
+            i += 1
+            float scale = 0.1
+            while i < t.size():
+                str c = t.substr(i, 1)
+                if c < "0" or c > "9":
+                    break
+                whole += float(plist_byte(c, 0) - 48) * scale
+                scale = scale * 0.1
+                i += 1
+        return sign * whole
+
+    Public func parse_element(child: self) -> PlistValue:
+        PlistValue v
+        PlistTag tag = self.read_tag()
+        if not tag.ok:
+            return v
+        if tag.closing:
+            self.fail("unexpected closing tag </" + tag.name + ">")
+            return v
+        if tag.name == "dict":
+            v.kind = 6
+            if tag.selfclose:
+                return v
+            while true:
+                self.skip_misc()
+                if self.starts("</dict>"):
+                    self.read_tag()
+                    return v
+                PlistTag ktag = self.read_tag()
+                if not ktag.ok or ktag.name != "key" or ktag.closing:
+                    self.fail("expected <key> in <dict>")
+                    return v
+                str key = self.read_text()
+                self.expect_close("key")
+                if not self.ok:
+                    return v
+                v.keys.push_back(key)
+                v.items.push_back(self.parse_element())
+                if not self.ok:
+                    return v
+        else if tag.name == "array":
+            v.kind = 5
+            if tag.selfclose:
+                return v
+            while true:
+                self.skip_misc()
+                if self.starts("</array>"):
+                    self.read_tag()
+                    return v
+                v.items.push_back(self.parse_element())
+                if not self.ok:
+                    return v
+        if tag.name == "string":
+            v.kind = 0
+            if tag.selfclose:
+                return v
+            v.text = self.read_text()
+            self.expect_close("string")
+            return v
+        if tag.name == "integer":
+            v.kind = 1
+            if tag.selfclose:
+                return v
+            str t = self.read_text()
+            self.expect_close("integer")
+            v.inum = self.to_int(t)
+            return v
+        if tag.name == "real":
+            v.kind = 2
+            if tag.selfclose:
+                return v
+            str t = self.read_text()
+            self.expect_close("real")
+            v.fnum = self.to_float(t)
+            return v
+        if tag.name == "true":
+            v.kind = 3
+            if not tag.selfclose:
+                self.expect_close("true")
+            return v
+        if tag.name == "false":
+            v.kind = 4
+            if not tag.selfclose:
+                self.expect_close("false")
+            return v
+        if tag.name == "data":
+            v.kind = 7
+            if tag.selfclose:
+                return v
+            str t = self.read_text()
+            self.expect_close("data")
+            v.text = plist_b64decode(t)
+            return v
+        if tag.name == "date":
+            v.kind = 8
+            if tag.selfclose:
+                return v
+            v.text = self.read_text()
+            self.expect_close("date")
+            return v
+        self.fail("unknown tag <" + tag.name + ">")
+        return v
+
+func plist_parse(str(text)) -> PlistResult:
+    PlistParser p
+    p.src = text
+    PlistResult r
+    p.skip_misc()
+    PlistValue v
+    if p.starts("<plist"):
+        p.read_tag()
+        v = p.parse_element()
+        p.skip_misc()
+        if p.starts("</plist>"):
+            p.read_tag()
+    else:
+        v = p.parse_element()
+    r.ok = p.ok
+    r.error = p.error
+    r.value = v
+    return r
+
+` ---- Emitter ----
+
+func plist_indent(ref str(r), int(depth)) -> nothing:
+    for (int i = 0; i < depth; i++):
+        r += "\t"
+
+func plist_dump_value(PlistValue(v), ref str(r), int(depth)) -> nothing:
+    plist_indent(r, depth)
+    if v.kind == 0:
+        r += "<string>" + plist_escape(v.text) + "</string>\n"
+    else if v.kind == 1:
+        r += "<integer>" + str(v.inum) + "</integer>\n"
+    else if v.kind == 2:
+        r += "<real>" + str(v.fnum) + "</real>\n"
+    else if v.kind == 3:
+        r += "<true/>\n"
+    else if v.kind == 4:
+        r += "<false/>\n"
+    else if v.kind == 5:
+        r += "<array>\n"
+        for item in v.items:
+            plist_dump_value(item, r, depth + 1)
+        plist_indent(r, depth)
+        r += "</array>\n"
+    else if v.kind == 6:
+        r += "<dict>\n"
+        for (int i = 0; i < v.keys.size(); i++):
+            plist_indent(r, depth + 1)
+            r += "<key>" + plist_escape(v.keys[i]) + "</key>\n"
+            plist_dump_value(v.items[i], r, depth + 1)
+        plist_indent(r, depth)
+        r += "</dict>\n"
+    else if v.kind == 7:
+        r += "<data>" + plist_b64encode(v.text) + "</data>\n"
+    else:
+        r += "<date>" + v.text + "</date>\n"
+
+func plist_dumps(PlistValue(v)) -> str:
+    str r = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    r += "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+    r += "<plist version=\"1.0\">\n"
+    plist_dump_value(v, r, 0)
+    r += "</plist>\n"
+    return r
+
+` ---- Building values ----
+
+func plist_string(str(s)) -> PlistValue:
+    PlistValue v
+    v.kind = 0
+    v.text = s
+    return v
+
+func plist_int(int(n)) -> PlistValue:
+    PlistValue v
+    v.kind = 1
+    v.inum = n
+    return v
+
+func plist_real(float(f)) -> PlistValue:
+    PlistValue v
+    v.kind = 2
+    v.fnum = f
+    return v
+
+func plist_bool(bool(b)) -> PlistValue:
+    PlistValue v
+    v.kind = b ? 3 : 4
+    return v
+
+func plist_array(array[PlistValue](items)) -> PlistValue:
+    PlistValue v
+    v.kind = 5
+    v.items = items
+    return v
+
+func plist_dict() -> PlistValue:
+    PlistValue v
+    v.kind = 6
+    return v
+
+func plist_data(str(bytes)) -> PlistValue:
+    PlistValue v
+    v.kind = 7
+    v.text = bytes
+    return v
+
+func plist_put(ref PlistValue(d), str(key), PlistValue(item)) -> nothing:
+    d.keys.push_back(key)
+    d.items.push_back(item)
+
+func plist_get(PlistValue(d), str(key)) -> PlistValue:
+    for (int i = d.keys.size() - 1; i >= 0; i--):
+        if d.keys[i] == key:
+            return d.items[i]
+    PlistValue none
+    return none
+
+func plist_as_str(PlistValue(v)) -> str:
+    return v.kind == 0 ? v.text : ""
+
+func plist_as_int(PlistValue(v)) -> int:
+    return v.kind == 1 ? v.inum : 0
+
+func plist_as_float(PlistValue(v)) -> float:
+    return v.kind == 2 ? v.fnum : 0.0
+
+func plist_as_bool(PlistValue(v)) -> bool:
+    return v.kind == 3

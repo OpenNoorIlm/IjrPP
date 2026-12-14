@@ -1,0 +1,54 @@
+import ijr::pathlib
+
+func main() -> int:
+    Path a = pathlib_path("a//b/./c/")
+    if a.path != "a/b/c": return 1
+    if pathlib_path("").path != ".": return 2
+    if pathlib_path(".").path != ".": return 3
+    if a.name() != "c": return 4
+    if pathlib_path("/a/b").name() != "b": return 5
+    if pathlib_path("/").name() != "": return 6
+    if pathlib_path("a.tar.gz").suffix() != ".gz": return 7
+    if pathlib_path(".bashrc").suffix() != "": return 8
+    if pathlib_path("a.").suffix() != ".": return 9
+    if pathlib_path("...").suffix() != "": return 10
+    if pathlib_path("a.tar.gz").stem() != "a.tar": return 11
+    if pathlib_path("a.").stem() != "a": return 12
+    array[str] sfx = pathlib_path("a.tar.gz").suffixes()
+    if sfx.size() != 2 or sfx[0] != ".tar" or sfx[1] != ".gz": return 13
+    if pathlib_path("a").parent().path != ".": return 14
+    if pathlib_path("/").parent().path != "/": return 15
+    if pathlib_path("/a/b").parent().path != "/a": return 16
+    if pathlib_path("a/b").parent().path != "a": return 17
+    array[str] parts = pathlib_path("/a/b").parts()
+    if parts.size() != 3 or parts[0] != "/" or parts[1] != "a" or parts[2] != "b": return 18
+    if pathlib_path("a/b").parts().size() != 2: return 19
+    if parts.size() != 3: return 19
+    if not pathlib_path("/a").is_absolute(): return 20
+    if pathlib_path("a").is_absolute(): return 21
+    if pathlib_path("/a/b").anchor() != "/": return 22
+    if pathlib_path("a/b").anchor() != "": return 23
+    if pathlib_path("/a/b").root() != "/": return 24
+    if pathlib_path("a/b").root() != "": return 25
+    if pathlib_path("a/b").drive() != "": return 26
+    if (pathlib_path("a") / "b").path != "a/b": return 27
+    if (pathlib_path("a") / "/b").path != "/b": return 28
+    if (pathlib_path("/a") / "b").path != "/a/b": return 29
+    if (pathlib_path("a") / "b" / ".." / "c").path != "a/b/../c": return 30
+    if pathlib_path("a").joinpath("b", "c").path != "a/b/c": return 31
+    if pathlib_path("a").with_name("x").path != "x": return 32
+    if pathlib_path("a.txt").with_suffix(".md").path != "a.md": return 33
+    if pathlib_path("a.txt").with_stem("b").path != "b.txt": return 34
+    if pathlib_path("/").with_name("x").path != "": return 35
+    if pathlib_path("a/b").relative_to(pathlib_path("a")).path != "b": return 36
+    if pathlib_path("/a/b").relative_to(pathlib_path("/a")).path != "b": return 37
+    if pathlib_path("a/b").relative_to(pathlib_path("a/c")).path != "": return 38
+    if pathlib_path("a").relative_to(pathlib_path("a")).path != ".": return 39
+    if not pathlib_path("a/b").is_relative_to(pathlib_path("a")): return 40
+    if pathlib_path("a/b").is_relative_to(pathlib_path("x")): return 41
+    array[Path] anc = pathlib_path("/a/b").ancestors()
+    if anc.size() != 2 or anc[0].path != "/a" or anc[1].path != "/": return 42
+    if not (pathlib_path("a/b") == pathlib_path("a/b")): return 43
+    if pathlib_path("a/b") == pathlib_path("a/c"): return 44
+    printl("pathlib ok")
+    return 0

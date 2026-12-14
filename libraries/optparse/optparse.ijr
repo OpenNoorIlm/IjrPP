@@ -1,0 +1,363 @@
+` ijr::optparse - command-line option parsing, ported from the core of
+` Python 3.14's optparse.  The help/usage formatter, callbacks, version
+` option and error-exit behaviour are not ported: parse_args takes the argv
+` array and reports errors in ParseResult instead of exiting.
+` Options are built with the optparse_* helpers and added to a parser.
+
+class OptAction():
+    Public static int STORE = 0
+    Public static int STORE_TRUE = 1
+    Public static int STORE_FALSE = 2
+    Public static int STORE_CONST = 3
+    Public static int APPEND = 4
+    Public static int COUNT = 5
+
+class OptType():
+    Public static int STRING = 0
+    Public static int INTEGER = 1  ` INT is reserved in Ijr++
+    Public static int REAL = 2  ` FLOAT is reserved in Ijr++
+    Public static int CHOICE = 3
+
+class Option():
+    Public str shortname = ""
+    Public str longname = ""
+    Public int action = 0
+    Public str dest = ""
+    Public int kind = 0
+    Public str defval = ""
+    Public int nargs = 1
+    Public str constval = ""
+    Public array[str] choices
+    Public str help = ""
+
+class OptionValues():
+    Public array[str] names
+    Public array[array[str]] values
+
+    Public func index_of(child: self, str(name)) -> int:
+        for (int i = 0; i < self.names.size(); i++):
+            if self.names[i] == name:
+                return i
+        return -1
+
+    Public func set(child: self, str(name), str(v)) -> nothing:
+        int i = self.index_of(name)
+        if i == -1:
+            self.names.push_back(name)
+            array[str] one = [v]
+            self.values.push_back(one)
+        else:
+            array[str] one = [v]
+            self.values[i] = one
+
+    Public func append(child: self, str(name), str(v)) -> nothing:
+        int i = self.index_of(name)
+        if i == -1:
+            self.names.push_back(name)
+            array[str] one = [v]
+            self.values.push_back(one)
+        else:
+            self.values[i].push_back(v)
+
+    ` Increment a count option (kept as its decimal text).
+    Public func count(child: self, str(name)) -> nothing:
+        int i = self.index_of(name)
+        if i == -1:
+            self.names.push_back(name)
+            array[str] one = ["1"]
+            self.values.push_back(one)
+        else:
+            int n = 0
+            if self.values[i].size() > 0:
+                n = optparse_to_int(self.values[i][0])
+            array[str] one = [str(n + 1)]
+            self.values[i] = one
+
+    ` Register name with no values yet (append options start empty).
+    Public func set_empty(child: self, str(name)) -> nothing:
+        int i = self.index_of(name)
+        if i == -1:
+            self.names.push_back(name)
+            array[str] none
+            self.values.push_back(none)
+
+    Public func get_all(child: self, str(name)) -> array[str]:
+        int i = self.index_of(name)
+        if i == -1:
+            array[str] none
+            return none
+        return self.values[i]
+
+    ` The last value given for name ("" when unset).
+    Public func get(child: self, str(name)) -> str:
+        array[str] xs = self.get_all(name)
+        if xs.size() == 0:
+            return ""
+        return xs[xs.size() - 1]
+
+    Public func get_int(child: self, str(name)) -> int:
+        return optparse_to_int(self.get(name))
+
+    Public func get_bool(child: self, str(name)) -> bool:
+        return self.get(name) == "true"
+
+    Public func has(child: self, str(name)) -> bool:
+        return self.index_of(name) != -1
+
+class ParseResult():
+    Public OptionValues values
+    Public array[str] args
+    Public bool ok = true
+    Public str error = ""
+
+func optparse_to_int(str(s)) -> int:
+    int sign = 1
+    int i = 0
+    if s.substr(0, 1) == "-":
+        sign = -1
+        i = 1
+    int n = 0
+    while i < s.size():
+        int c = s[i]
+        if c < 48 or c > 57:
+            return 0
+        n = n * 10 + (c - 48)
+        i += 1
+    return sign * n
+
+func optparse_is_int(str(s)) -> bool:
+    if s.size() == 0:
+        return false
+    int i = 0
+    if s.substr(0, 1) == "-" or s.substr(0, 1) == "+":
+        i = 1
+    if i >= s.size():
+        return false
+    while i < s.size():
+        int c = s[i]
+        if c < 48 or c > 57:
+            return false
+        i += 1
+    return true
+
+func optparse_is_float(str(s)) -> bool:
+    if s.size() == 0:
+        return false
+    int digits = 0
+    int i = 0
+    if s.substr(0, 1) == "-" or s.substr(0, 1) == "+":
+        i = 1
+    while i < s.size():
+        str c = s.substr(i, 1)
+        if c >= "0" and c <= "9":
+            digits += 1
+        else if c != "." and c != "e" and c != "E" and c != "-" and c != "+":
+            return false
+        i += 1
+    return digits > 0
+
+` ---- Option builders ----
+
+func optparse_store(str(shortname), str(longname), str(dest), str(defval = "")) -> Option:
+    Option o
+    o.shortname = shortname
+    o.longname = longname
+    o.dest = dest
+    o.defval = defval
+    o.action = OptAction::STORE
+    o.kind = OptType::STRING
+    return o
+
+func optparse_int_option(str(shortname), str(longname), str(dest), int(defval = 0)) -> Option:
+    Option o = optparse_store(shortname, longname, dest, str(defval))
+    o.kind = OptType::INTEGER
+    return o
+
+func optparse_float_option(str(shortname), str(longname), str(dest), str(defval = "0")) -> Option:
+    Option o = optparse_store(shortname, longname, dest, defval)
+    o.kind = OptType::REAL
+    return o
+
+func optparse_choice(str(shortname), str(longname), str(dest), array[str](choices), str(defval = "")) -> Option:
+    Option o = optparse_store(shortname, longname, dest, defval)
+    o.kind = OptType::CHOICE
+    o.choices = choices
+    return o
+
+func optparse_flag(str(shortname), str(longname), str(dest), bool(defval = false)) -> Option:
+    Option o
+    o.shortname = shortname
+    o.longname = longname
+    o.dest = dest
+    o.nargs = 0
+    o.action = defval ? OptAction::STORE_FALSE : OptAction::STORE_TRUE
+    o.defval = defval ? "true" : "false"
+    return o
+
+func optparse_count(str(shortname), str(longname), str(dest)) -> Option:
+    Option o
+    o.shortname = shortname
+    o.longname = longname
+    o.dest = dest
+    o.nargs = 0
+    o.action = OptAction::COUNT
+    o.defval = "0"
+    return o
+
+func optparse_append(str(shortname), str(longname), str(dest)) -> Option:
+    Option o
+    o.shortname = shortname
+    o.longname = longname
+    o.dest = dest
+    o.action = OptAction::APPEND
+    return o
+
+` ---- The parser ----
+
+class OptionParser():
+    Public str prog = ""
+    Public array[Option] options
+
+    Public func add_option(child: self, Option(o)) -> nothing:
+        self.options.push_back(o)
+
+    Public func find_short(child: self, str(name)) -> int:
+        for (int i = 0; i < self.options.size(); i++):
+            if self.options[i].shortname == name:
+                return i
+        return -1
+
+    ` Long options may be abbreviated to any unambiguous prefix.
+    Public func find_long(child: self, str(name)) -> int:
+        str target = "--" + name
+        int found = -1
+        for (int i = 0; i < self.options.size(); i++):
+            str cand = self.options[i].longname
+            if cand.size() > 0 and cand.substr(0, target.size()) == target:
+                if cand == target:
+                    return i
+                if found != -1:
+                    return -2
+                found = i
+        return found
+
+    Public func seed_defaults(child: self, ref OptionValues(vals)) -> nothing:
+        for o in self.options:
+            if o.dest.size() > 0 and not vals.has(o.dest):
+                if o.action == OptAction::APPEND:
+                    vals.set_empty(o.dest)
+                else:
+                    vals.set(o.dest, o.defval)
+
+    ` Convert and record one option value; false on a conversion error.
+    Public func apply(child: self, ref OptionValues(vals), Option(o), str(v), ref str(err)) -> bool:
+        str val = v
+        if o.kind == OptType::INTEGER:
+            if not optparse_is_int(val):
+                err = "option " + o.shortname + ": invalid integer value: '" + val + "'"
+                return false
+        else if o.kind == OptType::REAL:
+            if not optparse_is_float(val):
+                err = "option " + o.shortname + ": invalid floating-point value: '" + val + "'"
+                return false
+        else if o.kind == OptType::CHOICE:
+            bool hit = false
+            for c in o.choices:
+                if c == val:
+                    hit = true
+            if not hit:
+                err = "option " + o.shortname + ": invalid choice: '" + val + "'"
+                return false
+        if o.action == OptAction::STORE_TRUE:
+            vals.set(o.dest, "true")
+        else if o.action == OptAction::STORE_FALSE:
+            vals.set(o.dest, "false")
+        else if o.action == OptAction::STORE_CONST:
+            vals.set(o.dest, o.constval)
+        else if o.action == OptAction::APPEND:
+            vals.append(o.dest, val)
+        else if o.action == OptAction::COUNT:
+            vals.count(o.dest)
+        else:
+            vals.set(o.dest, val)
+        return true
+
+    Public func parse_args(child: self, array[str](argv)) -> ParseResult:
+        ParseResult r
+        self.seed_defaults(r.values)
+        int i = 0
+        while i < argv.size():
+            str arg = argv[i]
+            if arg == "--":
+                i += 1
+                while i < argv.size():
+                    r.args.push_back(argv[i])
+                    i += 1
+                break
+            if arg.size() > 2 and arg.substr(0, 2) == "--":
+                str body = arg.substr(2)
+                str name = body
+                str inline_val = ""
+                bool has_inline = false
+                int eq = body.find("=")
+                if eq != -1:
+                    name = body.substr(0, eq)
+                    inline_val = body.substr(eq + 1)
+                    has_inline = true
+                int oi = self.find_long(name)
+                if oi == -2:
+                    r.ok = false
+                    r.error = "ambiguous option: --" + name
+                    return r
+                if oi == -1:
+                    r.ok = false
+                    r.error = "no such option: --" + name
+                    return r
+                Option o = self.options[oi]
+                str val = inline_val
+                if o.nargs > 0 and not has_inline:
+                    if i + 1 >= argv.size():
+                        r.ok = false
+                        r.error = "--" + name + " option requires an argument"
+                        return r
+                    i += 1
+                    val = argv[i]
+                str err = ""
+                if not self.apply(r.values, o, val, err):
+                    r.ok = false
+                    r.error = err
+                    return r
+                i += 1
+            else if arg.size() > 1 and arg.substr(0, 1) == "-":
+                int k = 1
+                bool consumed = false
+                while k < arg.size() and not consumed:
+                    int oi = self.find_short("-" + arg.substr(k, 1))
+                    if oi == -1:
+                        r.ok = false
+                        r.error = "no such option: -" + arg.substr(k, 1)
+                        return r
+                    Option o = self.options[oi]
+                    str val = ""
+                    if o.nargs > 0:
+                        if k + 1 < arg.size():
+                            val = arg.substr(k + 1)
+                        else if i + 1 < argv.size():
+                            i += 1
+                            val = argv[i]
+                        else:
+                            r.ok = false
+                            r.error = "-" + arg.substr(k, 1) + " option requires an argument"
+                            return r
+                        consumed = true
+                    str err = ""
+                    if not self.apply(r.values, o, val, err):
+                        r.ok = false
+                        r.error = err
+                        return r
+                    k += 1
+                i += 1
+            else:
+                r.args.push_back(arg)
+                i += 1
+        return r

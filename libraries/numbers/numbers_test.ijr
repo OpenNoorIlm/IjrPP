@@ -1,0 +1,39 @@
+import ijr::numbers
+
+func main() -> int:
+    if numbers_level("int") != 4: return 1
+    if numbers_level("float") != 2: return 2
+    if numbers_level("nope") != -1: return 3
+    if not numbers_is_integral("bool"): return 4
+    if numbers_is_real("complex"): return 5
+    if not numbers_is_number("complex"): return 6
+    if numbers_is_number("str"): return 7
+    numbers_register("decimal", 3)
+    if not numbers_is_rational("decimal"): return 8
+    if numbers_is_integral("decimal"): return 9
+    if numbers_name(numbers_level("decimal")) != "Rational": return 10
+    numbers_register("decimal", 2)
+    if numbers_is_rational("decimal"): return 11
+    if not numbers_unregister("decimal"): return 12
+    if numbers_level("decimal") != -1: return 13
+    if numbers_unregister("decimal"): return 14
+    if numbers_floor(-1.5) != -2: return 15
+    if numbers_ceil(-1.5) != -1: return 16
+    if numbers_floor(1.5) != 1: return 17
+    if numbers_ceil(1.2) != 2: return 18
+    if numbers_round(2.5) != 2: return 19
+    if numbers_round(3.5) != 4: return 20
+    if numbers_round(-2.5) != -2: return 21
+    if numbers_round(-3.5) != -4: return 22
+    if numbers_trunc(-1.7) != -1: return 23
+    if numbers_numerator_int(7) != 7 or numbers_denominator_int(7) != 1: return 24
+    if numbers_imag_int(5) != 0: return 25
+    Integral iv
+    if iv.tower_level() != 4: return 26
+    if iv.tower_name() != "Integral": return 27
+    Real rv
+    if rv.tower_level() != 2: return 28
+    Number nv
+    if nv.tower_level() != 0: return 29
+    printl("numbers ok")
+    return 0

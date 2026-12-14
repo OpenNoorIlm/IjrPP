@@ -1,0 +1,71 @@
+import ijr::plistlib
+
+func ch(int(code)) -> str:
+    str s = " "
+    s[0] = code
+    return s
+
+func main() -> int:
+    str xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    xml += "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+    xml += "<plist version=\"1.0\">\n<dict>\n"
+    xml += "\t<key>name</key>\n\t<string>Ijr &amp; co</string>\n"
+    xml += "\t<key>count</key>\n\t<integer>42</integer>\n"
+    xml += "\t<key>neg</key>\n\t<integer>-7</integer>\n"
+    xml += "\t<key>ratio</key>\n\t<real>1.5</real>\n"
+    xml += "\t<key>flag</key>\n\t<true/>\n"
+    xml += "\t<key>off</key>\n\t<false/>\n"
+    xml += "\t<key>tags</key>\n\t<array>\n\t\t<string>a</string>\n\t\t<string>b</string>\n\t</array>\n"
+    xml += "\t<key>blob</key>\n\t<data>aGVsbG8=</data>\n"
+    xml += "</dict>\n</plist>\n"
+    PlistResult r = plist_parse(xml)
+    if not r.ok: return 1
+    PlistValue v = r.value
+    if v.kind != 6: return 2
+    if plist_as_str(plist_get(v, "name")) != "Ijr & co": return 3
+    if plist_as_int(plist_get(v, "count")) != 42: return 4
+    if plist_as_int(plist_get(v, "neg")) != -7: return 5
+    if plist_as_float(plist_get(v, "ratio")) != 1.5: return 6
+    if not plist_as_bool(plist_get(v, "flag")): return 7
+    if plist_as_bool(plist_get(v, "off")): return 8
+    PlistValue tags = plist_get(v, "tags")
+    if tags.kind != 5 or tags.items.size() != 2: return 9
+    if plist_as_str(tags.items[1]) != "b": return 10
+    if plist_get(v, "blob").text != "hello": return 11
+    if plist_get(v, "missing").kind != 0: return 12
+
+    ` self-closing and whitespace
+    PlistResult r2 = plist_parse("<plist version=\"1.0\"><dict><key>e</key><string/></dict></plist>")
+    if not r2.ok or plist_as_str(plist_get(r2.value, "e")) != "": return 13
+
+    ` entities
+    PlistResult r3 = plist_parse("<string>&lt;x&gt; &#65;&#x42;</string>")
+    if not r3.ok or r3.value.text != "<x> AB": return 14
+
+    ` base64 round trip
+    str raw = "hello" + ch(0) + ch(255)
+    if plist_b64decode(plist_b64encode(raw)) != raw: return 15
+    if plist_b64encode("hello") != "aGVsbG8=": return 16
+
+    ` emitter round trip
+    PlistValue d = plist_dict()
+    plist_put(d, "k", plist_int(7))
+    plist_put(d, "t", plist_bool(true))
+    PlistValue ar = plist_array([plist_string("x < y"), plist_real(2.5)])
+    plist_put(d, "a", ar)
+    str dumped = plist_dumps(d)
+    if dumped.find("<integer>7</integer>") == -1: return 17
+    if dumped.find("<true/>") == -1: return 18
+    PlistResult back = plist_parse(dumped)
+    if not back.ok: return 19
+    if plist_as_int(plist_get(back.value, "k")) != 7: return 20
+    if plist_as_str(plist_get(back.value, "a").items[0]) != "x < y": return 21
+    if plist_as_float(plist_get(back.value, "a").items[1]) != 2.5: return 22
+    if not plist_as_bool(plist_get(back.value, "t")): return 23
+
+    ` errors
+    if plist_parse("<dict><key>a</key>").ok: return 24
+    if plist_parse("<bogus>1</bogus>").ok: return 25
+    if plist_parse("<string>abc").ok: return 26
+    printl("plistlib ok")
+    return 0

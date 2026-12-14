@@ -1,0 +1,138 @@
+` ijr::numbers - the numeric tower, ported from Python 3.14's numbers.
+` Python's ABCs (Number < Complex < Real < Rational < Integral) become a
+` name registry: Ijr++ has no metaclasses or runtime virtual dispatch, so a
+` type is registered by name at a tower level.  Levels: 1 Complex, 2 Real,
+` 3 Rational, 4 Integral.
+
+class Number():
+    Public func tower_level(child: self) -> int:
+        return 0
+
+    Public func tower_name(child: self) -> str:
+        return "Number"
+
+class Complex(inherits: Number):
+    Public func tower_level(child: self) -> int:
+        return 1
+
+    Public func tower_name(child: self) -> str:
+        return "Complex"
+
+class Real(inherits: Complex):
+    Public func tower_level(child: self) -> int:
+        return 2
+
+    Public func tower_name(child: self) -> str:
+        return "Real"
+
+class Rational(inherits: Real):
+    Public func tower_level(child: self) -> int:
+        return 3
+
+    Public func tower_name(child: self) -> str:
+        return "Rational"
+
+class Integral(inherits: Rational):
+    Public func tower_level(child: self) -> int:
+        return 4
+
+    Public func tower_name(child: self) -> str:
+        return "Integral"
+
+class Numbers():
+    ` The registered type names and their tower levels (built-ins first).
+    Public static array[str] names = ["int", "bool", "float", "complex"]
+    Public static array[int] levels = [4, 4, 2, 1]
+
+func numbers_index(str(name)) -> int:
+    for (int i = 0; i < Numbers::names.size(); i++):
+        if Numbers::names[i] == name:
+            return i
+    return -1
+
+` Register (or re-register) name at a tower level.
+func numbers_register(str(name), int(level)) -> nothing:
+    int i = numbers_index(name)
+    if i == -1:
+        Numbers::names.push_back(name)
+        Numbers::levels.push_back(level)
+    else:
+        Numbers::levels[i] = level
+
+func numbers_unregister(str(name)) -> bool:
+    int i = numbers_index(name)
+    if i == -1:
+        return false
+    for (int k = i; k + 1 < Numbers::names.size(); k++):
+        Numbers::names[k] = Numbers::names[k + 1]
+        Numbers::levels[k] = Numbers::levels[k + 1]
+    Numbers::names.pop_back()
+    Numbers::levels.pop_back()
+    return true
+
+` Tower level of a registered name, or -1.
+func numbers_level(str(name)) -> int:
+    int i = numbers_index(name)
+    return i == -1 ? -1 : Numbers::levels[i]
+
+func numbers_name(int(level)) -> str:
+    if level == 4: return "Integral"
+    if level == 3: return "Rational"
+    if level == 2: return "Real"
+    if level == 1: return "Complex"
+    return "Number"
+
+func numbers_is_number(str(name)) -> bool:
+    return numbers_level(name) >= 1
+
+func numbers_is_complex(str(name)) -> bool:
+    return numbers_level(name) >= 1
+
+func numbers_is_real(str(name)) -> bool:
+    return numbers_level(name) >= 2
+
+func numbers_is_rational(str(name)) -> bool:
+    return numbers_level(name) >= 3
+
+func numbers_is_integral(str(name)) -> bool:
+    return numbers_level(name) >= 4
+
+` ---- Mixin methods that make sense on Ijr++'s concrete types ----
+
+func numbers_conjugate_int(int(x)) -> int: return x
+func numbers_conjugate_float(float(x)) -> float: return x
+func numbers_real_int(int(x)) -> int: return x
+func numbers_imag_int(int(x)) -> int: return 0
+func numbers_real_float(float(x)) -> float: return x
+func numbers_imag_float(float(x)) -> float: return 0.0
+func numbers_numerator_int(int(x)) -> int: return x
+func numbers_denominator_int(int(x)) -> int: return 1
+
+func numbers_floor(float(x)) -> int:
+    int n = int(x)
+    if float(n) > x:
+        n -= 1
+    return n
+
+func numbers_ceil(float(x)) -> int:
+    int n = int(x)
+    if float(n) < x:
+        n += 1
+    return n
+
+` Round half to even, like Python's round().
+func numbers_round(float(x)) -> int:
+    int n = int(x)
+    float frac = x - float(n)
+    if frac > 0.5:
+        n += 1
+    else if frac < -0.5:
+        n -= 1
+    else if frac == 0.5 and n % 2 != 0:
+        n += 1
+    else if frac == -0.5 and n % 2 != 0:
+        n -= 1
+    return n
+
+func numbers_trunc(float(x)) -> int:
+    return int(x)

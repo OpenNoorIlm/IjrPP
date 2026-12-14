@@ -1,0 +1,201 @@
+` ijr::pathlib - POSIX path objects, ported from the pure-path part of
+` Python 3.14's pathlib.  Filesystem methods are not ported.  posixpath is
+` reimplemented here because libraries may not cross-import in this tree.
+` Operations that raise ValueError in Python (with_name on the root,
+` relative_to of unrelated paths, ...) return an empty Path (path == "")
+` instead.
+
+func pathlib_split(str(s), str(sep)) -> array[str]:
+    array[str] parts
+    int start = 0
+    int at = s.find(sep, start)
+    while at != -1:
+        parts.push_back(s.substr(start, at - start))
+        start = at + sep.size()
+        at = s.find(sep, start)
+    parts.push_back(s.substr(start))
+    return parts
+
+func pathlib_join_parts(array[str](parts), str(sep)) -> str:
+    str r = ""
+    for (int i = 0; i < parts.size(); i++):
+        if i > 0:
+            r += sep
+        r += parts[i]
+    return r
+
+` Collapse "//" and "/./" (but keep ".."); "" becomes ".".
+func pathlib_normalize(str(s)) -> str:
+    if s.size() == 0:
+        return "."
+    bool abs = s.substr(0, 1) == "/"
+    array[str] comps
+    for c in pathlib_split(s, "/"):
+        if c.size() > 0 and c != ".":
+            comps.push_back(c)
+    str r = abs ? "/" : ""
+    r += pathlib_join_parts(comps, "/")
+    if r.size() == 0:
+        return "."
+    return r
+
+class Path():
+    Public str path = "."
+
+    Public func str_value(child: self) -> str:
+        return self.path
+
+    Public func as_posix(child: self) -> str:
+        return self.path
+
+    Public func is_absolute(child: self) -> bool:
+        return self.path.size() > 0 and self.path.substr(0, 1) == "/"
+
+    Public func drive(child: self) -> str:
+        return ""
+
+    Public func root(child: self) -> str:
+        return self.is_absolute() ? "/" : ""
+
+    Public func anchor(child: self) -> str:
+        return self.root()
+
+    ` The path components; a leading "/" is a part of its own.
+    Public func parts(child: self) -> array[str]:
+        array[str] r
+        if self.is_absolute():
+            r.push_back("/")
+        for c in pathlib_split(self.path, "/"):
+            if c.size() > 0 and c != ".":
+                r.push_back(c)
+        return r
+
+    Public func name(child: self) -> str:
+        int i = self.path.rfind("/") + 1
+        return self.path.substr(i)
+
+    Public func suffix(child: self) -> str:
+        str nm = self.name()
+        str stripped = ""
+        int i = 0
+        while i < nm.size() and nm.substr(i, 1) == ".":
+            i += 1
+        stripped = nm.substr(i)
+        int dot = stripped.rfind(".")
+        if dot == -1:
+            return ""
+        return stripped.substr(dot)
+
+    Public func suffixes(child: self) -> array[str]:
+        str nm = self.name()
+        int i = 0
+        while i < nm.size() and nm.substr(i, 1) == ".":
+            i += 1
+        str stripped = nm.substr(i)
+        array[str] exts = pathlib_split(stripped, ".")
+        array[str] r
+        for (int k = 1; k < exts.size(); k++):
+            r.push_back("." + exts[k])
+        return r
+
+    Public func stem(child: self) -> str:
+        str nm = self.name()
+        str sfx = self.suffix()
+        if sfx.size() == 0:
+            return nm
+        return nm.substr(0, nm.size() - sfx.size())
+
+    Public func parent(child: self) -> Path:
+        array[str] ps = self.parts()
+        Path r
+        if ps.size() == 0:
+            r.path = "."
+            return r
+        if ps.size() == 1:
+            r.path = ps[0] == "/" ? "/" : "."
+            return r
+        str head = ""
+        for (int i = 0; i < ps.size() - 1; i++):
+            if ps[i] == "/":
+                head = "/"
+            else if head.size() == 0 or head == "/":
+                head += ps[i]
+            else:
+                head += "/" + ps[i]
+        r.path = head
+        return r
+
+    ` All parents, closest first, ending at the anchor.
+    Public func ancestors(child: self) -> array[Path]:
+        array[Path] r
+        Path p = self.parent()
+        while true:
+            r.push_back(p)
+            Path q = p.parent()
+            if q.path == p.path:
+                break
+            p = q
+        return r
+
+    Public func joinpath(child: self, str(rest)...) -> Path:
+        str p = self.path
+        for b in rest:
+            if b.substr(0, 1) == "/" or p.size() == 0:
+                p = b
+            else if p.substr(p.size() - 1, 1) == "/":
+                p += b
+            else:
+                p += "/" + b
+        return pathlib_path(p)
+
+    Public func /(child: self, str(other)) -> Path:
+        return self.joinpath(other)
+
+    Public func ==(child: self, Path(other)) -> bool:
+        return self.path == other.path
+
+    Public func with_name(child: self, str(nm)) -> Path:
+        if self.name().size() == 0 or nm.find("/") != -1:
+            return pathlib_error()
+        return self.parent().joinpath(nm)
+
+    Public func with_suffix(child: self, str(sfx)) -> Path:
+        str nm = self.name()
+        str old = self.suffix()
+        if old.size() > 0:
+            nm = nm.substr(0, nm.size() - old.size())
+        return self.with_name(nm + sfx)
+
+    Public func with_stem(child: self, str(st)) -> Path:
+        return self.with_name(st + self.suffix())
+
+    ` self relative to other; an empty Path when it is not a subpath.
+    Public func relative_to(child: self, Path(other)) -> Path:
+        array[str] mine = self.parts()
+        array[str] theirs = other.parts()
+        if mine.size() < theirs.size():
+            return pathlib_error()
+        for (int i = 0; i < theirs.size(); i++):
+            if mine[i] != theirs[i]:
+                return pathlib_error()
+        array[str] rest
+        for (int i = theirs.size(); i < mine.size(); i++):
+            rest.push_back(mine[i])
+        Path r
+        r.path = rest.size() == 0 ? "." : pathlib_join_parts(rest, "/")
+        return r
+
+    Public func is_relative_to(child: self, Path(other)) -> bool:
+        return self.relative_to(other).path != ""
+
+` Construct a Path from any path string (normalized: "//", "/./" collapsed).
+func pathlib_path(str(s)) -> Path:
+    Path p
+    p.path = pathlib_normalize(s)
+    return p
+
+` The empty Path returned where Python would raise ValueError.
+func pathlib_error() -> Path:
+    Path p
+    p.path = ""
+    return p

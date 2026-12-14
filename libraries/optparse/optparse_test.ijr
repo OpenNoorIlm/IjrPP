@@ -1,0 +1,95 @@
+import ijr::optparse
+
+func main() -> int:
+    OptionParser p
+    p.add_option(optparse_store("-f", "--file", "filename", "default.txt"))
+    p.add_option(optparse_flag("-v", "--verbose", "verbose"))
+    p.add_option(optparse_count("-q", "--quiet", "quiet"))
+    p.add_option(optparse_append("-t", "--tag", "tag"))
+    p.add_option(optparse_int_option("-n", "--number", "number", 7))
+    array[str] colors = ["red", "green", "blue"]
+    p.add_option(optparse_choice("-c", "--color", "color", colors, "red"))
+    p.add_option(optparse_float_option("-r", "--ratio", "ratio", "1.5"))
+
+    array[str] a1 = ["-f", "a.txt", "-v", "pos1", "-t", "x", "-t", "y", "-n", "42", "-c", "green", "pos2"]
+    ParseResult r1 = p.parse_args(a1)
+    if not r1.ok: return 1
+    if r1.values.get("filename") != "a.txt": return 2
+    if not r1.values.get_bool("verbose"): return 3
+    if r1.values.get("quiet") != "0": return 4
+    array[str] tags = r1.values.get_all("tag")
+    if tags.size() != 2 or tags[0] != "x" or tags[1] != "y": return 5
+    if r1.values.get("tag") != "y": return 6
+    if r1.values.get_int("number") != 42: return 7
+    if r1.values.get("color") != "green": return 8
+    if r1.args.size() != 2 or r1.args[0] != "pos1" or r1.args[1] != "pos2": return 9
+
+    array[str] a2 = ["--file=b.txt", "--verbose", "--quiet", "--quiet"]
+    ParseResult r2 = p.parse_args(a2)
+    if not r2.ok: return 10
+    if r2.values.get("filename") != "b.txt": return 11
+    if r2.values.get_int("quiet") != 2: return 12
+
+    ` unambiguous prefix of a long option
+    array[str] a3 = ["--fil", "c.txt"]
+    ParseResult r3 = p.parse_args(a3)
+    if not r3.ok or r3.values.get("filename") != "c.txt": return 13
+
+    ` defaults are seeded
+    array[str] none
+    ParseResult r4 = p.parse_args(none)
+    if not r4.ok: return 14
+    if r4.values.get("filename") != "default.txt": return 15
+    if r4.values.get_int("number") != 7: return 16
+    if r4.values.get_bool("verbose"): return 17
+    if r4.values.get("color") != "red": return 18
+    if r4.values.get("ratio") != "1.5": return 19
+
+    ` combined short options, value attached to the last one
+    array[str] a5 = ["-vqn5"]
+    ParseResult r5 = p.parse_args(a5)
+    if not r5.ok: return 20
+    if not r5.values.get_bool("verbose"): return 21
+    if r5.values.get_int("quiet") != 1: return 22
+    if r5.values.get_int("number") != 5: return 23
+
+    ` "--" ends option parsing
+    array[str] a6 = ["-v", "--", "-x", "y"]
+    ParseResult r6 = p.parse_args(a6)
+    if not r6.ok or r6.args.size() != 2 or r6.args[0] != "-x": return 24
+
+    ` a lone "-" is a positional argument
+    array[str] a7 = ["-"]
+    ParseResult r7 = p.parse_args(a7)
+    if not r7.ok or r7.args.size() != 1: return 25
+
+    array[str] bad1 = ["--nope"]
+    if p.parse_args(bad1).ok: return 26
+    array[str] bad2 = ["-z"]
+    if p.parse_args(bad2).ok: return 27
+    array[str] bad3 = ["-n", "abc"]
+    ParseResult rb3 = p.parse_args(bad3)
+    if rb3.ok: return 28
+    if rb3.error != "option -n: invalid integer value: 'abc'": return 29
+    array[str] bad4 = ["-c", "purple"]
+    if p.parse_args(bad4).ok: return 30
+    array[str] bad5 = ["-f"]
+    if p.parse_args(bad5).ok: return 31
+
+    ` ambiguous long prefix
+    OptionParser amb
+    amb.add_option(optparse_flag("", "--verbose", "verbose"))
+    amb.add_option(optparse_flag("", "--version", "version"))
+    array[str] ambargs = ["--ver"]
+    ParseResult ra = amb.parse_args(ambargs)
+    if ra.ok or ra.error != "ambiguous option: --ver": return 32
+
+    ` a flag whose default is true is turned off
+    OptionParser off
+    off.add_option(optparse_flag("-k", "--keep", "keep", true))
+    array[str] noargs
+    if not off.parse_args(noargs).values.get_bool("keep"): return 33
+    array[str] offargs = ["-k"]
+    if off.parse_args(offargs).values.get_bool("keep"): return 34
+    printl("optparse ok")
+    return 0

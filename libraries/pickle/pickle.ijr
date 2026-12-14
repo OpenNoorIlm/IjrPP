@@ -1,0 +1,540 @@
+` ijr::pickle - the protocol-0 (text) pickle format, ported from the
+` pure-Python parts of Python 3.14's pickle/pickletools.  Values are
+` PickleValue trees; the loader runs the same stack machine as Python's
+` Unpickler (MARK, APPEND, SETITEM, memo PUT/GET, ...).
+` Not ported: protocols 1-5 (binary opcodes), GLOBAL/class references
+` (unsupported: loading them would need the import machinery), persistent ids,
+` and the object-reduce protocol.  Str values use the V opcode (raw text with
+` \uXXXX escapes); control bytes are escaped.
+
+class PickleValue():
+    ` kind: 0 None, 1 false, 2 true, 3 int, 4 float, 5 str, 6 list,
+    ` 7 tuple, 8 dict, 99 MARK (loader only)
+    Public int kind = 0
+    Public int inum = 0
+    Public float fnum = 0.0
+    Public str text = ""
+    Public array[PickleValue] items
+    Public array[str] keys
+
+class PickleResult():
+    Public bool ok = false
+    Public str error = ""
+    Public PickleValue value
+
+func pickle_ch(int(code)) -> str:
+    str s = " "
+    s[0] = code
+    return s
+
+func pickle_byte(str(s), int(i)) -> int:
+    int c = s[i]
+    return c < 0 ? c + 256 : c
+
+func pickle_hexval(str(c)) -> int:
+    if c.size() != 1:
+        return -1
+    int code = c[0]
+    if code >= 48 and code <= 57:
+        return code - 48
+    if code >= 97 and code <= 102:
+        return code - 87
+    if code >= 65 and code <= 70:
+        return code - 55
+    return -1
+
+func pickle_utf8(int(cp)) -> str:
+    if cp < 128:
+        return pickle_ch(cp)
+    if cp < 2048:
+        str two = "  "
+        two[0] = 192 + (cp >> 6)
+        two[1] = 128 + (cp & 63)
+        return two
+    str three = "   "
+    three[0] = 224 + (cp >> 12)
+    three[1] = 128 + ((cp >> 6) & 63)
+    three[2] = 128 + (cp & 63)
+    return three
+
+` raw-unicode-escape style text for the V opcode.
+func pickle_encode_v(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        int c = pickle_byte(s, i)
+        if c == 92:
+            r += "\\u005c"
+        else if c < 32:
+            str digits = "0123456789abcdef"
+            r += "\\u00" + digits.substr((c >> 4) & 15, 1) + digits.substr(c & 15, 1)
+        else:
+            r += s.substr(i, 1)
+    return r
+
+func pickle_decode_v(str(line)) -> str:
+    str r = ""
+    int i = 0
+    while i < line.size():
+        if line.substr(i, 1) == "\\" and i + 6 <= line.size() and line.substr(i + 1, 1) == "u":
+            int cp = 0
+            bool good = true
+            for (int k = 0; k < 4; k++):
+                int d = pickle_hexval(line.substr(i + 2 + k, 1))
+                if d < 0:
+                    good = false
+                cp = cp * 16 + (d < 0 ? 0 : d)
+            if good:
+                r += pickle_utf8(cp)
+                i += 6
+                continue
+        r += line.substr(i, 1)
+        i += 1
+    return r
+
+` Parse a Python string literal (the S opcode): quotes plus escapes.
+func pickle_parse_string(str(lit)) -> str:
+    if lit.size() < 2:
+        return lit
+    str body = lit.substr(1, lit.size() - 2)
+    str r = ""
+    int i = 0
+    while i < body.size():
+        str c = body.substr(i, 1)
+        if c == "\\" and i + 1 < body.size():
+            str d = body.substr(i + 1, 1)
+            if d == "n":
+                r += "\n"
+                i += 2
+            else if d == "t":
+                r += "\t"
+                i += 2
+            else if d == "r":
+                r += "\r"
+                i += 2
+            else if d == "0":
+                r += pickle_ch(0)
+                i += 2
+            else if d == "x" and i + 3 < body.size():
+                int hi = pickle_hexval(body.substr(i + 2, 1))
+                int lo = pickle_hexval(body.substr(i + 3, 1))
+                if hi >= 0 and lo >= 0:
+                    r += pickle_ch(hi * 16 + lo)
+                    i += 4
+                else:
+                    r += d
+                    i += 2
+            else:
+                r += d
+                i += 2
+        else:
+            r += c
+            i += 1
+    return r
+
+` ---- Dumper ----
+
+func pickle_float_str(float(f)) -> str:
+    str s = str(f)
+    if s.find(".") != -1:
+        while s.size() > 0 and s.substr(s.size() - 1, 1) == "0":
+            s = s.substr(0, s.size() - 1)
+        if s.size() > 0 and s.substr(s.size() - 1, 1) == ".":
+            s += "0"
+    return s
+
+func pickle_dump_value(PickleValue(v), ref str(r)) -> nothing:
+    if v.kind == 0:
+        r += "N"
+    else if v.kind == 1:
+        r += "I00\n"
+    else if v.kind == 2:
+        r += "I01\n"
+    else if v.kind == 3:
+        r += "I" + str(v.inum) + "\n"
+    else if v.kind == 4:
+        r += "F" + pickle_float_str(v.fnum) + "\n"
+    else if v.kind == 5:
+        r += "V" + pickle_encode_v(v.text) + "\n"
+    else if v.kind == 6:
+        r += "(l"
+        for item in v.items:
+            pickle_dump_value(item, r)
+            r += "a"
+    else if v.kind == 7:
+        r += "("
+        for item in v.items:
+            pickle_dump_value(item, r)
+        r += "t"
+    else:
+        r += "(d"
+        for (int i = 0; i < v.keys.size(); i++):
+            r += "V" + pickle_encode_v(v.keys[i]) + "\n"
+            pickle_dump_value(v.items[i], r)
+            r += "s"
+
+func pickle_dumps(PickleValue(v)) -> str:
+    str r = ""
+    pickle_dump_value(v, r)
+    r += "."
+    return r
+
+` ---- Loader ----
+
+class PickleParser():
+    Public str src = ""
+    Public int pos = 0
+    Public array[PickleValue] stack
+    Public array[PickleValue] memo
+    Public bool ok = true
+    Public str error = ""
+    Public bool stopped = false
+    Public PickleValue value
+
+    Public func fail(child: self, str(msg)) -> nothing:
+        if self.ok:
+            self.ok = false
+            self.error = msg
+
+    ` Rest of the current line (without the newline).
+    Public func line(child: self) -> str:
+        int start = self.pos
+        int at = self.src.find("\n", start)
+        if at == -1:
+            self.pos = self.src.size()
+            return self.src.substr(start)
+        self.pos = at + 1
+        return self.src.substr(start, at - start)
+
+    Public func push(child: self, PickleValue(v)) -> nothing:
+        self.stack.push_back(v)
+
+    Public func top(child: self) -> PickleValue:
+        PickleValue none
+        if self.stack.size() == 0:
+            return none
+        return self.stack[self.stack.size() - 1]
+
+    Public func pop(child: self) -> PickleValue:
+        PickleValue none
+        if self.stack.size() == 0:
+            self.fail("unpickling stack underflow")
+            return none
+        PickleValue v = self.stack[self.stack.size() - 1]
+        self.stack.pop_back()
+        return v
+
+    ` Pop everything above the last MARK (removing the MARK too).
+    Public func pop_to_mark(child: self) -> array[PickleValue]:
+        array[PickleValue] rev
+        while self.stack.size() > 0 and self.stack[self.stack.size() - 1].kind != 99:
+            rev.push_back(self.stack[self.stack.size() - 1])
+            self.stack.pop_back()
+        if self.stack.size() == 0:
+            self.fail("could not find MARK")
+            array[PickleValue] none
+            return none
+        self.stack.pop_back()
+        array[PickleValue] items
+        for (int i = rev.size() - 1; i >= 0; i--):
+            items.push_back(rev[i])
+        return items
+
+    Public func memo_put(child: self, int(n), PickleValue(v)) -> nothing:
+        while self.memo.size() <= n:
+            PickleValue pad
+            self.memo.push_back(pad)
+        self.memo[n] = v
+
+    Public func load(child: self) -> nothing:
+        while self.pos < self.src.size() and self.ok and not self.stopped:
+            str op = self.src.substr(self.pos, 1)
+            self.pos += 1
+            if op == ".":
+                self.value = self.pop()
+                self.stopped = true
+            else if op == "N":
+                PickleValue v
+                self.push(v)
+            else if op == "T":
+                PickleValue v
+                v.kind = 2
+                self.push(v)
+            else if op == "I":
+                str ln = self.line()
+                PickleValue v
+                if ln == "01":
+                    v.kind = 2
+                else if ln == "00":
+                    v.kind = 1
+                else:
+                    v.kind = 3
+                    v.inum = pickle_to_int(ln)
+                self.push(v)
+            else if op == "L":
+                str ln = self.line()
+                if ln.size() > 0 and ln.substr(ln.size() - 1, 1) == "L":
+                    ln = ln.substr(0, ln.size() - 1)
+                PickleValue v
+                v.kind = 3
+                v.inum = pickle_to_int(ln)
+                self.push(v)
+            else if op == "F":
+                str ln = self.line()
+                PickleValue v
+                v.kind = 4
+                v.fnum = pickle_to_float(ln)
+                self.push(v)
+            else if op == "S":
+                PickleValue v
+                v.kind = 5
+                v.text = pickle_parse_string(self.line())
+                self.push(v)
+            else if op == "V":
+                PickleValue v
+                v.kind = 5
+                v.text = pickle_decode_v(self.line())
+                self.push(v)
+            else if op == "(":
+                PickleValue mark
+                mark.kind = 99
+                self.push(mark)
+            else if op == "l" or op == "t":
+                array[PickleValue] items = self.pop_to_mark()
+                PickleValue v
+                v.kind = op == "l" ? 6 : 7
+                v.items = items
+                self.push(v)
+            else if op == "d":
+                array[PickleValue] items = self.pop_to_mark()
+                PickleValue v
+                v.kind = 8
+                for (int i = 0; i + 1 < items.size(); i+2):
+                    v.keys.push_back(items[i].text)
+                    v.items.push_back(items[i + 1])
+                self.push(v)
+            else if op == "a":
+                PickleValue v = self.pop()
+                if not self.ok:
+                    return
+                if self.stack.size() == 0 or self.stack[self.stack.size() - 1].kind != 6:
+                    self.fail("APPEND without a list")
+                    return
+                self.stack[self.stack.size() - 1].items.push_back(v)
+            else if op == "s":
+                PickleValue v = self.pop()
+                PickleValue key = self.pop()
+                if not self.ok:
+                    return
+                if self.stack.size() == 0 or self.stack[self.stack.size() - 1].kind != 8:
+                    self.fail("SETITEM without a dict")
+                    return
+                int top = self.stack.size() - 1
+                self.stack[top].keys.push_back(key.text)
+                self.stack[top].items.push_back(v)
+            else if op == "u":
+                array[PickleValue] items = self.pop_to_mark()
+                if self.stack.size() == 0 or self.stack[self.stack.size() - 1].kind != 8:
+                    self.fail("SETITEMS without a dict")
+                    return
+                int top = self.stack.size() - 1
+                for (int i = 0; i + 1 < items.size(); i+2):
+                    self.stack[top].keys.push_back(items[i].text)
+                    self.stack[top].items.push_back(items[i + 1])
+            else if op == "p":
+                int n = pickle_to_int(self.line())
+                self.memo_put(n, self.top())
+            else if op == "g":
+                int n = pickle_to_int(self.line())
+                if n < 0 or n >= self.memo.size():
+                    self.fail("memo key not found")
+                    return
+                self.push(self.memo[n])
+            else if op == "0":
+                self.pop()
+            else if op == "1":
+                self.pop_to_mark()
+            else if op == "2":
+                self.push(self.top())
+            else if op == ")":
+                PickleValue v
+                v.kind = 7
+                self.push(v)
+            else if op == "]":
+                PickleValue v
+                v.kind = 6
+                self.push(v)
+            else if op == "}":
+                PickleValue v
+                v.kind = 8
+                self.push(v)
+            else if op == "c":
+                str module = self.line()
+                str name = self.line()
+                self.fail("global " + module + "." + name + " is not supported")
+            else if op == "P":
+                self.line()
+                self.fail("persistent ids are not supported")
+            else:
+                self.fail("unknown opcode: " + op)
+        if self.ok and not self.stopped:
+            self.fail("pickle data was truncated (no STOP opcode)")
+
+func pickle_to_int(str(s)) -> int:
+    int sign = 1
+    int i = 0
+    if s.substr(0, 1) == "-":
+        sign = -1
+        i = 1
+    else if s.substr(0, 1) == "+":
+        i = 1
+    int n = 0
+    while i < s.size():
+        int code = s[i]
+        if code < 48 or code > 57:
+            return sign * n
+        n = n * 10 + (code - 48)
+        i += 1
+    return sign * n
+
+func pickle_to_float(str(t)) -> float:
+    float sign = 1.0
+    int i = 0
+    if t.substr(0, 1) == "-":
+        sign = -1.0
+        i = 1
+    else if t.substr(0, 1) == "+":
+        i = 1
+    int mant = 0
+    int digits = 0
+    int frac = 0
+    bool seen_dot = false
+    while i < t.size():
+        str c = t.substr(i, 1)
+        if c == ".":
+            seen_dot = true
+            i += 1
+            continue
+        if c < "0" or c > "9":
+            break
+        if digits < 9:
+            mant = mant * 10 + (pickle_byte(c, 0) - 48)
+            digits += 1
+            if seen_dot:
+                frac += 1
+        else if not seen_dot:
+            frac -= 1
+        i += 1
+    int exp = 0
+    int exp_sign = 1
+    if i < t.size() and (t.substr(i, 1) == "e" or t.substr(i, 1) == "E"):
+        i += 1
+        if i < t.size() and t.substr(i, 1) == "-":
+            exp_sign = -1
+            i += 1
+        else if i < t.size() and t.substr(i, 1) == "+":
+            i += 1
+        while i < t.size():
+            str c = t.substr(i, 1)
+            if c < "0" or c > "9":
+                break
+            exp = exp * 10 + (pickle_byte(c, 0) - 48)
+            i += 1
+    int total = exp_sign * exp - frac
+    float n = float(mant)
+    if total >= 0:
+        int scale = 1
+        for (int k = 0; k < total; k++):
+            if scale > 100000000:
+                break
+            scale = scale * 10
+        n = n * float(scale)
+    else:
+        int scale = 1
+        for (int k = 0; k < -total; k++):
+            if scale > 100000000:
+                break
+            scale = scale * 10
+        n = n / float(scale)
+    return sign * n
+
+` Load one pickled value.
+func pickle_loads(str(s)) -> PickleResult:
+    PickleParser p
+    p.src = s
+    p.load()
+    PickleResult r
+    r.ok = p.ok
+    r.error = p.error
+    r.value = p.value
+    return r
+
+` ---- Building values ----
+
+func pickle_none() -> PickleValue:
+    PickleValue v
+    return v
+
+func pickle_bool(bool(b)) -> PickleValue:
+    PickleValue v
+    v.kind = b ? 2 : 1
+    return v
+
+func pickle_int(int(n)) -> PickleValue:
+    PickleValue v
+    v.kind = 3
+    v.inum = n
+    return v
+
+func pickle_float(float(f)) -> PickleValue:
+    PickleValue v
+    v.kind = 4
+    v.fnum = f
+    return v
+
+func pickle_str(str(s)) -> PickleValue:
+    PickleValue v
+    v.kind = 5
+    v.text = s
+    return v
+
+func pickle_list(array[PickleValue](items)) -> PickleValue:
+    PickleValue v
+    v.kind = 6
+    v.items = items
+    return v
+
+func pickle_tuple(array[PickleValue](items)) -> PickleValue:
+    PickleValue v
+    v.kind = 7
+    v.items = items
+    return v
+
+func pickle_dict() -> PickleValue:
+    PickleValue v
+    v.kind = 8
+    return v
+
+func pickle_put(ref PickleValue(d), str(key), PickleValue(item)) -> nothing:
+    d.keys.push_back(key)
+    d.items.push_back(item)
+
+func pickle_get(PickleValue(d), str(key)) -> PickleValue:
+    for (int i = d.keys.size() - 1; i >= 0; i--):
+        if d.keys[i] == key:
+            return d.items[i]
+    PickleValue none
+    return none
+
+func pickle_as_int(PickleValue(v)) -> int:
+    return v.kind == 3 ? v.inum : 0
+
+func pickle_as_float(PickleValue(v)) -> float:
+    return v.kind == 4 ? v.fnum : 0.0
+
+func pickle_as_str(PickleValue(v)) -> str:
+    return v.kind == 5 ? v.text : ""
+
+func pickle_size(PickleValue(v)) -> int:
+    if v.kind == 6 or v.kind == 7 or v.kind == 8:
+        return v.items.size()
+    return 0

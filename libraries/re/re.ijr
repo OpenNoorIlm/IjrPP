@@ -1,0 +1,806 @@
+` ijr::re - a backtracking regular-expression engine, ported from the
+` behaviour of Python 3.14's re for this subset:
+`   literals, ., [abc] [^a-z], escapes \d \D \w \W \s \S \n \t \r \f \v \xHH
+`   and escaped punctuation, groups (...) and (?:...), alternation |,
+`   quantifiers * + ? {m} {m,} {m,n} (greedy and lazy), anchors ^ $ \A \Z,
+`   \b \B, and the flags IGNORECASE, MULTILINE, DOTALL.
+` Missing: backreferences, lookaround, named groups, inline flags, Unicode
+` character classes, atomic/possessive constructs, and the finditer/match
+` object API of the original.  Patterns are byte strings (Ijr++ str).
+` Matching is a recursive backtracking VM over a compiled instruction list
+` with a step limit, so pathological patterns fail instead of hanging.
+
+class Re():
+    Public static int IGNORECASE = 2
+    Public static int MULTILINE = 8
+    Public static int DOTALL = 16
+
+class ReOp():
+    Public static int CHAR = 1
+    Public static int ANY = 2
+    Public static int CLASS = 3
+    Public static int SPLIT = 4
+    Public static int JMP = 5
+    Public static int SAVE = 6
+    Public static int MATCH = 7
+    Public static int BOL = 8
+    Public static int EOL = 9
+    Public static int ABS_BOL = 10
+    Public static int ABS_EOL = 11
+    Public static int WORD = 12
+    Public static int NONWORD = 13
+
+func re_byte(str(s), int(i)) -> int:
+    int c = s[i]
+    return c < 0 ? c + 256 : c
+
+func re_ch(int(code)) -> str:
+    str s = " "
+    s[0] = code
+    return s
+
+func re_lower(int(c)) -> int:
+    return (c >= 65 and c <= 90) ? c + 32 : c
+
+func re_upper(int(c)) -> int:
+    return (c >= 97 and c <= 122) ? c - 32 : c
+
+func re_is_word(int(c)) -> bool:
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+
+` Ranges for \d, \w and \s (pairs of lo, hi).
+func re_digit_ranges() -> array[int]:
+    return [48, 57]
+
+func re_word_ranges() -> array[int]:
+    return [48, 57, 65, 90, 95, 95, 97, 122]
+
+func re_space_ranges() -> array[int]:
+    return [9, 13, 32, 32]
+
+` Complement of a set of ranges over 0..255.
+func re_complement_ranges(array[int](ranges)) -> array[int]:
+    array[int] los
+    array[int] his
+    for (int i = 0; i + 1 < ranges.size(); i+2):
+        los.push_back(ranges[i])
+        his.push_back(ranges[i + 1])
+    ` insertion sort in step with the hi values
+    for (int i = 1; i < los.size(); i++):
+        int lo = los[i]
+        int hi = his[i]
+        int j = i - 1
+        while j >= 0 and los[j] > lo:
+            los[j + 1] = los[j]
+            his[j + 1] = his[j]
+            j -= 1
+        los[j + 1] = lo
+        his[j + 1] = hi
+    array[int] r
+    int next = 0
+    for (int i = 0; i < los.size(); i++):
+        if los[i] > next:
+            r.push_back(next)
+            r.push_back(los[i] - 1)
+        if his[i] + 1 > next:
+            next = his[i] + 1
+    if next <= 255:
+        r.push_back(next)
+        r.push_back(255)
+    return r
+
+` ---- Pattern tree ----
+
+class ReNode():
+    ` 1 literal, 2 any, 3 class, 4 concat, 5 alt, 6 group, 7 repeat,
+    ` 8 BOL, 9 EOL, 10 ABS_BOL, 11 ABS_EOL, 12 word boundary, 13 non-boundary
+    Public int kind = 0
+    Public int ch = 0
+    Public int group = 0
+    Public int min = 0
+    Public int max = -1
+    Public bool greedy = true
+    Public bool negate = false
+    Public array[int] ranges
+    Public array[ReNode] kids
+
+class ReParser():
+    Public str pat = ""
+    Public int pos = 0
+    Public bool ok = true
+    Public str error = ""
+    Public int ngroups = 0
+
+    Public func peek(child: self) -> str:
+        if self.pos >= self.pat.size():
+            return ""
+        return self.pat.substr(self.pos, 1)
+
+    Public func peek_at(child: self, int(off)) -> str:
+        if self.pos + off >= self.pat.size():
+            return ""
+        return self.pat.substr(self.pos + off, 1)
+
+    Public func fail(child: self, str(msg)) -> nothing:
+        if self.ok:
+            self.ok = false
+            self.error = msg
+
+    Public func parse(child: self) -> ReNode:
+        ReNode n = self.parse_alt()
+        if self.ok and self.pos < self.pat.size():
+            self.fail("unbalanced parenthesis")
+        return n
+
+    Public func parse_alt(child: self) -> ReNode:
+        ReNode first = self.parse_seq()
+        if self.peek() != "|":
+            return first
+        ReNode alt
+        alt.kind = 5
+        alt.kids.push_back(first)
+        while self.peek() == "|":
+            self.pos += 1
+            alt.kids.push_back(self.parse_seq())
+        return alt
+
+    Public func parse_seq(child: self) -> ReNode:
+        ReNode seq
+        seq.kind = 4
+        while self.pos < self.pat.size() and self.peek() != "|" and self.peek() != ")":
+            ReNode atom = self.parse_atom()
+            if not self.ok:
+                return seq
+            seq.kids.push_back(self.parse_quant(atom))
+            if not self.ok:
+                return seq
+        return seq
+
+    Public func parse_atom(child: self) -> ReNode:
+        ReNode n
+        str c = self.peek()
+        if c.size() == 0:
+            self.fail("unexpected end of pattern")
+            return n
+        if c == "(":
+            self.pos += 1
+            if self.peek() == "?":
+                if self.peek_at(1) != ":":
+                    self.fail("unsupported group extension (?...)")
+                    return n
+                self.pos += 2
+                n = self.parse_alt()
+                if self.ok and self.peek() != ")":
+                    self.fail("missing ), unterminated subpattern")
+                    return n
+                self.pos += 1
+                return n
+            self.ngroups += 1
+            int g = self.ngroups
+            ReNode inner = self.parse_alt()
+            if not self.ok:
+                return n
+            if self.peek() != ")":
+                self.fail("missing ), unterminated subpattern")
+                return n
+            self.pos += 1
+            n.kind = 6
+            n.group = g
+            n.kids.push_back(inner)
+            return n
+        if c == "[":
+            return self.parse_class()
+        if c == ".":
+            n.kind = 2
+            self.pos += 1
+            return n
+        if c == "^":
+            n.kind = 8
+            self.pos += 1
+            return n
+        if c == "$":
+            n.kind = 9
+            self.pos += 1
+            return n
+        if c == "\\":
+            self.pos += 1
+            return self.parse_escape(false)
+        if c == "*" or c == "+" or c == "?":
+            self.fail("nothing to repeat")
+            return n
+        if c == "{":
+            ` a leading { that is not a quantifier is a literal in Python only
+            ` when it cannot be parsed; keep it strict here
+            self.fail("nothing to repeat")
+            return n
+        n.kind = 1
+        n.ch = re_byte(c, 0)
+        self.pos += 1
+        return n
+
+    Public func parse_quant(child: self, ReNode(atom)) -> ReNode:
+        str c = self.peek()
+        if c != "*" and c != "+" and c != "?" and c != "{":
+            return atom
+        int lo = 0
+        int hi = -1
+        if c == "*":
+            self.pos += 1
+        else if c == "+":
+            lo = 1
+            self.pos += 1
+        else if c == "?":
+            hi = 1
+            self.pos += 1
+        else:
+            ` {m} {m,} {m,n}
+            int save = self.pos
+            self.pos += 1
+            int m = self.scan_int()
+            if m < 0:
+                self.pos = save
+                return atom
+            lo = m
+            hi = m
+            if self.peek() == ",":
+                self.pos += 1
+                int nn = self.scan_int()
+                if nn < 0:
+                    hi = -1
+                else:
+                    hi = nn
+            if self.peek() != "}":
+                self.fail("bad character in group repeat")
+                return atom
+            self.pos += 1
+            if hi != -1 and hi < lo:
+                self.fail("min repeat greater than max repeat")
+                return atom
+        ReNode rep
+        rep.kind = 7
+        rep.min = lo
+        rep.max = hi
+        rep.greedy = true
+        if self.peek() == "?":
+            rep.greedy = false
+            self.pos += 1
+        rep.kids.push_back(atom)
+        return rep
+
+    ` Digits at pos as an int (-1 when there are none); pos is advanced.
+    Public func scan_int(child: self) -> int:
+        int n = 0
+        int count = 0
+        while self.pos < self.pat.size():
+            str c = self.peek()
+            if c < "0" or c > "9":
+                break
+            n = n * 10 + (re_byte(c, 0) - 48)
+            count += 1
+            self.pos += 1
+        return count == 0 ? -1 : n
+
+    Public func parse_escape(child: self, bool(in_class)) -> ReNode:
+        ReNode n
+        str c = self.peek()
+        if c.size() == 0:
+            self.fail("bad escape (end of pattern)")
+            return n
+        self.pos += 1
+        if c == "d" or c == "D":
+            n.kind = 3
+            n.ranges = re_digit_ranges()
+            n.negate = c == "D"
+            return n
+        if c == "w" or c == "W":
+            n.kind = 3
+            n.ranges = re_word_ranges()
+            n.negate = c == "W"
+            return n
+        if c == "s" or c == "S":
+            n.kind = 3
+            n.ranges = re_space_ranges()
+            n.negate = c == "S"
+            return n
+        if c == "b" and not in_class:
+            n.kind = 12
+            return n
+        if c == "B" and not in_class:
+            n.kind = 13
+            return n
+        if c == "A" and not in_class:
+            n.kind = 10
+            return n
+        if c == "Z" and not in_class:
+            n.kind = 11
+            return n
+        n.kind = 1
+        if c == "n":
+            n.ch = 10
+        else if c == "t":
+            n.ch = 9
+        else if c == "r":
+            n.ch = 13
+        else if c == "f":
+            n.ch = 12
+        else if c == "v":
+            n.ch = 11
+        else if c == "a":
+            n.ch = 7
+        else if c == "b":
+            n.ch = 8
+        else if c == "x":
+            int hi = self.hex_digit(self.peek())
+            int lo = self.hex_digit(self.peek_at(1))
+            if hi < 0 or lo < 0:
+                self.fail("incomplete escape \\x")
+                return n
+            n.ch = hi * 16 + lo
+            self.pos += 2
+        else if c >= "0" and c <= "9":
+            self.fail("backreferences are not supported")
+            return n
+        else if (c >= "a" and c <= "z") or (c >= "A" and c <= "Z"):
+            self.fail("bad escape \\" + c)
+            return n
+        else:
+            n.ch = re_byte(c, 0)
+        return n
+
+    Public func hex_digit(child: self, str(c)) -> int:
+        if c.size() == 0:
+            return -1
+        int code = c[0]
+        if code >= 48 and code <= 57:
+            return code - 48
+        if code >= 97 and code <= 102:
+            return code - 87
+        if code >= 65 and code <= 70:
+            return code - 55
+        return -1
+
+    ` One class entry as an int (escapes become their literal).
+    Public func class_char(child: self) -> int:
+        if self.peek() == "\\":
+            self.pos += 1
+            ReNode e = self.parse_escape(true)
+            if e.kind == 1:
+                return e.ch
+            return 0
+        int c = re_byte(self.peek(), 0)
+        self.pos += 1
+        return c
+
+    Public func parse_class(child: self) -> ReNode:
+        ReNode n
+        n.kind = 3
+        self.pos += 1
+        if self.peek() == "^":
+            n.negate = true
+            self.pos += 1
+        bool first = true
+        while true:
+            if self.pos >= self.pat.size():
+                self.fail("unterminated character set")
+                return n
+            str c = self.peek()
+            if c == "]" and not first:
+                self.pos += 1
+                return n
+            first = false
+            if c == "\\":
+                self.pos += 1
+                ReNode e = self.parse_escape(true)
+                if not self.ok:
+                    return n
+                if e.kind == 1:
+                    int lo = e.ch
+                    if self.peek() == "-" and self.peek_at(1) != "]" and self.pos + 1 < self.pat.size():
+                        self.pos += 1
+                        int hi = self.class_char()
+                        n.ranges.push_back(lo)
+                        n.ranges.push_back(hi)
+                    else:
+                        n.ranges.push_back(lo)
+                        n.ranges.push_back(lo)
+                else:
+                    array[int] rs = e.ranges
+                    if e.negate:
+                        rs = re_complement_ranges(rs)
+                    for v in rs:
+                        n.ranges.push_back(v)
+            else:
+                int lo2 = re_byte(c, 0)
+                self.pos += 1
+                if self.peek() == "-" and self.peek_at(1) != "]" and self.pos + 1 < self.pat.size():
+                    self.pos += 1
+                    int hi2 = self.class_char()
+                    n.ranges.push_back(lo2)
+                    n.ranges.push_back(hi2)
+                else:
+                    n.ranges.push_back(lo2)
+                    n.ranges.push_back(lo2)
+
+` ---- Compilation to a VM program ----
+
+class ReInst():
+    Public int op = 0
+    Public int a = 0
+    Public int b = 0
+    Public array[int] ranges
+    Public bool negate = false
+
+func re_emit(ref array[ReInst](prog), int(op)) -> int:
+    ReInst in
+    in.op = op
+    prog.push_back(in)
+    return prog.size() - 1
+
+func re_compile_node(ReNode(n), ref array[ReInst](prog)) -> nothing:
+    if n.kind == 1:
+        int at = re_emit(prog, ReOp::CHAR)
+        prog[at].a = n.ch
+    else if n.kind == 2:
+        re_emit(prog, ReOp::ANY)
+    else if n.kind == 3:
+        int at = re_emit(prog, ReOp::CLASS)
+        prog[at].ranges = n.ranges
+        prog[at].negate = n.negate
+    else if n.kind == 4:
+        for kid in n.kids:
+            re_compile_node(kid, prog)
+    else if n.kind == 5:
+        array[int] jumps
+        for (int i = 0; i < n.kids.size(); i++):
+            bool last = i == n.kids.size() - 1
+            int split = -1
+            if not last:
+                split = re_emit(prog, ReOp::SPLIT)
+                prog[split].a = prog.size()
+            re_compile_node(n.kids[i], prog)
+            if not last:
+                int jmp = re_emit(prog, ReOp::JMP)
+                jumps.push_back(jmp)
+                prog[split].b = prog.size()
+        for j in jumps:
+            prog[j].a = prog.size()
+    else if n.kind == 6:
+        int save = re_emit(prog, ReOp::SAVE)
+        prog[save].a = n.group * 2
+        re_compile_node(n.kids[0], prog)
+        int save2 = re_emit(prog, ReOp::SAVE)
+        prog[save2].a = n.group * 2 + 1
+    else if n.kind == 7:
+        int lo = n.min
+        int hi = n.max
+        for (int i = 0; i < lo; i++):
+            re_compile_node(n.kids[0], prog)
+        if hi == -1:
+            int l1 = prog.size()
+            int split = re_emit(prog, ReOp::SPLIT)
+            if n.greedy:
+                prog[split].a = prog.size()
+            else:
+                prog[split].b = prog.size()
+            re_compile_node(n.kids[0], prog)
+            int jmp = re_emit(prog, ReOp::JMP)
+            prog[jmp].a = l1
+            if n.greedy:
+                prog[split].b = prog.size()
+            else:
+                prog[split].a = prog.size()
+        else:
+            for (int i = lo; i < hi; i++):
+                int split = re_emit(prog, ReOp::SPLIT)
+                if n.greedy:
+                    prog[split].a = prog.size()
+                else:
+                    prog[split].b = prog.size()
+                re_compile_node(n.kids[0], prog)
+                if n.greedy:
+                    prog[split].b = prog.size()
+                else:
+                    prog[split].a = prog.size()
+    else if n.kind == 8:
+        re_emit(prog, ReOp::BOL)
+    else if n.kind == 9:
+        re_emit(prog, ReOp::EOL)
+    else if n.kind == 10:
+        re_emit(prog, ReOp::ABS_BOL)
+    else if n.kind == 11:
+        re_emit(prog, ReOp::ABS_EOL)
+    else if n.kind == 12:
+        re_emit(prog, ReOp::WORD)
+    else if n.kind == 13:
+        re_emit(prog, ReOp::NONWORD)
+
+` ---- Match results ----
+
+class ReState():
+    Public int end = -1
+    Public array[int] caps
+
+class ReMatch():
+    Public bool ok = false
+    Public int start = 0
+    Public int end = 0
+    Public array[str] groups
+
+func re_fail() -> ReState:
+    ReState s
+    s.end = -1
+    return s
+
+` ---- The backtracking VM ----
+
+class ReVm():
+    Public array[ReInst] prog
+    Public str s = ""
+    Public bool ignorecase = false
+    Public bool multiline = false
+    Public bool dotall = false
+    Public int steps = 0
+    Public int limit = 1000000
+
+    Public func char_eq(child: self, int(pos), int(ch)) -> bool:
+        int c = re_byte(self.s, pos)
+        if c == ch:
+            return true
+        return self.ignorecase and (re_lower(c) == re_lower(ch) or re_upper(c) == re_upper(ch))
+
+    Public func class_match(child: self, ReInst(in), int(pos)) -> bool:
+        int c = re_byte(self.s, pos)
+        bool hit = false
+        for (int i = 0; i + 1 < in.ranges.size(); i+2):
+            if c >= in.ranges[i] and c <= in.ranges[i + 1]:
+                hit = true
+        if not hit and self.ignorecase:
+            int lo = re_lower(c)
+            int up = re_upper(c)
+            for (int i = 0; i + 1 < in.ranges.size(); i+2):
+                if (lo >= in.ranges[i] and lo <= in.ranges[i + 1]) or (up >= in.ranges[i] and up <= in.ranges[i + 1]):
+                    hit = true
+        return in.negate ? not hit : hit
+
+    Public func run(child: self, int(pc), int(pos), array[int](caps), int(depth)) -> ReState:
+        if depth > 500:
+            return re_fail()
+        while true:
+            self.steps += 1
+            if self.steps > self.limit:
+                return re_fail()
+            ReInst in = self.prog[pc]
+            if in.op == ReOp::CHAR:
+                if pos >= self.s.size() or not self.char_eq(pos, in.a):
+                    return re_fail()
+                pos += 1
+                pc += 1
+            else if in.op == ReOp::ANY:
+                if pos >= self.s.size() or (not self.dotall and self.s.substr(pos, 1) == "\n"):
+                    return re_fail()
+                pos += 1
+                pc += 1
+            else if in.op == ReOp::CLASS:
+                if pos >= self.s.size() or not self.class_match(in, pos):
+                    return re_fail()
+                pos += 1
+                pc += 1
+            else if in.op == ReOp::SPLIT:
+                ReState st = self.run(in.a, pos, caps, depth + 1)
+                if st.end >= 0:
+                    return st
+                pc = in.b
+            else if in.op == ReOp::JMP:
+                pc = in.a
+            else if in.op == ReOp::SAVE:
+                if in.a >= 0 and in.a < caps.size():
+                    caps[in.a] = pos
+                pc += 1
+            else if in.op == ReOp::MATCH:
+                ReState st
+                st.end = pos
+                st.caps = caps
+                return st
+            else if in.op == ReOp::BOL:
+                if not (pos == 0 or (self.multiline and self.s.substr(pos - 1, 1) == "\n")):
+                    return re_fail()
+                pc += 1
+            else if in.op == ReOp::EOL:
+                bool ok = pos == self.s.size()
+                ok = ok or (pos == self.s.size() - 1 and self.s.substr(pos, 1) == "\n")
+                ok = ok or (self.multiline and self.s.substr(pos, 1) == "\n")
+                if not ok:
+                    return re_fail()
+                pc += 1
+            else if in.op == ReOp::ABS_BOL:
+                if pos != 0:
+                    return re_fail()
+                pc += 1
+            else if in.op == ReOp::ABS_EOL:
+                if pos != self.s.size():
+                    return re_fail()
+                pc += 1
+            else if in.op == ReOp::WORD or in.op == ReOp::NONWORD:
+                bool before = pos > 0 and re_is_word(re_byte(self.s, pos - 1))
+                bool after = pos < self.s.size() and re_is_word(re_byte(self.s, pos))
+                bool boundary = before != after
+                if in.op == ReOp::WORD and not boundary:
+                    return re_fail()
+                if in.op == ReOp::NONWORD and boundary:
+                    return re_fail()
+                pc += 1
+            else:
+                return re_fail()
+        return re_fail()
+
+` ---- The compiled pattern and its API ----
+
+class Regex():
+    Public ReNode root
+    Public int ngroups = 0
+    Public bool ignorecase = false
+    Public bool multiline = false
+    Public bool dotall = false
+    Public bool ok = true
+    Public str error = ""
+
+    ` First match at or after start (anchored: only at start).
+    Public func match_from(child: self, str(s), int(start), bool(anchored)) -> ReMatch:
+        ReMatch none
+        if not self.ok:
+            return none
+        array[ReInst] prog
+        re_compile_node(self.root, prog)
+        re_emit(prog, ReOp::MATCH)
+        int p = start
+        while p <= s.size():
+            ReVm vm
+            vm.prog = prog
+            vm.s = s
+            vm.ignorecase = self.ignorecase
+            vm.multiline = self.multiline
+            vm.dotall = self.dotall
+            array[int] caps
+            for (int i = 0; i < (self.ngroups + 1) * 2; i++):
+                caps.push_back(-1)
+            ReState st = vm.run(0, p, caps, 0)
+            if st.end >= 0:
+                ReMatch m
+                m.ok = true
+                m.start = p
+                m.end = st.end
+                for (int g = 0; g <= self.ngroups; g++):
+                    if g == 0:
+                        m.groups.push_back(s.substr(p, st.end - p))
+                    else if st.caps[g * 2] >= 0 and st.caps[g * 2 + 1] >= 0:
+                        m.groups.push_back(s.substr(st.caps[g * 2], st.caps[g * 2 + 1] - st.caps[g * 2]))
+                    else:
+                        m.groups.push_back("")
+                return m
+            if anchored:
+                break
+            p += 1
+        return none
+
+    Public func match(child: self, str(s)) -> ReMatch:
+        return self.match_from(s, 0, true)
+
+    Public func fullmatch(child: self, str(s)) -> ReMatch:
+        ReMatch m = self.match_from(s, 0, true)
+        if m.ok and m.end != s.size():
+            ReMatch none
+            return none
+        return m
+
+    Public func search(child: self, str(s)) -> ReMatch:
+        return self.match_from(s, 0, false)
+
+    Public func search_from(child: self, str(s), int(start)) -> ReMatch:
+        return self.match_from(s, start, false)
+
+    Public func find_all(child: self, str(s)) -> array[str]:
+        array[str] r
+        int pos = 0
+        while pos <= s.size():
+            ReMatch m = self.match_from(s, pos, false)
+            if not m.ok:
+                break
+            r.push_back(m.groups[0])
+            if m.end == m.start:
+                pos = m.start + 1
+            else:
+                pos = m.end
+        return r
+
+    ` Split on matches (capturing groups are not included).
+    Public func split(child: self, str(s)) -> array[str]:
+        array[str] r
+        int pos = 0
+        while pos <= s.size():
+            ReMatch m = self.match_from(s, pos, false)
+            if not m.ok:
+                break
+            r.push_back(s.substr(pos, m.start - pos))
+            if m.end == m.start:
+                pos = m.start + 1
+            else:
+                pos = m.end
+        if pos <= s.size():
+            r.push_back(s.substr(pos))
+        return r
+
+    ` Replace every match; \1..\9 in repl expand to the groups.
+    Public func sub(child: self, str(repl), str(s)) -> str:
+        str r = ""
+        int pos = 0
+        while pos <= s.size():
+            ReMatch m = self.match_from(s, pos, false)
+            if not m.ok:
+                break
+            r += s.substr(pos, m.start - pos)
+            r += re_expand(repl, m)
+            if m.end == m.start:
+                if m.start < s.size():
+                    r += s.substr(m.start, 1)
+                pos = m.start + 1
+            else:
+                pos = m.end
+        if pos < s.size():
+            r += s.substr(pos)
+        return r
+
+func re_expand(str(repl), ReMatch(m)) -> str:
+    str r = ""
+    int i = 0
+    while i < repl.size():
+        str c = repl.substr(i, 1)
+        if c == "\\" and i + 1 < repl.size():
+            str d = repl.substr(i + 1, 1)
+            if d >= "0" and d <= "9":
+                int g = re_byte(d, 0) - 48
+                if g < m.groups.size():
+                    r += m.groups[g]
+                i += 2
+                continue
+            if d == "\\":
+                r += "\\"
+                i += 2
+                continue
+        r += c
+        i += 1
+    return r
+
+` Compile a pattern; flags are Re::IGNORECASE | Re::MULTILINE | Re::DOTALL.
+` An invalid pattern yields a Regex with ok=false and the error message.
+func re_compile(str(pattern), int(flags = 0)) -> Regex:
+    Regex rx
+    ReParser p
+    p.pat = pattern
+    ReNode root = p.parse()
+    rx.ok = p.ok
+    rx.error = p.error
+    rx.root = root
+    rx.ngroups = p.ngroups
+    rx.ignorecase = (flags & Re::IGNORECASE) != 0
+    rx.multiline = (flags & Re::MULTILINE) != 0
+    rx.dotall = (flags & Re::DOTALL) != 0
+    return rx
+
+` One-shot helpers.
+func re_match(str(pattern), str(s)) -> ReMatch:
+    return re_compile(pattern).match(s)
+
+func re_search(str(pattern), str(s)) -> ReMatch:
+    return re_compile(pattern).search(s)
+
+func re_fullmatch(str(pattern), str(s)) -> ReMatch:
+    return re_compile(pattern).fullmatch(s)
+
+func re_findall(str(pattern), str(s)) -> array[str]:
+    return re_compile(pattern).find_all(s)
+
+func re_split(str(pattern), str(s)) -> array[str]:
+    return re_compile(pattern).split(s)
+
+func re_sub(str(pattern), str(repl), str(s)) -> str:
+    return re_compile(pattern).sub(repl, s)
