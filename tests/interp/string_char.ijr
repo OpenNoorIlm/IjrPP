@@ -1,0 +1,23 @@
+` string_char.ijr - s[i] is a C++ char in the interpreter: it promotes to
+` int in arithmetic, prints as the character, and string mutation writes back.
+func main() -> int:
+    str s = "abc"
+    if int(s[0]) != 97: return 1
+    if s[0] + 0 != 97: return 2
+    int c = s[0]
+    if c != 97: return 3
+    s.push_back(200)               ` one byte, like std::string::push_back(char)
+    if s.size() != 4: return 4
+    if int(s[3]) != -56: return 5   ` char is signed: byte 200 is -56
+    str t = s
+    t.push_back(255)
+    if t.size() != 5: return 6      ` 255 is one byte, not three
+    if int(t[4]) != -1: return 7
+    s[1] = 88                      ` index assignment must persist
+    if s != "aXc" + s.substr(3, 1): return 8
+    int total = 0
+    for ch in "AB":
+        total = total + int(ch)
+    if total != 65 + 66: return 9
+    printl("string char ok")
+    return 0

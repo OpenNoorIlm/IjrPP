@@ -31,7 +31,7 @@ using namespace Ijr;
 
 // ---------------------------------------------------------------- values
 
-enum class VK { Null, Int, Float, Bool, Str, Array, Object, Func, Error, Ref };
+enum class VK { Null, Int, Float, Bool, Str, Char, Array, Object, Func, Error, Ref };
 
 struct Env;
 struct Object;
@@ -111,6 +111,9 @@ Value mkInt(long long v) { Value x; x.k = VK::Int; x.i = v; return x; }
 Value mkFloat(double v) { Value x; x.k = VK::Float; x.f = v; return x; }
 Value mkBool(bool v) { Value x; x.k = VK::Bool; x.b = v; return x; }
 Value mkStr(std::string v) { Value x; x.k = VK::Str; x.s = std::move(v); return x; }
+// A char is a one-byte value like C++ char (signed): s[i] yields it, arithmetic
+// promotes it to int, printing shows the character.
+Value mkChar(long long code) { Value x; x.k = VK::Char; x.i = (long long)(signed char)(unsigned char)code; return x; }
 Value mkNull() { return Value(); }
 Value mkArray() {
     Value x; x.k = VK::Array; x.arr = std::make_shared<std::vector<Value>>(); return x;
@@ -127,6 +130,7 @@ bool truthy(const Value& v) {
         case VK::Float: return v.f != 0.0;
         case VK::Bool: return v.b;
         case VK::Str: return !v.s.empty();
+        case VK::Char: return v.i != 0;
         case VK::Array: return v.arr && !v.arr->empty();
         default: return true;
     }
@@ -145,6 +149,7 @@ std::string toStr(const Value& v) {
         case VK::Float: return fmtFloat(v.f);
         case VK::Bool: return v.b ? "true" : "false";
         case VK::Str: return v.s;
+        case VK::Char: return std::string(1, (char)v.i);
         case VK::Error: return v.s;
         case VK::Ref: return v.ref ? toStr(*v.ref) : "null";
         case VK::Func: return "<func>";
@@ -183,6 +188,7 @@ long long asInt(const Value& v) {
         case VK::Float: return (long long)v.f;
         case VK::Bool: return v.b ? 1 : 0;
         case VK::Str: return std::atoll(v.s.c_str());
+        case VK::Char: return v.i;
         default: return 0;
     }
 }
@@ -193,11 +199,12 @@ double asFloat(const Value& v) {
         case VK::Float: return v.f;
         case VK::Bool: return v.b ? 1.0 : 0.0;
         case VK::Str: return std::atof(v.s.c_str());
+        case VK::Char: return (double)v.i;
         default: return 0.0;
     }
 }
 
-bool isNum(const Value& v) { return v.k == VK::Int || v.k == VK::Float; }
+bool isNum(const Value& v) { return v.k == VK::Int || v.k == VK::Float || v.k == VK::Char; }
 
 Value cloneValue(const Value& v) {
     if (v.k == VK::Array && v.arr) {
@@ -417,7 +424,7 @@ struct InterpImpl {
             std::vector<Value> items;
             if (it.k == VK::Array && it.arr) items = *it.arr;
             else if (it.k == VK::Str)
-                for (char c : it.s) { char b[2] = {c, 0}; items.push_back(mkStr(b)); }
+                for (char c : it.s) items.push_back(mkChar((long long)c));
             else fail("for-in needs an array or a string");
             for (auto& item : items) {
                 auto e = child(env);
@@ -491,7 +498,8 @@ struct InterpImpl {
             return false;
         }
         std::string have = p->k == VK::Int ? "int" : p->k == VK::Float ? "float"
-                         : p->k == VK::Str ? "str" : p->k == VK::Bool ? "bool" : "";
+                         : p->k == VK::Str ? "str" : p->k == VK::Bool ? "bool"
+                         : p->k == VK::Char ? "char" : "";
         return have == want;
     }
 
@@ -823,10 +831,16 @@ struct InterpImpl {
             if (name == "at") {
                 long long i = args.empty() ? 0 : asInt(args[0]);
                 if (i < 0 || (size_t)i >= s.size()) fail("string index out of range");
-                return mkStr(std::string(1, s[(size_t)i]));
+                return mkChar((long long)s[(size_t)i]);
             }
             if (name == "append") { if (hasArgs) s += toStr(args[0]); return mkNull(); }
-            if (name == "push_back") { if (hasArgs) s += toStr(args[0]); return mkNull(); }
+            if (name == "push_back") {
+                if (hasArgs) {
+                    if (args[0].k == VK::Str) s += args[0].s;
+                    else s += std::string(1, (char)asInt(args[0]));
+                }
+                return mkNull();
+            }
             fail("string has no member '" + name + "'");
         }
         if (obj.k == VK::Object && obj.obj) {
@@ -1030,7 +1044,7 @@ struct InterpImpl {
             if (obj.k == VK::Str) {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.s.size()) fail("string index out of range");
-                return mkStr(std::string(1, obj.s[(size_t)i]));
+                return mkChar((long long)obj.s[(size_t)i]);
             }
             if (obj.k == VK::Func) {
                 // value-generic application f[3] -> bind template params by position
@@ -1134,6 +1148,8 @@ struct InterpImpl {
 
     bool equals(const Value& a, const Value& b) {
         if (isNum(a) && isNum(b)) return asFloat(a) == asFloat(b);
+        if (a.k == VK::Char && b.k == VK::Str) return toStr(a) == b.s;
+        if (a.k == VK::Str && b.k == VK::Char) return a.s == toStr(b);
         if (a.k != b.k) return false;
         switch (a.k) {
             case VK::Null: return true;
@@ -1150,6 +1166,11 @@ struct InterpImpl {
         if (isNum(a) && isNum(b)) return asFloat(a) < asFloat(b);
         if (a.k == VK::Str && b.k == VK::Str) return a.s < b.s;
         return asInt(a) < asInt(b);
+    }
+
+    static bool is_lvalue(const Expr& e) {
+        return dynamic_cast<const IdentExpr*>(&e) || dynamic_cast<const MemberExpr*>(&e) ||
+               dynamic_cast<const IndexExpr*>(&e) || dynamic_cast<const DerefExpr*>(&e);
     }
 
     void assign(const Expr& target, Value v, std::shared_ptr<Env> env) {
@@ -1201,6 +1222,7 @@ struct InterpImpl {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.s.size()) fail("string assignment out of range");
                 obj.s[(size_t)i] = v.k == VK::Str && !v.s.empty() ? v.s[0] : (char)asInt(v);
+                assign(*ix->obj, obj, env);   // str is a value type - write it back
                 return;
             }
             fail("cannot index-assign this value");
@@ -1229,7 +1251,10 @@ struct InterpImpl {
                 }
                 if (m->member == "emit") return mkNull();   // signals are a no-op when debugging
             }
-            return nativeMember(obj, m->member, args, !args.empty());
+            Value r = nativeMember(obj, m->member, args, !args.empty());
+            // str is a value type: push_back/append mutate a copy here - put it back.
+            if (obj.k == VK::Str && is_lvalue(*m->obj)) assign(*m->obj, obj, env);
+            return r;
         }
 
         // plain name call
