@@ -400,6 +400,15 @@ def test_gpu_backend():
         (xc @ xc.t()).sum().backward()
         check("gpu autograd produced a grad", xd.grad is not None)
         close("gpu autograd", xd.grad.cpu(), xc.grad, tol=1e-2)
+
+        # Sizes outside the SDK GPU envelope (one wave, 4 KiB buffers) must
+        # still be correct: the bridge keeps them on the CPU kernels.
+        big = torch.randn(262144)
+        bd = big.to("ijrsdk")
+        close("gpu backend, big add", (bd + bd).cpu(), big + big, tol=1e-3)
+        m = torch.randn(256, 256)
+        close("gpu backend, big matmul",
+              (m.to("ijrsdk") @ m.to("ijrsdk")).cpu(), m @ m, tol=1e-2)
     except RuntimeError as exc:
         # the AMD device may be present but unusable
         print("skip test_gpu_backend (%s)" % str(exc).splitlines()[0][:120])

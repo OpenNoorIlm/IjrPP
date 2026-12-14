@@ -55,6 +55,54 @@ func BridgeOut(Tensor(t), float*(p), int(n)) -> int:
         p[i] = t.get(i)
     return 0
 
+` ---------------- what the GPU path can compute ----------------
+` The AMD GPU path is a wave-based prototype: elementwise kernels cover one
+` wave (64 lanes), the session buffers hold 1024 floats and matmul runs one
+` lane per column.  Outside that envelope the CPU kernels run instead of
+` computing garbage - the device and the C ABI are unchanged.
+func BridgeGpuElt(int(n)) -> bool:
+    return Bridge::backend == 1 and n > 0 and n <= 64
+
+func BridgeGpuMatmul(int(rows), int(inner), int(cols)) -> bool:
+    if Bridge::backend != 1 or cols > 64:
+        return false
+    return rows * inner <= 1024 and inner * cols <= 1024 and rows * cols <= 1024
+
+func BridgeGpuSoftmax(int(n)) -> bool:
+    return Bridge::backend == 1 and n > 0 and n <= 64
+
+func BridgeGpuReduce(int(n)) -> bool:
+    return Bridge::backend == 1 and n > 0 and n <= 1024
+
+func BridgeDevElt(int(n)) -> Device:
+    if BridgeGpuElt(n):
+        return BridgeDev()
+    return Device::cpu()
+
+func BridgeDevMatmul(int(rows), int(inner), int(cols)) -> Device:
+    if BridgeGpuMatmul(rows, inner, cols):
+        return BridgeDev()
+    return Device::cpu()
+
+func BridgeDevSoftmax(int(n)) -> Device:
+    if BridgeGpuSoftmax(n):
+        return BridgeDev()
+    return Device::cpu()
+
+func BridgeDevReduce(int(n)) -> Device:
+    if BridgeGpuReduce(n):
+        return BridgeDev()
+    return Device::cpu()
+
+` ---------------- direct GPU dispatch ----------------
+` With the gpu backend selected, dispatch straight from the caller's
+` buffers: GpuMapUserptr pins them (GEM userptr) when they are page aligned
+` and memcpy's them otherwise - no per-element Tensor rebuilding.  Returns
+` true when the dispatch succeeded.
+func BridgeGpuMap(str(kind), void*(a), int(na), void*(b), int(nb), array[int](args), void*(c), int(nc)) -> bool:
+    array[float] r = GpuMapUserptr(kind, a, na, b, nb, args, 0, c, nc)
+    return r.size() > 0
+
 ` 0 = cpu (the default), 1 = gpu. Returns 0 on success.
 $export func ijrsdk_set_backend(int(which)) -> int:
     if which == 0 or which == 1:
@@ -68,127 +116,196 @@ $export func ijrsdk_backend() -> int:
 ` c(rows x cols) = a(rows x inner) * b(inner x cols).
 $export func ijrsdk_matmul(float*(a), float*(b), float*(c), int(rows), int(inner), int(cols)) -> int:
     if rows < 0 or inner < 0 or cols < 0: return 1
-    Tensor r = BridgeDev().matmul(BridgeIn(a, rows * inner), BridgeIn(b, inner * cols), rows, inner, cols)
+    if BridgeGpuMatmul(rows, inner, cols):
+        array[int] margs = [inner, cols, rows]
+        if BridgeGpuMap("matmul", a, rows * inner * 4, b, inner * cols * 4, margs, c, rows * cols * 4):
+            return 0
+    Tensor r = BridgeDevMatmul(rows, inner, cols).matmul(BridgeIn(a, rows * inner), BridgeIn(b, inner * cols), rows, inner, cols)
     return BridgeOut(r, c, rows * cols)
 
 ` c = a + b, n elements.
 $export func ijrsdk_vecadd(float*(a), float*(b), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("vecadd", a, n * 4, b, n * 4, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().vecadd(BridgeIn(a, n), BridgeIn(b, n), r)
+    BridgeDevElt(n).vecadd(BridgeIn(a, n), BridgeIn(b, n), r)
     return BridgeOut(r, c, n)
 
 ` c = softmax(a), n elements.
 $export func ijrsdk_softmax(float*(a), float*(c), int(n)) -> int:
     if n < 0: return 1
-    Tensor r = BridgeDev().softmax(BridgeIn(a, n))
+    if BridgeGpuSoftmax(n):
+        array[int] sargs = [n]
+        if BridgeGpuMap("softmax", a, n * 4, null, 0, sargs, c, n * 4):
+            return 0
+    Tensor r = BridgeDevSoftmax(n).softmax(BridgeIn(a, n))
     return BridgeOut(r, c, n)
 
 ` c = a / b (elementwise), n elements.
 $export func ijrsdk_div(float*(a), float*(b), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("div", a, n * 4, b, n * 4, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().div(BridgeIn(a, n), BridgeIn(b, n), r)
+    BridgeDevElt(n).div(BridgeIn(a, n), BridgeIn(b, n), r)
     return BridgeOut(r, c, n)
 
 ` c = a - b (elementwise), n elements.
 $export func ijrsdk_sub(float*(a), float*(b), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("sub", a, n * 4, b, n * 4, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().sub(BridgeIn(a, n), BridgeIn(b, n), r)
+    BridgeDevElt(n).sub(BridgeIn(a, n), BridgeIn(b, n), r)
     return BridgeOut(r, c, n)
 
 ` c = log(a), n elements.
 $export func ijrsdk_log(float*(a), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("log", a, n * 4, null, 0, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().log(BridgeIn(a, n), r)
+    BridgeDevElt(n).log(BridgeIn(a, n), r)
     return BridgeOut(r, c, n)
 
 ` c = sqrt(a), n elements.
 $export func ijrsdk_sqrt(float*(a), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("sqrt", a, n * 4, null, 0, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().sqrt(BridgeIn(a, n), r)
+    BridgeDevElt(n).sqrt(BridgeIn(a, n), r)
     return BridgeOut(r, c, n)
 
 ` c = -a, n elements.
 $export func ijrsdk_neg(float*(a), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("neg", a, n * 4, null, 0, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().neg(BridgeIn(a, n), r)
+    BridgeDevElt(n).neg(BridgeIn(a, n), r)
     return BridgeOut(r, c, n)
 
 ` c = e^a, n elements.
 $export func ijrsdk_exp(float*(a), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("exp", a, n * 4, null, 0, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().exp(BridgeIn(a, n), r)
+    BridgeDevElt(n).exp(BridgeIn(a, n), r)
     return BridgeOut(r, c, n)
 
 ` c = a * b (elementwise), n elements.
 $export func ijrsdk_mul(float*(a), float*(b), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("mul", a, n * 4, b, n * 4, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().mul(BridgeIn(a, n), BridgeIn(b, n), r)
+    BridgeDevElt(n).mul(BridgeIn(a, n), BridgeIn(b, n), r)
     return BridgeOut(r, c, n)
 
 ` c = max(a, 0), n elements.
 $export func ijrsdk_relu(float*(a), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("relu", a, n * 4, null, 0, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().relu(BridgeIn(a, n), r)
+    BridgeDevElt(n).relu(BridgeIn(a, n), r)
     return BridgeOut(r, c, n)
 
 ` c = s * a, n elements.
 $export func ijrsdk_scale(float*(a), float*(c), int(n), float(s)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        float sv = s
+        if BridgeGpuMap("scale", a, n * 4, &sv, 4, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().scale(BridgeIn(a, n), s, r)
+    BridgeDevElt(n).scale(BridgeIn(a, n), s, r)
     return BridgeOut(r, c, n)
 
 ` c = |a|, n elements.
 $export func ijrsdk_abs(float*(a), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("abs", a, n * 4, null, 0, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().abs(BridgeIn(a, n), r)
+    BridgeDevElt(n).abs(BridgeIn(a, n), r)
     return BridgeOut(r, c, n)
 
 ` c = max(a, b), n elements.
 $export func ijrsdk_max(float*(a), float*(b), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("max", a, n * 4, b, n * 4, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().max(BridgeIn(a, n), BridgeIn(b, n), r)
+    BridgeDevElt(n).max(BridgeIn(a, n), BridgeIn(b, n), r)
     return BridgeOut(r, c, n)
 
 ` c = min(a, b), n elements.
 $export func ijrsdk_min(float*(a), float*(b), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("min", a, n * 4, b, n * 4, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().min(BridgeIn(a, n), BridgeIn(b, n), r)
+    BridgeDevElt(n).min(BridgeIn(a, n), BridgeIn(b, n), r)
     return BridgeOut(r, c, n)
 
 ` c = tanh(a), n elements.
 $export func ijrsdk_tanh(float*(a), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("tanh", a, n * 4, null, 0, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().tanh(BridgeIn(a, n), r)
+    BridgeDevElt(n).tanh(BridgeIn(a, n), r)
     return BridgeOut(r, c, n)
 
 ` c = sigmoid(a), n elements.
 $export func ijrsdk_sigmoid(float*(a), float*(c), int(n)) -> int:
     if n < 0: return 1
+    if BridgeGpuElt(n):
+        array[int] noargs
+        if BridgeGpuMap("sigmoid", a, n * 4, null, 0, noargs, c, n * 4):
+            return 0
     Tensor r
-    BridgeDev().sigmoid(BridgeIn(a, n), r)
+    BridgeDevElt(n).sigmoid(BridgeIn(a, n), r)
     return BridgeOut(r, c, n)
 
 ` Dot product of a and b (n elements each).
 $export func ijrsdk_dot(float*(a), float*(b), int(n)) -> float:
-    return BridgeDev().dot(BridgeIn(a, n), BridgeIn(b, n))
+    return BridgeDevReduce(n).dot(BridgeIn(a, n), BridgeIn(b, n))
 
 ` Sum of a (n elements).
 $export func ijrsdk_sum(float*(a), int(n)) -> float:
-    return BridgeDev().sum(BridgeIn(a, n))
+    return BridgeDevReduce(n).sum(BridgeIn(a, n))
 
 ` ---------------- double precision (f64) ----------------
 ` The f64 entry points mirror the f32 ones: double buffers, same status

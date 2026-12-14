@@ -147,25 +147,56 @@ is the ijrsdk device, timed with both IjrSDK backends:
 
 | op | cpu | device (IjrSDK cpu) | device (IjrSDK gpu) |
 | --- | --- | --- | --- |
-| matmul f32 256x256 | 0.300 ms | 52.824 ms | 14.084 ms |
-| matmul f64 128x128 | 0.117 ms | 6.552 ms | 7.814 ms |
-| add f32 256k | 0.029 ms | 8.853 ms | 18.359 ms |
-| mul f32 256k | 0.036 ms | 7.735 ms | 22.812 ms |
-| relu f32 256k | 0.151 ms | 6.266 ms | 12.317 ms |
-| exp f32 256k | 2.873 ms | 31.474 ms | 10.970 ms |
-| add f64 64k | 0.032 ms | 5.088 ms | 5.048 ms |
+| matmul f32 256x256 | 0.292 ms | 40.847 ms | 41.256 ms |
+| matmul f64 128x128 | 0.113 ms | 5.614 ms | 5.594 ms |
+| add f32 256k | 0.032 ms | 7.624 ms | 7.876 ms |
+| mul f32 256k | 0.042 ms | 4.912 ms | 5.087 ms |
+| relu f32 256k | 0.029 ms | 4.658 ms | 4.666 ms |
+| exp f32 256k | 0.188 ms | 28.108 ms | 28.333 ms |
+| add f64 64k | 0.039 ms | 3.652 ms | 3.548 ms |
 
-Reading the table:
+The device path is 20-180x slower than ATen's vectorized CPU kernels, and the
+GPU backend does not change that yet.
 
-* the GPU backend pays off only for compute-bound f32 ops: matmul is 3.7x and
-  exp 2.9x faster than IjrSDK's CPU kernels;
-* cheap elementwise ops get *slower* on the GPU (add/mul 2-3x): each op pays
-  the Python kernel + ctypes bridge + host<->device staging, which dominates
-  when the math is trivial;
-* f64 does not change with the switch - the f64 bridge entry points run on
-  `Device64`, which is CPU-only;
-* every device number is still 20-180x slower than ATen's vectorized CPU
-  kernels.  That is inherent to the current stack (see above), not a bug.
+### What the GPU backend can actually compute
+
+The AMD GPU path is a wave-based prototype, not a general compute backend:
+
+* elementwise kernels dispatch **one wave (64 lanes)**, with no loop over the
+  rest of the buffer;
+* the session buffers are **4 KiB** (1024 floats), shader, inputs and output;
+* matmul runs **one lane per column**, so it needs `cols <= 64`.
+
+Measured on this machine: with the gpu backend selected, `a + b` was correct
+for n <= 64 and wrong beyond (`first_bad=64`), `exp` the same, and a 256x256
+matmul produced NaN.  The bridge now checks that envelope
+(`BridgeGpuElt`/`BridgeGpuMatmul`/`BridgeGpuSoftmax`/`BridgeGpuReduce` in
+`bridge.ijr`) and runs the CPU kernels inside the same library outside it, so
+the device is always correct - but the GPU is only used for tensors of up to
+64 elements (up to ~32x32 for matmul).
+
+Inside that envelope the GPU still loses to the CPU kernels: one GPU dispatch
+costs ~0.1-0.3 ms against microseconds of compute (exp 64: 0.027 ms cpu vs
+0.121 ms gpu; matmul 32x32: 0.098 ms vs 0.285 ms).  Making the GPU a net win
+needs SDK-side work - a grid-stride loop in the elementwise kernels, a column
+loop in matmul, larger session buffers - not a torch-layer change.
+
+### What was optimized
+
+The bridge no longer rebuilds `Tensor` objects element by element for the GPU
+path: it dispatches straight from the caller's buffers with
+`GpuMapUserptr` (zero-copy GEM userptr when page aligned, one `memcpy`
+otherwise).  Measured before/after with the same script (at sizes that the
+GPU only partially computes, so these are path timings, not speedups of a
+correct result): matmul 256x256 12.1 -> 9.3 ms, add 256k 18.2 -> 8.6 ms,
+mul 256k 18.9 -> 8.5 ms, relu 256k 9.3 -> 5.6 ms, exp 256k 8.7 -> 4.7 ms.
+Since the GPU computes only part of those buffers, the final numbers above
+are the correct ones (CPU kernels outside the envelope).
+
+Page-aligning the allocator for userptr pinning was tried and rejected: the
+submit fails (EPERM) and the pinned path measured slower (4.2 ms vs 0.14 ms
+for a 64k add).  Python dispatch overhead is negligible (~0.1 ms of a
+9-50 ms op), so there was nothing to win there.
 
 ## Fallback view aliasing - exact behaviour
 
