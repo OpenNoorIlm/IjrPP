@@ -85,3 +85,4 @@ itertools    libraries/itertools    # array-based iterators: chain, islice, accu
 ntpath       libraries/ntpath       # Windows path join/split/normpath/relpath (ported from Python 3.14)
 queue        libraries/queue        # FIFO, LIFO and heap-based priority queues (ported from Python 3.14)
 urllib       libraries/urllib       # URL parse/join + percent quoting/query strings (urllib.parse subset, ported from Python 3.14)
+integration  libraries/integration  # cross-package integration test: imports every library and smoke-calls each (test only)

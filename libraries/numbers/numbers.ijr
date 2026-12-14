@@ -11,14 +11,14 @@ class Number():
     Public func tower_name(child: self) -> str:
         return "Number"
 
-class Complex(inherits: Number):
+class NumberComplex(inherits: Number):
     Public func tower_level(child: self) -> int:
         return 1
 
     Public func tower_name(child: self) -> str:
         return "Complex"
 
-class Real(inherits: Complex):
+class Real(inherits: NumberComplex):
     Public func tower_level(child: self) -> int:
         return 2
 

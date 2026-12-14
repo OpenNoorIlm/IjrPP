@@ -1,6 +1,6 @@
 ` ijr::textwrap - wrap/dedent/indent text (ported from Python 3.14's textwrap).
 
-func is_space(str(c)) -> bool:
+func tw_is_space(str(c)) -> bool:
     if c == " " or c == "\t" or c == "\n" or c == "\r":
         return true
     return false
@@ -11,7 +11,7 @@ func words(str(text)) -> array[str]:
     str cur = ""
     for (int i = 0; i < text.size(); i++):
         str c = text.substr(i, 1)
-        if is_space(c):
+        if tw_is_space(c):
             if cur.size() > 0:
                 w.push_back(cur)
                 cur = ""
@@ -100,7 +100,7 @@ func shorten(str(text), int(width), str(placeholder)) -> str:
     bool space = false
     for (int i = 0; i < text.size(); i++):
         str c = text.substr(i, 1)
-        if is_space(c):
+        if tw_is_space(c):
             space = true
         else:
             if space and flat.size() > 0:

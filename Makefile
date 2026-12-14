@@ -208,8 +208,8 @@ libraries-test: ijr-compile
 	for f in libraries/*/*_test.ijr; do \
 	  echo "=== $$f"; \
 	  extra=""; \
-	  case "$$f" in libraries/web/*) extra="--link -lssl --link -lcrypto";; esac; \
-	  ./ijr-compile "$$f" -o /tmp/ijr_libtest $$extra >/dev/null; \
+	  case "$$f" in libraries/web/*|libraries/integration/*) extra="--link -lssl --link -lcrypto";; esac; \
+	  ./ijr-compile "$$f" --module-path libraries -o /tmp/ijr_libtest $$extra >/dev/null; \
 	  /tmp/ijr_libtest; \
 	done; \
 	echo "LIBRARIES OK"
