@@ -438,15 +438,22 @@ struct InterpImpl {
     // event-loop turns (single-threaded: they run on this thread).
     std::vector<std::pair<std::string, std::shared_ptr<AwaitState>>> hostBindings;
     std::vector<std::function<void()>> hostSources;
-    // ---- cooperative (host-driven) run ----
-    // The fiber is owned here, not by a local of runFiber(), so a program
-    // suspended on await survives the host call that started or resumed it.
-    struct CoopRun {
+    // ---- cooperative (host-driven) runs ----
+    // Each run owns its fiber and Ijr globals, so a program suspended on await
+    // survives the host call that started or resumed it, and several runs can
+    // be interleaved. Shared interpreter state (the program index, class
+    // statics, the await scheduler and host sources) is common to all of them.
+    struct CoopState {
         std::unique_ptr<Fiber> fiber;
+        std::shared_ptr<Env> globals;
+        std::vector<std::pair<std::string, std::shared_ptr<AwaitState>>> bindings;
+        AwaitStep status = AwaitStep::NotReady;
         bool completed = false;
         int exitCode = 0;
         std::string error;
-    } coop;
+    };
+    std::map<int, std::shared_ptr<CoopState>> coops;
+    int nextCoopId = 1;
 
     // Bind the host's awaitables into the current global environment so Ijr
     // code can `await name` them.
@@ -1038,98 +1045,135 @@ struct InterpImpl {
     }
 
     // ---- cooperative (host-driven) execution ----
-    // Drop the current cooperative run. A fiber still suspended at an await is
-    // first unwound (cancel is rethrown out of awaitWait) so no completion
-    // callback can later resume a freed stack.
-    void resetCoop() {
-        if (coop.fiber && !coop.fiber->done) {
-            coop.fiber->cancel = std::make_exception_ptr(
-                std::runtime_error("cooperative run abandoned"));
-            for (int i = 0; i < 8 && coop.fiber && !coop.fiber->done; ++i) {
-                ucontext_t host;
-                coop.fiber->callerPtr = &host;
-                Fiber* saved = curFiber;
-                curFiber = coop.fiber.get();
-                swapcontext(&host, &coop.fiber->ctx);
-                curFiber = saved;
-            }
-        }
-        coop.fiber.reset();
-        coop.completed = false;
-        coop.exitCode = 0;
-        coop.error.clear();
+    CoopState* findCoop(int id) {
+        auto it = coops.find(id);
+        return it == coops.end() ? nullptr : it->second.get();
     }
 
-    // The fiber finished: record main's exit code (or the failure) and drop it.
-    void finishCoop() {
-        if (!coop.fiber) { coop.completed = true; return; }
-        Fiber& f = *coop.fiber;
+    // Unwind a suspended fiber (cancel is rethrown out of awaitWait) so no
+    // completion callback can later resume a freed stack.
+    void unwindCoop(CoopState& run) {
+        if (!run.fiber || run.fiber->done) return;
+        run.fiber->cancel = std::make_exception_ptr(
+            std::runtime_error("cooperative run abandoned"));
+        for (int i = 0; i < 8 && run.fiber && !run.fiber->done; ++i) {
+            ucontext_t host;
+            run.fiber->callerPtr = &host;
+            Fiber* savedFiber = curFiber;
+            auto savedGlobals = globals;
+            curFiber = run.fiber.get();
+            globals = run.globals;
+            fiber_entry = run.fiber.get();
+            swapcontext(&host, &run.fiber->ctx);
+            globals = savedGlobals;
+            curFiber = savedFiber;
+        }
+    }
+
+    void closeCoop(int id) {
+        auto it = coops.find(id);
+        if (it == coops.end()) return;
+        unwindCoop(*it->second);
+        it->second->fiber.reset();
+        coops.erase(it);
+    }
+
+    void closeAllCoops() {
+        while (!coops.empty()) closeCoop(coops.begin()->first);
+    }
+
+    // The fiber finished: record main's exit code (or the failure).
+    void finishCoop(CoopState& run) {
+        if (!run.fiber) {
+            run.completed = true;
+            run.status = AwaitStep::Completed;
+            return;
+        }
+        Fiber& f = *run.fiber;
         if (f.error) {
             try { std::rethrow_exception(f.error); }
             catch (RuntimeErr& e) {
-                coop.error = "runtime error: " + toStr(e.err);
-                if (e.line > 0) coop.error += "  (line " + std::to_string(e.line) + ")";
-                coop.exitCode = 1;
+                run.error = "runtime error: " + toStr(e.err);
+                if (e.line > 0) run.error += "  (line " + std::to_string(e.line) + ")";
+                run.exitCode = 1;
             } catch (std::exception& e) {
-                coop.error = std::string("error: ") + e.what();
-                coop.exitCode = 1;
+                run.error = std::string("error: ") + e.what();
+                run.exitCode = 1;
             } catch (...) {
-                coop.error = "error: unknown failure";
-                coop.exitCode = 1;
+                run.error = "error: unknown failure";
+                run.exitCode = 1;
             }
         } else {
-            coop.exitCode = (int)asInt(f.result);
+            run.exitCode = (int)asInt(f.result);
         }
-        coop.completed = true;
-        coop.fiber.reset();
+        run.completed = true;
+        run.status = AwaitStep::Completed;
+        run.fiber.reset();
+        // Keep only the result: the program state and bindings are done.
+        run.globals.reset();
+        run.bindings.clear();
     }
 
-    // Resume the suspended fiber from the current host stack. Returns true
-    // while the program is still suspended afterwards.
-    bool resumeCoop() {
-        if (!coop.fiber || coop.completed) { coop.completed = true; return false; }
-        Fiber& f = *coop.fiber;
-        if (f.done) { finishCoop(); return false; }
+    // Resume the suspended fiber from the current host stack. The run's own
+    // globals are installed for the duration (runs are interleaved on one
+    // thread, never concurrent). Returns true while still suspended.
+    bool resumeCoop(CoopState& run) {
+        if (run.completed) return false;
+        if (!run.fiber) {
+            run.completed = true;
+            run.status = AwaitStep::Completed;
+            return false;
+        }
+        Fiber& f = *run.fiber;
+        if (f.done) { finishCoop(run); return false; }
         ucontext_t host;
         f.callerPtr = &host;   // live only for the duration of this swap
-        Fiber* saved = curFiber;
+        Fiber* savedFiber = curFiber;
+        auto savedGlobals = globals;
         curFiber = &f;
+        globals = run.globals;
+        fiber_entry = &f;   // the fiber entry reads it when it first runs
         swapcontext(&host, &f.ctx);
-        curFiber = saved;
-        if (f.done) { finishCoop(); return false; }
+        globals = savedGlobals;
+        curFiber = savedFiber;
+        if (f.done) { finishCoop(run); return false; }
         return true;
     }
 
-    // One step of a cooperative run. poll=true runs one await turn first (the
-    // blocking driver's turn, but without spinning).
-    AwaitStep stepCoop(bool poll) {
-        if (coop.completed || !coop.fiber) { coop.completed = true; return AwaitStep::Completed; }
+    // One step of a cooperative run. poll=true runs one await turn first.
+    AwaitStep stepCoop(int id, bool poll) {
+        CoopState* run = findCoop(id);
+        if (!run || run->completed) return AwaitStep::Completed;
         if (poll) awaitTurn();
         // Nothing to resume yet: the handle the program waits on is pending.
-        if (coop.fiber->waiting && !coop.fiber->waiting->ready) return AwaitStep::NotReady;
-        return resumeCoop() ? AwaitStep::NotReady : AwaitStep::Completed;
+        if (run->fiber && run->fiber->waiting && !run->fiber->waiting->ready)
+            return run->status = AwaitStep::NotReady;
+        bool suspended = resumeCoop(*run);
+        return run->status = suspended ? AwaitStep::NotReady : AwaitStep::Completed;
     }
 
-    // Start main(args) on an interpreter-owned fiber and run to its first await.
-    AwaitStep runCooperative(Program& p, const std::vector<std::string>& args) {
-        resetCoop();
+    // Create a run of main(args); it executes on the first step.
+    int startCoop(Program& p, const std::vector<std::string>& args) {
         index(p);
-        globals = std::make_shared<Env>();
+        auto run = std::make_shared<CoopState>();
+        run->globals = std::make_shared<Env>();
         argv = args;
         Value av = mkArray();
         for (auto& a : args) av.arr->push_back(mkStr(a));
-        globals->declare("args", av);
-        injectHostBindings();
+        run->globals->declare("args", av);
+        int id = nextCoopId++;
+        coops[id] = run;
         auto fi = funcs.find("main");
         if (fi == funcs.end()) {
-            coop.error = "ijr-interpreter: no main() found";
-            coop.exitCode = 1;
-            coop.completed = true;
-            return AwaitStep::Completed;
+            run->error = "ijr-interpreter: no main() found";
+            run->exitCode = 1;
+            run->completed = true;
+            run->status = AwaitStep::Completed;
+            return id;
         }
         FuncVal fv;
         fv.fn = fi->second;
-        fv.closure = globals;
+        fv.closure = run->globals;
         std::vector<Value> mainArgs;
         for (auto& a : args) mainArgs.push_back(mkStr(a));
         auto f = std::make_unique<Fiber>();
@@ -1143,8 +1187,29 @@ struct InterpImpl {
         f->ctx.uc_link = nullptr;
         fiber_entry = f.get();
         makecontext(&f->ctx, fiberEntry, 0);
-        coop.fiber = std::move(f);
-        return resumeCoop() ? AwaitStep::NotReady : AwaitStep::Completed;
+        run->fiber = std::move(f);
+        return id;
+    }
+
+    // Bind a host awaitable to one run's globals.
+    std::shared_ptr<AwaitState> bindCoop(int id, const std::string& name) {
+        CoopState* run = findCoop(id);
+        if (!run) return nullptr;
+        auto st = std::make_shared<AwaitState>();
+        auto& bs = run->bindings;
+        auto it = std::find_if(bs.begin(), bs.end(),
+                               [&](const std::pair<std::string, std::shared_ptr<AwaitState>>& b) {
+                                   return b.first == name;
+                               });
+        if (it != bs.end()) it->second = st;   // rebind a name
+        else bs.push_back({name, st});
+        if (run->globals) {
+            auto c = std::make_shared<Value>();
+            c->k = VK::Await;
+            c->aw = st;
+            run->globals->vars[name] = c;
+        }
+        return st;
     }
 
     Value callFunc(const FuncVal& fv, std::vector<Value> args, std::vector<std::string> kwargs, int line) {
@@ -2765,7 +2830,7 @@ struct Interpreter::Impl {
 };
 
 Interpreter::Interpreter() : impl_(std::make_unique<Impl>()) {}
-Interpreter::~Interpreter() = default;
+Interpreter::~Interpreter() { impl_->in.closeAllCoops(); }
 
 // The host-facing awaitable: a handle over the shared await state plus the
 // completion callback (which runs on_complete handlers in a safe context).
@@ -2794,13 +2859,26 @@ HostAwaitable Interpreter::create_host_awaitable(const std::string& name) {
     return out;
 }
 
+bool Interpreter::release_host_awaitable(const std::string& name) {
+    auto& in = impl_->in;
+    auto& hb = in.hostBindings;
+    auto it = std::find_if(hb.begin(), hb.end(),
+                           [&](const std::pair<std::string, std::shared_ptr<AwaitState>>& b) {
+                               return b.first == name;
+                           });
+    if (it == hb.end()) return false;
+    if (in.globals) in.globals->vars.erase(name);
+    hb.erase(it);
+    return true;
+}
+
 void Interpreter::add_host_source(HostSourceFn poll) {
     if (poll) impl_->in.hostSources.push_back(std::move(poll));
 }
 
 int Interpreter::run(Program& prog, const std::vector<std::string>& args) {
     auto& in = impl_->in;
-    in.resetCoop();   // a previous cooperative run (suspended or not) is done
+    in.closeAllCoops();   // cooperative runs do not survive a blocking run
     in.index(prog);
     in.globals = std::make_shared<Env>();
     in.argv = args;
@@ -2832,24 +2910,75 @@ int Interpreter::run(Program& prog, const std::vector<std::string>& args) {
     }
 }
 
-AwaitStep Interpreter::runCooperative(Program& prog, const std::vector<std::string>& args) {
-    return impl_->in.runCooperative(prog, args);
+// ---- cooperative runs ----
+CoopRun Interpreter::runCooperative(Program& prog, const std::vector<std::string>& args) {
+    return CoopRun(this, impl_->in.startCoop(prog, args));
 }
 
-AwaitStep Interpreter::stepAwait() {
-    return impl_->in.stepCoop(true);
+HostAwaitable Interpreter::bindAwaitable(CoopRun& run, const std::string& name) {
+    auto st = impl_->in.bindCoop(run.id_, name);
+    if (!st) return HostAwaitable{};
+    auto h = std::make_shared<HostAwaitable::Impl>();
+    h->state = st;
+    InterpImpl* self = &impl_->in;
+    h->complete = [self, st](const HostValue& v) { self->completeAwait(st, hostToValue(v)); };
+    HostAwaitable out;
+    out.impl_ = h;
+    return out;
 }
 
-AwaitStep Interpreter::resume() {
-    return impl_->in.stepCoop(false);
+AwaitStep Interpreter::stepRun(int id, bool poll) {
+    return impl_->in.stepCoop(id, poll);
 }
 
-int Interpreter::exitCode() const {
-    return impl_->in.coop.exitCode;
+AwaitStep Interpreter::runStatus(int id) const {
+    auto it = impl_->in.coops.find(id);
+    return it == impl_->in.coops.end() ? AwaitStep::Completed : it->second->status;
 }
 
-const std::string& Interpreter::errorMessage() const {
-    return impl_->in.coop.error;
+int Interpreter::runExitCode(int id) const {
+    auto it = impl_->in.coops.find(id);
+    return it == impl_->in.coops.end() ? 0 : it->second->exitCode;
+}
+
+const std::string& Interpreter::runError(int id) const {
+    static const std::string empty;
+    auto it = impl_->in.coops.find(id);
+    return it == impl_->in.coops.end() ? empty : it->second->error;
+}
+
+void Interpreter::closeRun(int id) {
+    impl_->in.closeCoop(id);
+}
+
+HostAwaitable CoopRun::bindAwaitable(const std::string& name) {
+    return owner_ ? owner_->bindAwaitable(*this, name) : HostAwaitable{};
+}
+
+AwaitStep CoopRun::step() {
+    return owner_ ? owner_->stepRun(id_, true) : AwaitStep::Completed;
+}
+
+AwaitStep CoopRun::resume() {
+    return owner_ ? owner_->stepRun(id_, false) : AwaitStep::Completed;
+}
+
+AwaitStep CoopRun::status() const {
+    return owner_ ? owner_->runStatus(id_) : AwaitStep::Completed;
+}
+
+int CoopRun::exitCode() const {
+    return owner_ ? owner_->runExitCode(id_) : 0;
+}
+
+const std::string& CoopRun::errorMessage() const {
+    static const std::string empty;
+    return owner_ ? owner_->runError(id_) : empty;
+}
+
+void CoopRun::close() {
+    if (owner_) owner_->closeRun(id_);
+    id_ = -1;
 }
 
 int Interpreter::repl(Program& prog) {

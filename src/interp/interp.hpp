@@ -73,6 +73,45 @@ using HostSourceFn = std::function<void()>;
 // again; Completed means main returned (exitCode() is valid).
 enum class AwaitStep { NotReady, Completed };
 
+class Interpreter;
+
+// Handle to one cooperative (host-driven) run. Several runs can be live at
+// once; each has its own suspended fiber, Ijr globals and host awaitables.
+// A handle is a value: copies refer to the same run. It stays valid until
+// close() or until its Interpreter is destroyed, and must not outlive the
+// Interpreter.
+class CoopRun {
+public:
+    CoopRun() = default;
+    bool valid() const { return owner_ && id_ > 0; }
+    int id() const { return id_; }
+
+    // Bind a host awaitable to this run's Ijr global `name`. Only this run
+    // sees it (a nested run gets its own globals); it is released with the
+    // run.
+    HostAwaitable bindAwaitable(const std::string& name);
+
+    // One step: poll the await sources once, then resume if the awaited handle
+    // is ready. Returns NotReady while the program is suspended, Completed
+    // when main returned.
+    AwaitStep step();
+    // Resume without polling: the host already completed the handle.
+    AwaitStep resume();
+    AwaitStep status() const;         // result of the last step
+    int exitCode() const;             // valid once status() == Completed
+    const std::string& errorMessage() const;
+
+    // Abandon (if suspended) and release the run. Other copies of the handle
+    // become invalid.
+    void close();
+
+private:
+    friend class Interpreter;
+    CoopRun(Interpreter* owner, int id) : owner_(owner), id_(id) {}
+    Interpreter* owner_ = nullptr;
+    int id_ = -1;
+};
+
 class Interpreter {
 public:
     Interpreter();
@@ -81,23 +120,26 @@ public:
     // ---- host integration for await ----
     // Create an awaitable completed by the host and bind it to the Ijr global
     // `name` (the program can `await name`). Call before run()/startSession().
+    // The binding lives until release_host_awaitable() or the Interpreter's
+    // destruction; cooperative runs use CoopRun::bindAwaitable instead, so
+    // nested runs stay isolated.
     HostAwaitable create_host_awaitable(const std::string& name);
+    // Unbind a name created by create_host_awaitable(). Other bindings stay.
+    bool release_host_awaitable(const std::string& name);
     // Register the host event loop; it runs each turn an await is pending.
     void add_host_source(HostSourceFn poll);
 
     // ---- cooperative (host-driven) await ----
-    // Start main(args) on a fiber owned by the interpreter and return once it
-    // suspends on an await (or finishes). Unlike run(), a suspended program
-    // survives between calls: the host runs its own event loop (completing
-    // host awaitables from callbacks) and then calls stepAwait() - poll one
-    // await turn, then resume - or resume() - resume without polling. Keep
-    // going until either returns AwaitStep::Completed. exitCode() is then the
-    // process exit code and errorMessage() is set if the program failed.
-    AwaitStep runCooperative(Program& prog, const std::vector<std::string>& args = {});
-    AwaitStep stepAwait();
-    AwaitStep resume();
-    int exitCode() const;
-    const std::string& errorMessage() const;
+    // Create a run of main(args) on a fiber owned by the interpreter. It does
+    // not execute until step()/resume() is called, so host awaitables can be
+    // bound first. Unlike run(), a suspended program survives between calls:
+    // the host runs its own event loop (completing awaitables from callbacks)
+    // and then steps the run - poll one await turn, then resume - or resumes
+    // it directly. Several runs may be interleaved; each keeps its own globals
+    // and bindings. They share one interpreter instance, so a nested run must
+    // use the same program index (the same module set) as the runs around it,
+    // and `prog` must outlive the run.
+    CoopRun runCooperative(Program& prog, const std::vector<std::string>& args = {});
 
     // Execute `main(args)` from a parsed (and merged) program.
     // Returns the process exit code.
@@ -124,6 +166,15 @@ public:
     void setModulePaths(const std::vector<std::string>& paths);
 
 private:
+    friend class CoopRun;
+    // Cooperative-run backing used by CoopRun (see interp.cpp).
+    HostAwaitable bindAwaitable(CoopRun& run, const std::string& name);
+    AwaitStep stepRun(int id, bool poll);
+    AwaitStep runStatus(int id) const;
+    int runExitCode(int id) const;
+    const std::string& runError(int id) const;
+    void closeRun(int id);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

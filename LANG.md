@@ -408,9 +408,10 @@ func main() -> int:
 
 - In the interpreter a resumable call runs on a fiber (a 512 KiB stack,
   two context switches per await); nested calls share that stack. A host that
-  owns its event loop can drive a suspended program itself with
-  `Interpreter::runCooperative` / `stepAwait` / `resume` instead of blocking
-  in `run()`.
+  owns its event loop can drive a suspended program itself: the `CoopRun`
+  returned by `Interpreter::runCooperative` exposes `step()` / `resume()`
+  (and per-run `bindAwaitable()`), and several runs can be interleaved instead
+  of blocking in `run()`.
 - In compiled code `await` is a blocking wait, `ijr::await_wait(x)`, that pumps
   the runtime's await sources - except in a function that awaits directly and
   returns a scalar, which becomes a C++20 coroutine (`ijr::Task<T>`,

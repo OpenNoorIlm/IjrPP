@@ -168,6 +168,10 @@ that is landed:
   (`ijr::after_fn`, `on_complete`, `complete`) and host-completed awaitables
   (`Interpreter::create_host_awaitable`, `add_host_source`). A host that owns
   its event loop can drive the interpreter instead of blocking it:
-  `Interpreter::runCooperative` starts the program on an interpreter-owned
-  fiber and `stepAwait()` / `resume()` advance it across host calls, so a
-  suspended program survives between them (`tests/interp/coop_await.cpp`).
+  `Interpreter::runCooperative` creates a run on an interpreter-owned fiber and
+  the returned `CoopRun`'s `step()` / `resume()` advance it across host calls,
+  so a suspended program survives between them. Several runs can be
+  interleaved, each with its own Ijr globals and `bindAwaitable()` host handles
+  (a nested run cannot see another run's awaitables); they share the
+  interpreter's program index, class statics and event loop
+  (`tests/interp/coop_await.cpp`).
