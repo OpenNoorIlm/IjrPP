@@ -1,5 +1,5 @@
-` ijr::web - a small HTTP/1.1 server and router for Ijr++ (Flask / Sinatra /
-` Axum flavoured: plain data classes plus free functions).
+` ijr::web - a small HTTP/1.1 + HTTP/2 server and router for Ijr++ (Flask /
+` Sinatra / Axum flavoured: plain data classes plus free functions).
 `
 ` Design
 `   HttpRequest / HttpResponse are plain data. Headers (and route params) are
@@ -34,12 +34,17 @@
 `   HTTP/2 (h2c, prior knowledge): set Server.h2 to serve the binary protocol
 `   on every connection. The server checks the connection preface, exchanges
 `   SETTINGS (and ACKs), then decodes HEADERS/DATA streams with HPACK (static
-`   and dynamic table, plain and Huffman-coded strings), dispatches them through the same
-`   Router and answers with HEADERS + DATA frames. Streams are multiplexed
+`   and dynamic table, plain and Huffman-coded strings), dispatches them
+`   through the same Router and answers with HEADERS + DATA frames. Streams
+`   are multiplexed
 `   (per-stream state in Http2Stream), trailers are appended to the request,
-`   PRIORITY frames are consumed and ignored, and DATA is flow-controlled in
-`   both directions (WINDOW_UPDATE, SETTINGS_INITIAL_WINDOW_SIZE). PING,
-`   GOAWAY, CONTINUATION and RST_STREAM are handled.
+`   and DATA is flow-controlled in both directions (WINDOW_UPDATE,
+`   SETTINGS_INITIAL_WINDOW_SIZE). PRIORITY frames and priority fields build
+`   a dependency tree that orders the sending of queued DATA, and
+`   web_push_route registers companion paths that the server promises
+`   (PUSH_PROMISE) and serves on even streams when the client allows push
+`   (SETTINGS_ENABLE_PUSH). PING, GOAWAY, CONTINUATION and RST_STREAM are
+`   handled.
 `   Connections are persistent (keep-alive) by default: each accepted socket
 `   serves requests until the peer closes, asks for Connection: close, or
 `   goes idle for Server.timeout_ms (SO_RCVTIMEO), so a stalled client can
@@ -49,11 +54,15 @@
 `
 ` Limits
 `   - HTTP/1.1 and h2c (cleartext, prior knowledge) only; no TLS/ALPN (out
-`     of scope). HTTP/2 needs Server.h2 - there is no Upgrade: h2c dance.
-`   - HTTP/2 is minimal: no server push, no PRIORITY scheduling (frames are
-`     consumed and ignored). HPACK keeps a dynamic table per direction with
-`     eviction and size updates; flow control uses the default windows plus
-`     WINDOW_UPDATE (SETTINGS_INITIAL_WINDOW_SIZE is honoured).
+`     of scope: it needs a TLS stack). HTTP/2 needs Server.h2 - there is no
+`     Upgrade: h2c dance.
+`   - HTTP/2 is minimal: one PUSH_PROMISE + response per registered push
+`     route (no nested pushes), strict highest-effective-weight sending (no
+`     weighted round-robin), no MAX_CONCURRENT_STREAMS, and received DATA is
+`     credited back immediately instead of tracking receive windows.
+`     HPACK keeps a dynamic table per direction with eviction and size
+`     updates; flow control uses the default windows plus WINDOW_UPDATE
+`     (SETTINGS_INITIAL_WINDOW_SIZE is honoured).
 `   - Requests may be chunked; responses are Content-Length framed unless
 `     marked with web_chunked.
 `   - Pipelined requests are buffered per connection; the buffer is capped
@@ -79,6 +88,7 @@ include <unistd.h>
 include <stdlib.h>
 include <vector>
 include <thread>
+include <poll.h>
 
 ` ---- HTTP data ----
 
@@ -120,6 +130,8 @@ class WsRoute():
 class Router():
     Public array[Route] routes
     Public array[WsRoute] ws_routes
+    Public array[str] push_triggers
+    Public array[str] push_paths
     Public bool has_before = false
     Public func(HttpRequest) -> HttpResponse before
 
@@ -170,6 +182,8 @@ class Http2Stream():
     Public str header_block = ""
     Public str pending = ""
     Public int send_window = 65535
+    Public int dep = 0
+    Public int weight = 16
 
 ` HPACK dynamic table state for one direction of one connection
 ` (RFC 7541 section 2.3): entries newest first, their total size, the
@@ -182,6 +196,18 @@ class HpackContext():
     Public int size = 0
     Public array[str] names
     Public array[str] values
+
+` One HTTP/2 connection: socket, flow-control windows, HPACK contexts,
+` streams and the next server-push stream id (even, starts at 2).
+class Http2Conn():
+    Public int fd = -1
+    Public int conn_window = 65535
+    Public int initial_window = 65535
+    Public int push_id = 2
+    Public bool push_enabled = true
+    Public HpackContext recv_ctx
+    Public HpackContext send_ctx
+    Public array[Http2Stream] streams
 
 ` One WebSocket frame (opcode -1 on EOF/error).
 class WebSocketFrame():
@@ -959,6 +985,13 @@ func web_before(ref Router(router), handler: func(HttpRequest) -> HttpResponse) 
     router.before = handler
     router.has_before = true
 
+` When trigger matches a request path, the h2 server also promises (pushes)
+` push_path on an even stream. Only consulted for HTTP/2 connections that
+` allow push (SETTINGS_ENABLE_PUSH).
+func web_push_route(ref Router(router), str(trigger), str(push_path)) -> nothing:
+    router.push_triggers.push_back(web_normalize_path(trigger))
+    router.push_paths.push_back(web_normalize_path(push_path))
+
 ` Number of registered routes.
 func web_route_count(Router(router)) -> int:
     return router.routes.size()
@@ -1659,29 +1692,30 @@ func web_h2_respond(int(fd), int(stream), HttpResponse(resp), bool(head), ref Hp
     if head: return ""
     return resp.body
 
-` Index of a stream id in streams, or -1.
-func web_h2_find(ref array[Http2Stream](streams), int(id)) -> int:
-    for (int i = 0; i < streams.size(); i++):
-        if streams[i].id == id: return i
+` Index of a stream id in the connection, or -1.
+func web_h2_find(ref Http2Conn(c), int(id)) -> int:
+    for (int i = 0; i < c.streams.size(); i++):
+        if c.streams[i].id == id: return i
     return -1
 
 ` Stream index, creating the stream when absent.
-func web_h2_stream(ref array[Http2Stream](streams), int(id), int(initial_window)) -> int:
-    int i = web_h2_find(streams, id)
+func web_h2_stream(ref Http2Conn(c), int(id)) -> int:
+    int i = web_h2_find(c, id)
     if i >= 0: return i
     Http2Stream st
     st.id = id
-    st.send_window = initial_window
-    streams.push_back(st)
-    return streams.size() - 1
+    st.send_window = c.initial_window
+    c.streams.push_back(st)
+    return c.streams.size() - 1
 
 ` Decode the stream's buffered header block: request headers the first time,
 ` trailers (appended to the request) afterwards.
-func web_h2_apply_headers(ref Http2Stream(st), ref HpackContext(dec)) -> nothing:
+func web_h2_apply_headers(ref Http2Conn(c), int(idx)) -> nothing:
+    Http2Stream st = c.streams[idx]
     if st.headers_done:
         array[str] names
         array[str] values
-        if web_hpack_fields_ctx(st.header_block, dec, names, values):
+        if web_hpack_fields_ctx(st.header_block, c.recv_ctx, names, values):
             for (int i = 0; i < names.size(); i++):
                 if names[i].size() > 0 and names[i].substr(0, 1) != ":":
                     st.req.header_names.push_back(names[i])
@@ -1689,46 +1723,233 @@ func web_h2_apply_headers(ref Http2Stream(st), ref HpackContext(dec)) -> nothing
     else:
         HttpRequest req
         req.version = "HTTP/2.0"
-        if not web_hpack_decode_ctx(st.header_block, dec, req):
+        if not web_hpack_decode_ctx(st.header_block, c.recv_ctx, req):
             req.ok = false
         st.req = req
         st.headers_done = true
     st.header_block = ""
+    c.streams[idx] = st
 
-` Send queued response DATA while both flow-control windows allow it.
-func web_h2_flush(int(fd), ref Http2Stream(st), ref int(conn_window)) -> nothing:
-    while st.pending.size() > 0 and conn_window > 0 and st.send_window > 0:
+` Send queued response DATA for one stream while both windows allow it.
+func web_h2_flush(ref Http2Conn(c), int(idx)) -> nothing:
+    Http2Stream st = c.streams[idx]
+    while st.pending.size() > 0 and c.conn_window > 0 and st.send_window > 0:
         int n = st.pending.size()
-        if n > conn_window: n = conn_window
+        if n > c.conn_window: n = c.conn_window
         if n > st.send_window: n = st.send_window
         if n > 16384: n = 16384
         int flags = 0
         if n == st.pending.size(): flags = Http2Frame::FLAG_END_STREAM
-        web_send(fd, web_h2_frame(Http2Frame::DATA, flags, st.id, st.pending.substr(0, n)))
+        web_send(c.fd, web_h2_frame(Http2Frame::DATA, flags, st.id, st.pending.substr(0, n)))
         st.pending = st.pending.substr(n, st.pending.size() - n)
-        conn_window = conn_window - n
+        c.conn_window = c.conn_window - n
         st.send_window = st.send_window - n
     if st.pending.size() == 0: st.closed = true
+    c.streams[idx] = st
 
-` Dispatch a finished request and send its response (flow controlled).
-func web_h2_serve_stream(Server*(s), int(fd), ref Http2Stream(st), ref int(conn_window), ref HpackContext(enc)) -> nothing:
+` Effective priority: the stream's weight plus its ancestors' (dependency
+` tree, cycle-safe through the depth limit).
+func web_h2_priority_of(ref Http2Conn(c), int(idx), int(depth)) -> int:
+    int w = c.streams[idx].weight
+    if depth > 16: return w
+    int pi = web_h2_find(c, c.streams[idx].dep)
+    if pi >= 0 and pi != idx:
+        w = w + web_h2_priority_of(c, pi, depth + 1)
+    return w
+
+` Index of the ready stream with the highest effective priority, or -1.
+` Ready = queued DATA, open, and both flow-control windows positive.
+func web_h2_pick(ref Http2Conn(c)) -> int:
+    int best = -1
+    int bestp = -1
+    for (int i = 0; i < c.streams.size(); i++):
+        if c.streams[i].closed or c.streams[i].pending.size() == 0: continue
+        if c.streams[i].send_window <= 0 or c.conn_window <= 0: continue
+        int pr = web_h2_priority_of(c, i, 0)
+        if pr > bestp or (pr == bestp and (best < 0 or c.streams[i].id < c.streams[best].id)):
+            bestp = pr
+            best = i
+    return best
+
+` Send every ready stream in priority order.
+func web_h2_drain(ref Http2Conn(c)) -> nothing:
+    int idx = web_h2_pick(c)
+    while idx >= 0:
+        web_h2_flush(c, idx)
+        idx = web_h2_pick(c)
+
+` Record priority info from a PRIORITY frame or a HEADERS priority field.
+func web_h2_apply_priority(ref Http2Conn(c), Http2Frame(f)) -> nothing:
+    int off = 0
+    if f.type == Http2Frame::HEADERS:
+        if (f.flags & Http2Frame::FLAG_PADDED) != 0: off = 1
+    if f.payload.size() < off + 5: return
+    int idx = web_h2_stream(c, f.stream)
+    c.streams[idx].dep = (web_byte_at(f.payload, off) & 127) * 16777216 + web_byte_at(f.payload, off + 1) * 65536 + web_byte_at(f.payload, off + 2) * 256 + web_byte_at(f.payload, off + 3)
+    c.streams[idx].weight = web_byte_at(f.payload, off + 4) + 1
+
+` Send a prepared response on stream idx: headers now, body by flow control.
+func web_h2_send_response(Server*(s), ref Http2Conn(c), int(idx), HttpResponse(resp)) -> nothing:
+    int id = c.streams[idx].id
+    bool head = c.streams[idx].req.method == "HEAD"
+    str body = web_h2_respond(c.fd, id, resp, head, c.send_ctx)
+    Http2Stream st = c.streams[idx]
+    st.pending = body
+    if body.size() == 0: st.closed = true
+    c.streams[idx] = st
+    web_h2_flush(c, idx)
+
+` HPACK-encode the request headers of a pushed response (:method GET,
+` :scheme http, :path, :authority) - static and plain literals only, so the
+` peer's dynamic table stays in sync.
+func web_hpack_encode_push(ref HpackContext(ctx), str(path), str(authority)) -> str:
+    str block = web_hpack_indexed(2) + web_hpack_indexed(6)
+    block = block + web_hpack_literal(4, path)
+    block = block + web_hpack_literal(1, authority)
+    return block
+
+` Promise and serve path on a new even stream associated with stream
+` (RFC 7540 section 8.2). Returns false when push is disabled or the path
+` has no route.
+func web_h2_push(Server*(s), ref Http2Conn(c), int(stream), str(path)) -> bool:
+    if not c.push_enabled: return false
+    if c.push_id > 2147483646: return false
+    HttpRequest preq
+    preq.method = "GET"
+    preq.path = path
+    preq.version = "HTTP/2.0"
+    preq.ok = true
+    HttpResponse presp = web_dispatch(s->router, preq)
+    if presp.status == 404: return false
+    int promised = c.push_id
+    c.push_id = c.push_id + 2
+    str block = web_hpack_encode_push(c.send_ctx, path, s->host)
+    str payload = web_byte_str((promised >> 24) & 127) + web_byte_str((promised >> 16) & 255) + web_byte_str((promised >> 8) & 255) + web_byte_str(promised & 255) + block
+    web_send(c.fd, web_h2_frame(Http2Frame::PUSH_PROMISE, Http2Frame::FLAG_END_HEADERS, stream, payload))
+    $atomic s->requests += 1
+    Http2Stream pst
+    pst.id = promised
+    pst.send_window = c.initial_window
+    pst.req = preq
+    pst.headers_done = true
+    c.streams.push_back(pst)
+    int idx = c.streams.size() - 1
+    web_h2_send_response(s, c, idx, presp)
+    return true
+
+` Dispatch a finished request, push its companion routes, send its response.
+func web_h2_serve_stream(Server*(s), ref Http2Conn(c), int(idx)) -> nothing:
+    HttpRequest req = c.streams[idx].req
     HttpResponse resp
-    if not st.req.ok:
+    if not req.ok:
         resp = web_status(400, "400 Bad Request")
     else:
-        resp = web_dispatch(s->router, st.req)
+        resp = web_dispatch(s->router, req)
     $atomic s->requests += 1
-    st.pending = web_h2_respond(fd, st.id, resp, st.req.method == "HEAD", enc)
-    if st.pending.size() == 0:
-        st.closed = true
-        return
-    web_h2_flush(fd, st, conn_window)
+    int myid = c.streams[idx].id
+    for (int i = 0; i < s->router.push_triggers.size(); i++):
+        array[str] pn
+        array[str] pv
+        if web_match(s->router.push_triggers[i], req.path, pn, pv):
+            web_h2_push(s, c, myid, s->router.push_paths[i])
+    web_h2_send_response(s, c, idx, resp)
+
+` True when fd has more bytes immediately available (batch frames before
+` draining, so priority order decides within a burst).
+func web_has_data(int(fd)) -> bool:
+    pollfd pfd
+    pfd.fd = fd
+    pfd.events = POLLIN
+    int n = poll(&pfd, 1, 0)
+    return n > 0
+
+` Handle one frame; false when the connection is done (EOF, GOAWAY, stop).
+func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
+    Http2Frame f = web_h2_read_frame(c.fd)
+    if f.type < 0: return false
+    if s->running == 0:
+        web_send(c.fd, web_h2_goaway(f.stream, 0))
+        return false
+    if f.type == Http2Frame::SETTINGS:
+        if (f.flags & Http2Frame::FLAG_ACK) == 0:
+            int off = 0
+            while off + 6 <= f.payload.size():
+                int sid = web_byte_at(f.payload, off) * 256 + web_byte_at(f.payload, off + 1)
+                int val = (web_byte_at(f.payload, off + 2) & 127) * 16777216 + web_byte_at(f.payload, off + 3) * 65536 + web_byte_at(f.payload, off + 4) * 256 + web_byte_at(f.payload, off + 5)
+                if sid == 1:
+                    web_hpack_set_limit(c.send_ctx, val)
+                else if sid == 2:
+                    c.push_enabled = val != 0
+                else if sid == 4:
+                    int delta = val - c.initial_window
+                    c.initial_window = val
+                    for (int i = 0; i < c.streams.size(); i++):
+                        c.streams[i].send_window = c.streams[i].send_window + delta
+                off = off + 6
+            web_send(c.fd, web_h2_frame(Http2Frame::SETTINGS, Http2Frame::FLAG_ACK, 0, ""))
+    else if f.type == Http2Frame::PING:
+        if (f.flags & Http2Frame::FLAG_ACK) == 0:
+            web_send(c.fd, web_h2_frame(Http2Frame::PING, Http2Frame::FLAG_ACK, 0, f.payload))
+    else if f.type == Http2Frame::GOAWAY:
+        return false
+    else if f.type == Http2Frame::PRIORITY:
+        web_h2_apply_priority(c, f)
+    else if f.type == Http2Frame::WINDOW_UPDATE:
+        int inc = (web_byte_at(f.payload, 0) & 127) * 16777216 + web_byte_at(f.payload, 1) * 65536 + web_byte_at(f.payload, 2) * 256 + web_byte_at(f.payload, 3)
+        if f.stream == 0:
+            c.conn_window = c.conn_window + inc
+        else:
+            int i = web_h2_find(c, f.stream)
+            if i >= 0:
+                c.streams[i].send_window = c.streams[i].send_window + inc
+    else if f.type == Http2Frame::RST_STREAM:
+        int i = web_h2_find(c, f.stream)
+        if i >= 0:
+            c.streams[i].closed = true
+            c.streams[i].pending = ""
+    else if f.type == Http2Frame::HEADERS:
+        int i = web_h2_stream(c, f.stream)
+        if (f.flags & Http2Frame::FLAG_PRIORITY) != 0: web_h2_apply_priority(c, f)
+        Http2Stream st = c.streams[i]
+        st.header_block = st.header_block + web_h2_header_block(f)
+        if (f.flags & Http2Frame::FLAG_END_STREAM) != 0: st.end_pending = true
+        c.streams[i] = st
+        if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
+            web_h2_apply_headers(c, i)
+            if c.streams[i].end_pending:
+                web_h2_serve_stream(s, c, i)
+    else if f.type == Http2Frame::CONTINUATION:
+        int i = web_h2_find(c, f.stream)
+        if i >= 0:
+            Http2Stream st = c.streams[i]
+            st.header_block = st.header_block + f.payload
+            c.streams[i] = st
+            if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
+                web_h2_apply_headers(c, i)
+                if c.streams[i].end_pending:
+                    web_h2_serve_stream(s, c, i)
+    else if f.type == Http2Frame::DATA:
+        int i = web_h2_find(c, f.stream)
+        if i >= 0 and c.streams[i].headers_done and not c.streams[i].closed:
+            str chunk = f.payload
+            if (f.flags & Http2Frame::FLAG_PADDED) != 0 and chunk.size() > 0:
+                int pad = web_byte_at(chunk, 0)
+                chunk = chunk.substr(1, chunk.size() - 1 - pad)
+            Http2Stream st = c.streams[i]
+            st.req.body = st.req.body + chunk
+            c.streams[i] = st
+            if f.payload.size() > 0:
+                web_send(c.fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, 0, web_h2_window(f.payload.size())))
+                web_send(c.fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, f.stream, web_h2_window(f.payload.size())))
+            if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
+                web_h2_serve_stream(s, c, i)
+    return true
 
 ` Serve one h2c (prior-knowledge) connection: preface, SETTINGS, then
 ` multiplexed HEADERS/DATA/CONTINUATION streams until GOAWAY, EOF or timeout.
-` Per-stream state lives in streams; DATA is flow-controlled in both
-` directions (WINDOW_UPDATE is sent for received DATA and honoured for queued
-` response DATA). PRIORITY frames are consumed and ignored.
+` Per-stream state lives in Http2Conn; DATA is flow-controlled in both
+` directions. Frames that are already buffered are handled as one batch and
+` then the priority drain runs, so PRIORITY weights decide the send order.
 func web_handle_h2(Server*(s), int(fd)) -> nothing:
     timeval tv
     tv.tv_sec = s->timeout_ms / 1000
@@ -1738,84 +1959,15 @@ func web_handle_h2(Server*(s), int(fd)) -> nothing:
     if preface != "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n":
         close(fd)
         return
+    Http2Conn c
+    c.fd = fd
     web_send(fd, web_h2_frame(Http2Frame::SETTINGS, 0, 0, ""))
-    array[Http2Stream] streams
-    int conn_window = 65535
-    int initial_window = 65535
-    HpackContext recv_ctx
-    HpackContext send_ctx
-    while true:
-        Http2Frame f = web_h2_read_frame(fd)
-        if f.type < 0: break
-        if s->running == 0:
-            web_send(fd, web_h2_goaway(f.stream, 0))
-            break
-        if f.type == Http2Frame::SETTINGS:
-            if (f.flags & Http2Frame::FLAG_ACK) == 0:
-                int off = 0
-                while off + 6 <= f.payload.size():
-                    int sid = web_byte_at(f.payload, off) * 256 + web_byte_at(f.payload, off + 1)
-                    int val = (web_byte_at(f.payload, off + 2) & 127) * 16777216 + web_byte_at(f.payload, off + 3) * 65536 + web_byte_at(f.payload, off + 4) * 256 + web_byte_at(f.payload, off + 5)
-                    if sid == 4:
-                        int delta = val - initial_window
-                        initial_window = val
-                        for (int i = 0; i < streams.size(); i++):
-                            streams[i].send_window = streams[i].send_window + delta
-                    else if sid == 1:
-                        web_hpack_set_limit(send_ctx, val)
-                    off = off + 6
-                web_send(fd, web_h2_frame(Http2Frame::SETTINGS, Http2Frame::FLAG_ACK, 0, ""))
-        else if f.type == Http2Frame::PING:
-            if (f.flags & Http2Frame::FLAG_ACK) == 0:
-                web_send(fd, web_h2_frame(Http2Frame::PING, Http2Frame::FLAG_ACK, 0, f.payload))
-        else if f.type == Http2Frame::GOAWAY:
-            break
-        else if f.type == Http2Frame::WINDOW_UPDATE:
-            int inc = (web_byte_at(f.payload, 0) & 127) * 16777216 + web_byte_at(f.payload, 1) * 65536 + web_byte_at(f.payload, 2) * 256 + web_byte_at(f.payload, 3)
-            if f.stream == 0:
-                conn_window = conn_window + inc
-                for (int i = 0; i < streams.size(); i++):
-                    web_h2_flush(fd, streams[i], conn_window)
-            else:
-                int i = web_h2_find(streams, f.stream)
-                if i >= 0:
-                    streams[i].send_window = streams[i].send_window + inc
-                    web_h2_flush(fd, streams[i], conn_window)
-        else if f.type == Http2Frame::RST_STREAM:
-            int i = web_h2_find(streams, f.stream)
-            if i >= 0:
-                streams[i].closed = true
-                streams[i].pending = ""
-        else if f.type == Http2Frame::HEADERS:
-            int i = web_h2_stream(streams, f.stream, initial_window)
-            streams[i].header_block = streams[i].header_block + web_h2_header_block(f)
-            if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
-                streams[i].end_pending = true
-            if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
-                web_h2_apply_headers(streams[i], recv_ctx)
-                if streams[i].end_pending:
-                    web_h2_serve_stream(s, fd, streams[i], conn_window, send_ctx)
-        else if f.type == Http2Frame::CONTINUATION:
-            int i = web_h2_find(streams, f.stream)
-            if i >= 0:
-                streams[i].header_block = streams[i].header_block + f.payload
-                if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
-                    web_h2_apply_headers(streams[i], recv_ctx)
-                    if streams[i].end_pending:
-                        web_h2_serve_stream(s, fd, streams[i], conn_window, send_ctx)
-        else if f.type == Http2Frame::DATA:
-            int i = web_h2_find(streams, f.stream)
-            if i >= 0 and streams[i].headers_done and not streams[i].closed:
-                str chunk = f.payload
-                if (f.flags & Http2Frame::FLAG_PADDED) != 0 and chunk.size() > 0:
-                    int pad = web_byte_at(chunk, 0)
-                    chunk = chunk.substr(1, chunk.size() - 1 - pad)
-                streams[i].req.body = streams[i].req.body + chunk
-                if f.payload.size() > 0:
-                    web_send(fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, 0, web_h2_window(f.payload.size())))
-                    web_send(fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, f.stream, web_h2_window(f.payload.size())))
-                if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
-                    web_h2_serve_stream(s, fd, streams[i], conn_window, send_ctx)
+    bool alive = true
+    while alive:
+        alive = web_h2_step(s, c)
+        while alive and web_has_data(fd):
+            alive = web_h2_step(s, c)
+        web_h2_drain(c)
     close(fd)
 
 ` ---- server ----

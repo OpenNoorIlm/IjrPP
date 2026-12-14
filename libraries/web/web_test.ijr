@@ -22,6 +22,9 @@ func HandleChunked(HttpRequest(req)) -> HttpResponse:
 func HandleTrailer(HttpRequest(req)) -> HttpResponse:
     return web_text("trailer:" + web_header(req, "X-Check"))
 
+func HandleStyle(HttpRequest(req)) -> HttpResponse:
+    return web_text("pushed style")
+
 ` WebSocket echo: text/binary get an "echo:" prefix, ping gets a pong.
 func WsEcho(WebSocket*(ws), HttpRequest(req)) -> nothing:
     while ws->open:
@@ -296,6 +299,104 @@ func H2FlowClient(int(port)) -> int:
             if (f.flags & 1) != 0: saw_end = 1
     if body != "user 42": return 189
     if hdr.size() == 0 or web_byte_at(hdr, 0) != 0x20: return 190
+    close(fd)
+    return 0
+
+` Priority scheduling: with both streams ready in one burst, the heavier
+` stream's DATA goes first.
+func H2PriorityClient(int(port)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 230
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    ` INITIAL_WINDOW_SIZE = 0: responses queue up
+    web_send(fd, web_h2_frame(4, 0, 0, web_byte_str(0) + web_byte_str(4) + web_h2_window(0)))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4 or f2.type != 4: return 231
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+    ` stream 3 outranks stream 1
+    web_send(fd, web_h2_frame(2, 0, 1, web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0)))
+    web_send(fd, web_h2_frame(2, 0, 3, web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(254)))
+    web_send(fd, web_h2_frame(1, 5, 1, web_hpack_indexed(2) + web_hpack_literal(4, "/user/1") + web_hpack_indexed(6)))
+    web_send(fd, web_h2_frame(1, 5, 3, web_hpack_indexed(2) + web_hpack_literal(4, "/user/2") + web_hpack_indexed(6)))
+    ` open both stream windows and the connection window in one burst
+    str wakes = web_h2_frame(8, 0, 1, web_h2_window(100))
+    wakes = wakes + web_h2_frame(8, 0, 3, web_h2_window(100))
+    wakes = wakes + web_h2_frame(8, 0, 0, web_h2_window(100))
+    web_send(fd, wakes)
+    int first = -1
+    int got1 = 0
+    int got3 = 0
+    int guard = 0
+    while (got1 == 0 or got3 == 0) and guard < 20:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 232
+        if f.type == 0:
+            if first < 0: first = f.stream
+            if f.stream == 1 and (f.flags & 1) != 0: got1 = 1
+            if f.stream == 3 and (f.flags & 1) != 0: got3 = 1
+    if first != 3: return 233
+    if got1 == 0 or got3 == 0: return 234
+    close(fd)
+    return 0
+
+` Server push: mode 1 = push expected, 0 = ENABLE_PUSH 0 (no push),
+` 2 = push then RST_STREAM the promised stream (window 0 keeps it queued).
+func H2PushClient(int(port), int(mode)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 240
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    int enable = 1
+    int window = 65535
+    if mode == 0: enable = 0
+    if mode == 2: window = 0
+    ` SETTINGS: ENABLE_PUSH and INITIAL_WINDOW_SIZE
+    web_send(fd, web_h2_frame(4, 0, 0, web_byte_str(0) + web_byte_str(2) + web_h2_window(enable) + web_byte_str(0) + web_byte_str(4) + web_h2_window(window)))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4 or f2.type != 4: return 241
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+    HpackContext dctx
+    web_send(fd, web_h2_frame(1, 5, 1, web_hpack_indexed(2) + web_hpack_literal(4, "/pushme") + web_hpack_indexed(6)))
+    int promised = -1
+    str push_path = ""
+    str push_body = ""
+    str main_body = ""
+    int got_main = 0
+    int guard = 0
+    while got_main == 0 and guard < 40:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 242
+        if f.type == 5:
+            promised = (web_byte_at(f.payload, 0) & 127) * 16777216 + web_byte_at(f.payload, 1) * 65536 + web_byte_at(f.payload, 2) * 256 + web_byte_at(f.payload, 3)
+            array[str] pn
+            array[str] pv
+            if not web_hpack_fields_ctx(f.payload.substr(4, f.payload.size() - 4), dctx, pn, pv): return 243
+            for (int i = 0; i < pn.size(); i++):
+                if pn[i] == ":path": push_path = pv[i]
+            if mode == 2:
+                web_send(fd, web_h2_frame(3, 0, promised, web_h2_window(8)))
+                web_send(fd, web_h2_frame(8, 0, 1, web_h2_window(100)))
+        else if f.type == 1:
+            array[str] hn
+            array[str] hv
+            if not web_hpack_fields_ctx(f.payload, dctx, hn, hv): return 244
+        else if f.type == 0:
+            if f.stream == 1:
+                main_body = main_body + f.payload
+                if (f.flags & 1) != 0: got_main = 1
+            else:
+                push_body = push_body + f.payload
+    if main_body != "home": return 245
+    if mode == 0:
+        if promised >= 0: return 246
+    else:
+        if promised != 2: return 247
+        if push_path != "/style.css": return 248
+    if mode == 1 and push_body != "pushed style": return 249
+    if mode == 2 and push_body.size() != 0: return 250
     close(fd)
     return 0
 
@@ -741,14 +842,25 @@ func main() -> int:
     web_route(h2srv.router, "GET", "/user/:id", HandleUser)
     web_route(h2srv.router, "POST", "/echo", HandleEcho)
     web_route(h2srv.router, "GET", "/trailer", HandleTrailer)
+    web_route(h2srv.router, "GET", "/pushme", HandleHome)
+    web_route(h2srv.router, "GET", "/style.css", HandleStyle)
+    web_push_route(h2srv.router, "/pushme", "/style.css")
     $thread h2_thread = web_run(&h2srv)
     int h2res = H2Client(h2srv.port)
     int h2fres = H2FlowClient(h2srv.port)
+    int h2pres = H2PriorityClient(h2srv.port)
+    int h2u1 = H2PushClient(h2srv.port, 1)
+    int h2u0 = H2PushClient(h2srv.port, 0)
+    int h2u2 = H2PushClient(h2srv.port, 2)
     web_stop(&h2srv)
     $join h2_thread
     if h2res != 0: return h2res
     if h2fres != 0: return h2fres
-    if h2srv.requests != 8: return 172
+    if h2pres != 0: return h2pres
+    if h2u1 != 0: return h2u1
+    if h2u0 != 0: return h2u0
+    if h2u2 != 0: return h2u2
+    if h2srv.requests != 15: return 172
 
     printl("web ok")
     return 0
