@@ -17,10 +17,36 @@ func shout(int(n)) -> int:
     printl(base(n))
     return v
 
+` Every context where an inserted co_await is well-formed: if/while/for
+` bodies, a ternary, and a return of a coroutine call.
+func contexts(int(n)) -> int:
+    int acc = await ijr::after(1, 0)
+    if base(n) > 0:
+        acc += 1
+    int w = 0
+    while base(n) > 0:
+        w += 1
+        break
+    for (int i = 0; i < base(n); i++):
+        w += 1
+    int t = base(n) > 0 ? base(n) : 0
+    return acc + w + t + tail(n)
+
+func tail(int(n)) -> int:
+    return base(n)
+
+` A stored Task<T> awaited later: auto keeps the task, await consumes it.
+func stored(int(n)) -> int:
+    auto ta = base(n)
+    int x = await ta
+    return x + 1
+
 func main() -> int:
     if mid(4) != 5: return 1
     if top(3) != 8: return 2
     if shout(2) != 3: return 3
     if base(7) != 7: return 4
+    if contexts(2) != 8: return 5
+    if stored(3) != 4: return 6
     printl("propagation ok")
     return 0

@@ -25,7 +25,33 @@ func outer() -> int:
     int v = await ta       ` resumes a(); probe() now sees called_b == 1
     return v + r
 
+` Two coroutines interleave: both start (each suspends at its first await),
+` then the one with the shorter source finishes first - no blocking spin.
+class L:
+    Public static str log = ""
+
+func p1() -> int:
+    L::log += "a1"
+    int v = await ijr::after(2, 1)
+    L::log += "a2"
+    return v
+
+func p2() -> int:
+    L::log += "b1"
+    int v = await ijr::after(1, 2)
+    L::log += "b2"
+    return v
+
+func interleave() -> int:
+    auto ta = p1()          ` runs to its await, then returns
+    auto tb = p2()          ` same; both are now suspended
+    int y = await tb        ` 1 tick: b completes before a
+    int x = await ta        ` 1 more tick
+    if L::log != "a1b1b2a2": return 1
+    return x + y
+
 func main() -> int:
     if outer() != 11: return 1
+    if interleave() != 3: return 2
     printl("await suspension ok")
     return 0

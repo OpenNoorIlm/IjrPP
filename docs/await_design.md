@@ -1,16 +1,18 @@
 # Non-blocking `await` in the compiled backend - design
 
-Status: **partially landed (stage 1, C++20 coroutine path)**. A function whose
-body awaits directly - not in a lambda or an `else`/`@Risk` handler - and
-returns a scalar type is emitted as a C++20 coroutine returning
-`ijr::Task<T>`: `await e` becomes `co_await e` and `return e` becomes
-`co_return e`. Programs that use `await` are compiled with `-std=c++20`;
-everything else is still C++17. Every other context keeps the blocking
-`ijr::await_wait(e)` fallback, and a `Task<T>` used as a plain value converts
-with `operator T()`, which drives the scheduler to completion. The interpreter
+Status: **stage 1 landed on the C++20 coroutine path, propagation included**.
+A function that has to be async - because it awaits, or because it calls an
+async function for a value - and returns a scalar type is emitted as a C++20
+coroutine returning `ijr::Task<T>`: `await e` becomes `co_await e` and
+`return e` becomes `co_return e`. Inside a coroutine every await is a
+`co_await`, including awaits in `if`/`while`/`for` bodies and conditions, in a
+ternary, in a `return` of another coroutine call, and of a stored `Task<T>`
+awaited later; `await_wait` is only left in non-coroutine code. Programs that
+use `await` are compiled with `-std=c++20`; everything else stays C++17. Where
+propagation stops, a `Task<T>` used as a plain value converts with
+`operator T()`, which drives the scheduler to completion. The interpreter
 already suspends and resumes for real (stackful fibers,
-`src/interp/interp.cpp`). The rest of this document is the full transform,
-including the propagation step that is still missing.
+`src/interp/interp.cpp`). What remains is listed at the end.
 
 ## Why a transform is needed
 
@@ -191,9 +193,14 @@ that is landed:
   a call that stayed on the blocking path, or `await f()` - is delivered by a
   `Ready<T>` awaiter that never suspends. The interpreter's `await` yields a
   non-handle value unchanged for the same reason, so both backends agree.
-- A dropped `Task` is driven to completion by its destructor (the blocking
-  fallback). A task that cannot finish (a source that never completes) is
-  leaked rather than freed under a pending completion callback.
+- At a stopping point (a non-coroutine) a `Task<T>` is never silently lost:
+  using it as a value converts it (`operator T()`, which drives the scheduler),
+  and dropping it - a discarded statement or a stored task that goes out of
+  scope - is driven to completion by the destructor (the blocking fallback).
+  A task that cannot finish (a source that never completes) is leaked rather
+  than freed under a pending completion callback. The one place a coroutine
+  can still block internally is an else-guarded call (`ijr::await_value`),
+  because `co_await` is ill-formed in the generated lambda/catch.
 - Compiled `await` in `main` still blocks; the interpreter is already
   non-blocking (fiber suspension) and supports callback-driven sources
   (`ijr::after_fn`, `on_complete`, `complete`) and host-completed awaitables

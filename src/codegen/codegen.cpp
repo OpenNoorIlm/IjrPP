@@ -553,7 +553,7 @@ void CodeGen::emit_class(ClassDecl& c) {
     std::string ctor_args, ctor_inits;
     for (auto& p : c.params) {
         if (p.kind == ParamKind::Self) continue;
-        std::string init = p.default_value ? " = " + expr_str(*p.default_value, true) : " = {}";
+        std::string init = p.default_value ? " = " + expr_str(*p.default_value, false) : " = {}";
         if (p.kind == ParamKind::Grouped) {
             for (auto& g : p.group) {
                 line(type_to_str(p.type) + " " + g + init + ";");
@@ -581,10 +581,10 @@ void CodeGen::emit_class(ClassDecl& c) {
             // C++17 bitfields cannot have default member initializers:
             // the zero/initial value is applied by the constructor below.
             line(al + type_to_str(f->type) + " " + f->name + " : " + std::to_string(f->bits) + ";");
-            bitfields.push_back({f->name, f->init ? expr_str(*f->init, true) : std::string("0")});
+            bitfields.push_back({f->name, f->init ? expr_str(*f->init, false) : std::string("0")});
             continue;
         }
-        line(al + (f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, true) : "") + ";");
+        line(al + (f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, false) : "") + ";");
     }
     // constructor from params (P(4)); the all-default signature also serves
     // as the default constructor. Bitfields are initialized here as well.
@@ -671,7 +671,7 @@ void CodeGen::emit_error_class(ErrorClassDecl& c) {
         }
     }
     for (auto& f : c.fields) {
-        line((f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, true) : "") + ";");
+        line((f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, false) : "") + ";");
     }
     // constructor from params
     if (!c.params.empty()) {
@@ -931,7 +931,7 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
             std::string rk = async_func_ ? "co_return" : "return";
             if (r->els.has) {
                 // return X else (...) -> try { return X; } catch (...) { arm... }
-                out << "try { " << rk << " " << expr_str(*r->value, true) << "; } catch (const std::exception& __e) { ijr::set_error(__e.what()); ";
+                out << "try { " << rk << " " << expr_str(*r->value, false) << "; } catch (const std::exception& __e) { ijr::set_error(__e.what()); ";
                 FlagGuard no_auto(no_auto_await_, true);   // no co_await in a catch
                 for (auto& es : r->els.stmts) {
                     if (auto* c = dynamic_cast<CallErrStmt*>(es.get()))
@@ -958,18 +958,18 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
                 } else if (!r->value && async_func_) {
                     out << "co_return {};\n";
                 } else {
-                    out << rk << " " << (r->value ? expr_str(*r->value, true) : "") << ";\n";
+                    out << rk << " " << (r->value ? expr_str(*r->value, false) : "") << ";\n";
                 }
             }
         }
         else if (auto* rf = dynamic_cast<RefDecl*>(s.get())) {
             out << type_to_str(rf->type) << "& " << rf->name
-                << (rf->init ? " = " + expr_str(*rf->init, true) : "") << ";\n";
+                << (rf->init ? " = " + expr_str(*rf->init, false) : "") << ";\n";
         }
         else if (auto* bd = dynamic_cast<BindDecl*>(s.get())) {
             out << "auto [";
             for (size_t i = 0; i < bd->names.size(); ++i) { if (i) out << ", "; out << bd->names[i]; }
-            out << "] = " << expr_str(*bd->init, true) << ";\n";
+            out << "] = " << expr_str(*bd->init, false) << ";\n";
         }
         else if (auto* v = dynamic_cast<VarDecl*>(s.get())) {
             bool has_type = !v->type.names.empty();
@@ -1090,14 +1090,14 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
             out << stmts_str(cb->body);   // no braces: the declarations stay visible
         }
         else if (auto* i = dynamic_cast<IfStmt*>(s.get())) {
-            out << (i->is_comptime ? "if constexpr (" : "if (") << expr_str(*i->cond, true) << ") {\n";
+            out << (i->is_comptime ? "if constexpr (" : "if (") << expr_str(*i->cond, false) << ") {\n";
             indent++; out << stmts_str(i->then_body); indent--;
             pad(); out << "}";
             if (!i->else_body.empty()) { out << " else {\n"; indent++; out << stmts_str(i->else_body); indent--; pad(); out << "}"; }
             out << "\n";
         }
         else if (auto* w = dynamic_cast<WhileStmt*>(s.get())) {
-            out << "while (" << expr_str(*w->cond, true) << ") {\n";
+            out << "while (" << expr_str(*w->cond, false) << ") {\n";
             indent++; out << stmts_str(w->body); indent--;
             pad(); out << "}\n";
         }
@@ -1105,8 +1105,8 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
             if (simd_func_) out << "#pragma GCC ivdep\n";
             pad();
             out << "for (" << type_to_str(fo->init->type) << " " << fo->init->name
-                << (fo->init->init ? " = " + expr_str(*fo->init->init, true) : "") << "; "
-                << expr_str(*fo->cond, true) << "; ";
+                << (fo->init->init ? " = " + expr_str(*fo->init->init, false) : "") << "; "
+                << expr_str(*fo->cond, false) << "; ";
             switch (fo->inc_op) {
                 case IncOp::Inc: out << "++" << fo->init->name; break;
                 case IncOp::Dec: out << "--" << fo->init->name; break;
@@ -1124,7 +1124,7 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
         else if (auto* fe = dynamic_cast<ForEachStmt*>(s.get())) {
             if (simd_func_) out << "#pragma GCC ivdep\n";
             pad();
-            out << "for (auto&& " << fe->name << " : " << expr_str(*fe->iterable, true) << ") {\n";
+            out << "for (auto&& " << fe->name << " : " << expr_str(*fe->iterable, false) << ") {\n";
             indent++; out << stmts_str(fe->body); indent--;
             pad(); out << "}\n";
         }
@@ -1133,13 +1133,13 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
         }
         else if (auto* sc = dynamic_cast<ScopedDecl*>(s.get())) {
             out << "{ " << type_to_str(sc->type) << " " << sc->name
-                << (sc->init ? " = " + expr_str(*sc->init, true) : "") << "; ";
+                << (sc->init ? " = " + expr_str(*sc->init, false) : "") << "; ";
             // RAII scope: nothing else to wrap (single-statement hint emitted)
             out << "}\n";
         }
         else if (auto* rf = dynamic_cast<RefDecl*>(s.get())) {
             out << type_to_str(rf->type) << "& " << rf->name
-                << (rf->init ? " = " + expr_str(*rf->init, true) : "") << ";\n";
+                << (rf->init ? " = " + expr_str(*rf->init, false) : "") << ";\n";
         }
         else {
             out << "/* statement */\n";
@@ -1472,7 +1472,7 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     }
     if (auto* tp = dynamic_cast<TupleExpr*>(&e)) {
         std::string s = "std::make_tuple(";
-        for (size_t i = 0; i < tp->items.size(); ++i) { if (i) s += ", "; s += expr_str(*tp->items[i], true); }
+        for (size_t i = 0; i < tp->items.size(); ++i) { if (i) s += ", "; s += expr_str(*tp->items[i], false); }
         return s + ")";
     }
     if (auto* ar = dynamic_cast<ArrayLit*>(&e)) {
@@ -1922,12 +1922,17 @@ template<class T>
 TaskAwaiter<T> operator co_await(Task<T>& t) { return TaskAwaiter<T>{std::move(t)}; }
 
 template<class T>
-inline T await_wait(Task<T> t) { return t.get(); }
+inline T await_wait(Task<T>&& t) { return t.get(); }
+// A stored task awaited later: get() drives it and leaves it in the caller.
+template<class T>
+inline T await_wait(Task<T>& t) { return t.get(); }
 
 // The else-guarded value of an async call: driving the task inside the
 // guarded region keeps its exception catchable by the else arm.
 template<class T>
-inline T await_value(Task<T> t) { return t.get(); }
+inline T await_value(Task<T>&& t) { return t.get(); }
+template<class T>
+inline T await_value(Task<T>& t) { return t.get(); }
 
 // ---- co_await on anything ----
 // Awaiting a value that is not a handle yields it unchanged: a call to an
