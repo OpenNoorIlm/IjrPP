@@ -24,6 +24,7 @@
 #include <torch/extension.h>
 
 #include <ATen/Dispatch.h>
+#include <ATen/ExpandUtils.h>
 #include <ATen/EmptyTensor.h>
 #include <ATen/core/Generator.h>
 #include <ATen/core/GeneratorForPrivateuseone.h>
@@ -34,8 +35,11 @@
 #include <c10/core/TensorOptions.h>
 #include <c10/core/impl/DeviceGuardImplInterface.h>
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <map>
 #include <random>
 #include <sstream>
 #include <string>
@@ -397,6 +401,305 @@ const at::Tensor& resize_(
   return self;
 }
 
+// -------------------------------------------------------- IjrSDK kernels
+//
+// The hot elementwise ops and matmul live here instead of in Python
+// (real_device.py), so a call goes dispatcher -> this function -> the
+// ijrsdk_* C entry point, with no Python hop.  The device memory is host
+// memory, so the kernel maps it to a cpu view of the same bytes and hands
+// those pointers to IjrSDK.  Half dtypes run the float32 kernels on float32
+// copies; anything else (another dtype, a mixed device, an alpha/rounding
+// argument the C ABI cannot express) runs the ordinary ATen CPU kernel on the
+// aliases and gives the result its device identity back.
+
+extern "C" {
+int ijrsdk_vecadd(float*, float*, float*, int);
+int ijrsdk_vecadd_f64(double*, double*, double*, int);
+int ijrsdk_mul(float*, float*, float*, int);
+int ijrsdk_mul_f64(double*, double*, double*, int);
+int ijrsdk_sub(float*, float*, float*, int);
+int ijrsdk_sub_f64(double*, double*, double*, int);
+int ijrsdk_div(float*, float*, float*, int);
+int ijrsdk_div_f64(double*, double*, double*, int);
+int ijrsdk_relu(float*, float*, int);
+int ijrsdk_relu_f64(double*, double*, int);
+int ijrsdk_sqrt(float*, float*, int);
+int ijrsdk_sqrt_f64(double*, double*, int);
+int ijrsdk_exp(float*, float*, int);
+int ijrsdk_exp_f64(double*, double*, int);
+int ijrsdk_neg(float*, float*, int);
+int ijrsdk_neg_f64(double*, double*, int);
+int ijrsdk_matmul(float*, float*, float*, int, int, int);
+int ijrsdk_matmul_f64(double*, double*, double*, int, int, int);
+}
+
+namespace {
+
+// Per-op counters of the C ABI calls actually made, for the tests (the
+// Python kernels have ROUTE_LOG; these have no Python left to append to it).
+enum Route {
+  kAdd, kMul, kSub, kDiv, kRelu, kSqrt, kExp, kNeg, kMatmul, kRouteCount
+};
+
+const char* const kRouteNames[kRouteCount] = {
+    "vecadd", "mul", "sub", "div", "relu", "sqrt", "exp", "neg", "matmul"};
+
+std::atomic<uint64_t> g_routes[kRouteCount];
+
+inline void count(Route r) {
+  g_routes[r].fetch_add(1, std::memory_order_relaxed);
+}
+
+bool sdk_dtype(at::ScalarType t) {
+  return t == at::kFloat || t == at::kDouble ||
+         t == at::kHalf || t == at::kBFloat16;
+}
+
+// The dtype the IjrSDK kernel runs in (half computes in float32).
+at::ScalarType work_type(at::ScalarType t) {
+  return (t == at::kHalf || t == at::kBFloat16) ? at::kFloat : t;
+}
+
+bool fits(const at::Tensor& t) {
+  return t.numel() <= std::numeric_limits<int>::max();
+}
+
+// On-device, same dtype, a dtype the bridge can compute and an int-sized
+// buffer.
+bool sdk_ok(const at::Tensor& a) {
+  return a.device().type() == kDeviceType && sdk_dtype(a.scalar_type()) &&
+         fits(a);
+}
+
+bool sdk_ok(const at::Tensor& a, const at::Tensor& b) {
+  return sdk_ok(a) && sdk_ok(b) && a.scalar_type() == b.scalar_type();
+}
+
+// The cpu buffer the SDK reads: a view of the device memory for f32/f64, a
+// float32 copy for the half dtypes, contiguous either way.
+at::Tensor sdk_input(const at::Tensor& t, at::ScalarType w) {
+  at::Tensor c = cpu_alias(t);
+  if (c.scalar_type() != w) {
+    c = c.to(w);
+  }
+  if (!c.is_contiguous()) {
+    c = c.contiguous();
+  }
+  return c;
+}
+
+// The output: the device tensor to return, and the cpu buffer the SDK writes
+// into (the same memory for f32/f64, a float32 temporary for the half dtypes).
+struct SdkOut {
+  at::Tensor result;
+  at::Tensor buffer;
+  bool convert = false;
+
+  at::Tensor finish() {
+    if (convert) {
+      cpu_alias(result).copy_(buffer.to(result.scalar_type()));
+    }
+    return result;
+  }
+};
+
+SdkOut sdk_out(at::IntArrayRef shape, const at::TensorOptions& options,
+               at::ScalarType w) {
+  SdkOut o;
+  o.result = at::empty(shape, options);
+  if (w == options.dtype().toScalarType()) {
+    o.buffer = cpu_alias(o.result);
+  } else {
+    o.buffer = at::empty(shape, at::TensorOptions().dtype(w));
+    o.convert = true;
+  }
+  return o;
+}
+
+// Give a cpu result its device identity back (the stopgap of _generic, in C++).
+at::Tensor to_device(const at::Tensor& y, const at::Tensor& like) {
+  if (!y.device().is_cpu() || like.device().type() != kDeviceType) {
+    return y;
+  }
+  at::Tensor out = at::empty_strided(
+      y.sizes(), y.strides(), y.options().device(like.device()));
+  cpu_alias(out).copy_(y);
+  return out;
+}
+
+using UnaryF32 = int (*)(float*, float*, int);
+using UnaryF64 = int (*)(double*, double*, int);
+using BinaryF32 = int (*)(float*, float*, float*, int);
+using BinaryF64 = int (*)(double*, double*, double*, int);
+
+at::Tensor sdk_unary(const at::Tensor& a, UnaryF32 f32, UnaryF64 f64,
+                     Route route) {
+  const at::ScalarType w = work_type(a.scalar_type());
+  at::Tensor in = sdk_input(a, w);
+  SdkOut o = sdk_out(in.sizes(), a.options(), w);
+  const int n = static_cast<int>(in.numel());
+  const int rc = (w == at::kDouble)
+      ? f64(in.data_ptr<double>(), o.buffer.data_ptr<double>(), n)
+      : f32(in.data_ptr<float>(), o.buffer.data_ptr<float>(), n);
+  TORCH_CHECK(rc == 0, "ijrsdk kernel failed: ", rc);
+  count(route);
+  return o.finish();
+}
+
+at::Tensor sdk_binary(const at::Tensor& a, const at::Tensor& b,
+                      BinaryF32 f32, BinaryF64 f64, Route route) {
+  const at::ScalarType w = work_type(a.scalar_type());
+  at::Tensor ac = sdk_input(a, w);
+  at::Tensor bc = sdk_input(b, w);
+  const auto shape = at::infer_size(ac.sizes(), bc.sizes());
+  ac = ac.expand(shape).contiguous();
+  bc = bc.expand(shape).contiguous();
+  SdkOut o = sdk_out(shape, a.options(), w);
+  const int n = static_cast<int>(ac.numel());
+  const int rc = (w == at::kDouble)
+      ? f64(ac.data_ptr<double>(), bc.data_ptr<double>(),
+            o.buffer.data_ptr<double>(), n)
+      : f32(ac.data_ptr<float>(), bc.data_ptr<float>(),
+            o.buffer.data_ptr<float>(), n);
+  TORCH_CHECK(rc == 0, "ijrsdk kernel failed: ", rc);
+  count(route);
+  return o.finish();
+}
+
+template <typename F>
+at::Tensor unary_op(const at::Tensor& a, F cpu, UnaryF32 f32, UnaryF64 f64,
+                    Route route) {
+  if (sdk_ok(a)) {
+    return sdk_unary(a, f32, f64, route);
+  }
+  return to_device(cpu(cpu_alias(a)), a);
+}
+
+// The operand that carries the device (a cpu scalar tensor may be mixed in).
+const at::Tensor& device_operand(const at::Tensor& a, const at::Tensor& b) {
+  return a.device().type() == kDeviceType ? a : b;
+}
+
+template <typename F>
+at::Tensor binary_op(const at::Tensor& a, const at::Tensor& b, F cpu,
+                     BinaryF32 f32, BinaryF64 f64, Route route) {
+  if (sdk_ok(a, b)) {
+    return sdk_binary(a, b, f32, f64, route);
+  }
+  return to_device(cpu(cpu_alias(a), cpu_alias(b)), device_operand(a, b));
+}
+
+}  // namespace
+
+at::Tensor add_tensor(const at::Tensor& self, const at::Tensor& other,
+                      const at::Scalar& alpha) {
+  if (!alpha.isComplex() && alpha.toDouble() == 1.0) {
+    return binary_op(self, other,
+                     [](const at::Tensor& a, const at::Tensor& b) {
+                       return at::add(a, b);
+                     },
+                     ijrsdk_vecadd, ijrsdk_vecadd_f64, kAdd);
+  }
+  return to_device(at::add(cpu_alias(self), cpu_alias(other), alpha),
+                   device_operand(self, other));
+}
+
+at::Tensor sub_tensor(const at::Tensor& self, const at::Tensor& other,
+                      const at::Scalar& alpha) {
+  if (!alpha.isComplex() && alpha.toDouble() == 1.0) {
+    return binary_op(self, other,
+                     [](const at::Tensor& a, const at::Tensor& b) {
+                       return at::sub(a, b);
+                     },
+                     ijrsdk_sub, ijrsdk_sub_f64, kSub);
+  }
+  return to_device(at::sub(cpu_alias(self), cpu_alias(other), alpha),
+                   device_operand(self, other));
+}
+
+at::Tensor mul_tensor(const at::Tensor& self, const at::Tensor& other) {
+  return binary_op(self, other,
+                   [](const at::Tensor& a, const at::Tensor& b) {
+                     return at::mul(a, b);
+                   },
+                   ijrsdk_mul, ijrsdk_mul_f64, kMul);
+}
+
+at::Tensor div_tensor(const at::Tensor& self, const at::Tensor& other) {
+  return binary_op(self, other,
+                   [](const at::Tensor& a, const at::Tensor& b) {
+                     return at::div(a, b);
+                   },
+                   ijrsdk_div, ijrsdk_div_f64, kDiv);
+}
+
+at::Tensor relu(const at::Tensor& self) {
+  return unary_op(self, [](const at::Tensor& a) { return at::relu(a); },
+                  ijrsdk_relu, ijrsdk_relu_f64, kRelu);
+}
+
+at::Tensor sqrt(const at::Tensor& self) {
+  return unary_op(self, [](const at::Tensor& a) { return at::sqrt(a); },
+                  ijrsdk_sqrt, ijrsdk_sqrt_f64, kSqrt);
+}
+
+at::Tensor exp(const at::Tensor& self) {
+  return unary_op(self, [](const at::Tensor& a) { return at::exp(a); },
+                  ijrsdk_exp, ijrsdk_exp_f64, kExp);
+}
+
+at::Tensor neg(const at::Tensor& self) {
+  return unary_op(self, [](const at::Tensor& a) { return at::neg(a); },
+                  ijrsdk_neg, ijrsdk_neg_f64, kNeg);
+}
+
+at::Tensor mm(const at::Tensor& self, const at::Tensor& mat2) {
+  if (sdk_ok(self, mat2) && self.dim() == 2 && mat2.dim() == 2 &&
+      self.size(1) == mat2.size(0) &&
+      self.size(0) * mat2.size(1) <= std::numeric_limits<int>::max()) {
+    const at::ScalarType w = work_type(self.scalar_type());
+    at::Tensor a = sdk_input(self, w);
+    at::Tensor b = sdk_input(mat2, w);
+    const int rows = static_cast<int>(a.size(0));
+    const int inner = static_cast<int>(a.size(1));
+    const int cols = static_cast<int>(b.size(1));
+    SdkOut o = sdk_out({rows, cols}, self.options(), w);
+    const int rc = (w == at::kDouble)
+        ? ijrsdk_matmul_f64(a.data_ptr<double>(), b.data_ptr<double>(),
+                            o.buffer.data_ptr<double>(), rows, inner, cols)
+        : ijrsdk_matmul(a.data_ptr<float>(), b.data_ptr<float>(),
+                        o.buffer.data_ptr<float>(), rows, inner, cols);
+    TORCH_CHECK(rc == 0, "ijrsdk matmul failed: ", rc);
+    count(kMatmul);
+    return o.finish();
+  }
+  return to_device(at::mm(cpu_alias(self), cpu_alias(mat2)),
+                   device_operand(self, mat2));
+}
+
+at::Tensor mv(const at::Tensor& self, const at::Tensor& vec) {
+  if (sdk_ok(self, vec) && self.dim() == 2 && vec.dim() == 1 &&
+      self.size(1) == vec.size(0) &&
+      self.size(0) <= std::numeric_limits<int>::max()) {
+    const at::ScalarType w = work_type(self.scalar_type());
+    at::Tensor a = sdk_input(self, w);
+    at::Tensor b = sdk_input(vec, w);
+    const int rows = static_cast<int>(a.size(0));
+    const int inner = static_cast<int>(a.size(1));
+    SdkOut o = sdk_out({rows}, self.options(), w);
+    const int rc = (w == at::kDouble)
+        ? ijrsdk_matmul_f64(a.data_ptr<double>(), b.data_ptr<double>(),
+                            o.buffer.data_ptr<double>(), rows, inner, 1)
+        : ijrsdk_matmul(a.data_ptr<float>(), b.data_ptr<float>(),
+                        o.buffer.data_ptr<float>(), rows, inner, 1);
+    TORCH_CHECK(rc == 0, "ijrsdk matmul failed: ", rc);
+    count(kMatmul);
+    return o.finish();
+  }
+  return to_device(at::mv(cpu_alias(self), cpu_alias(vec)),
+                   device_operand(self, vec));
+}
+
 // Registration runs when the extension shared object is loaded.  The
 // allocator registry and the guard registry live inside libtorch, so this is
 // safe regardless of static-init order between this .so and libtorch.
@@ -420,6 +723,17 @@ TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {
   m.impl("as_strided", TORCH_FN(torch_ijrsdk::as_strided));
   m.impl("_copy_from", TORCH_FN(torch_ijrsdk::copy_from));
   m.impl("resize_", TORCH_FN(torch_ijrsdk::resize_));
+  // the hot compute kernels: C++ straight to the IjrSDK C ABI
+  m.impl("add.Tensor", TORCH_FN(torch_ijrsdk::add_tensor));
+  m.impl("sub.Tensor", TORCH_FN(torch_ijrsdk::sub_tensor));
+  m.impl("mul.Tensor", TORCH_FN(torch_ijrsdk::mul_tensor));
+  m.impl("div.Tensor", TORCH_FN(torch_ijrsdk::div_tensor));
+  m.impl("relu", TORCH_FN(torch_ijrsdk::relu));
+  m.impl("sqrt", TORCH_FN(torch_ijrsdk::sqrt));
+  m.impl("exp", TORCH_FN(torch_ijrsdk::exp));
+  m.impl("neg", TORCH_FN(torch_ijrsdk::neg));
+  m.impl("mm", TORCH_FN(torch_ijrsdk::mm));
+  m.impl("mv", TORCH_FN(torch_ijrsdk::mv));
 }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
@@ -447,5 +761,21 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     torch_ijrsdk::default_generator()
         .get<torch_ijrsdk::IjrGeneratorImpl>()
         ->normal(t, mean, stddev);
+  });
+
+  // route counters of the C++ compute kernels (the Python kernels have
+  // ROUTE_LOG; this is the same information for the C++ ones, for the tests)
+  m.def("route_counts", []() {
+    std::map<std::string, uint64_t> counts;
+    for (int i = 0; i < torch_ijrsdk::kRouteCount; ++i) {
+      counts[torch_ijrsdk::kRouteNames[i]] =
+          torch_ijrsdk::g_routes[i].load();
+    }
+    return counts;
+  });
+  m.def("reset_routes", []() {
+    for (auto& counter : torch_ijrsdk::g_routes) {
+      counter.store(0);
+    }
   });
 }

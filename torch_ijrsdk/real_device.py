@@ -74,6 +74,8 @@ def _load_extension():
         name="ijr_torch_device",
         sources=[_CSRC],
         extra_cflags=["-O2"],
+        # the C++ kernels call the IjrSDK C ABI directly
+        extra_ldflags=["-L" + _HERE, "-lijrsdk", "-Wl,-rpath," + _HERE],
         **kwargs,
     )
     return _ext
@@ -188,6 +190,22 @@ def backend_name():
 def _log(name):
     if ROUTE_LOG is not None:
         ROUTE_LOG.append(name)
+
+
+def route_counts():
+    """IjrSDK route counters of the C++ kernels: name -> count.
+
+    The Python kernels append to ROUTE_LOG; the C++ ones (add, mul, ...,
+    matmul) have no Python left to append from, so the extension keeps the
+    same information as counters.  Tests read them, and reset_routes() zeroes
+    them first.
+    """
+    return _ext.route_counts()
+
+
+def reset_routes():
+    """Zero the C++ route counters (pair with route_counts())."""
+    _ext.reset_routes()
 
 
 def _status(status, name):
@@ -377,41 +395,6 @@ def _bridge(func, dtype):
     return func
 
 
-def _mm_impl(aten_op, a, b):
-    if _same_float_dtype(a, b) and a.dim() == 2 and b.dim() == 2 \
-            and a.shape[1] == b.shape[0]:
-        dt = a.dtype
-        w = _work_dtype(dt)
-        a, b = _cast(a.contiguous(), w), _cast(b.contiguous(), w)
-        out = torch.empty((a.shape[0], b.shape[1]), dtype=w, device=a.device)
-        func = "ijrsdk_matmul_f64" if w == torch.float64 else "ijrsdk_matmul"
-        _status(_fn(func)(_ptr(a), _ptr(b), _ptr(out),
-                          a.shape[0], a.shape[1], b.shape[1]), "matmul")
-        _log("matmul")
-        return _cast(out, dt)
-    return _generic(aten_op, (a, b), {})
-
-
-def _mm(a, b):
-    return _mm_impl(torch.ops.aten.mm.default, a, b)
-
-
-def _mv(a, b):
-    if _same_float_dtype(a, b) and a.dim() == 2 and b.dim() == 1 \
-            and a.shape[1] == b.shape[0]:
-        dt = a.dtype
-        w = _work_dtype(dt)
-        a, b = _cast(a.contiguous(), w), _cast(b.contiguous(), w)
-        out = torch.empty(a.shape[0], dtype=w, device=a.device)
-        func = "ijrsdk_matmul_f64" if w == torch.float64 else "ijrsdk_matmul"
-        # a (N, M) @ b (M,) is the N x 1 matmul, whose output is contiguous
-        _status(_fn(func)(_ptr(a), _ptr(b), _ptr(out),
-                          a.shape[0], a.shape[1], 1), "matmul")
-        _log("matmul")
-        return _cast(out, dt)
-    return _generic(torch.ops.aten.mv.default, (a, b), {})
-
-
 def _binary(name, func, aten):
     def impl(a, b, *args, **kwargs):
         if (isinstance(a, torch.Tensor) and isinstance(b, torch.Tensor)
@@ -446,29 +429,6 @@ def _unary(name, func, aten):
                 return _cast(out, dt)
         return _generic(aten, (a,), {})
     return impl
-
-
-def _add(a, b, alpha=1):
-    if alpha != 1:
-        return _generic(torch.ops.aten.add.Tensor, (a, b), {"alpha": alpha})
-    return _binary("vecadd", "ijrsdk_vecadd", torch.ops.aten.add.Tensor)(a, b)
-
-
-def _sub(a, b, alpha=1):
-    if alpha != 1:
-        return _generic(torch.ops.aten.sub.Tensor, (a, b), {"alpha": alpha})
-    return _binary("sub", "ijrsdk_sub", torch.ops.aten.sub.Tensor)(a, b)
-
-
-def _div(a, b, rounding_mode=None):
-    if rounding_mode is not None:
-        return _generic(torch.ops.aten.div.Tensor, (a, b),
-                        {"rounding_mode": rounding_mode})
-    return _binary("div", "ijrsdk_div", torch.ops.aten.div.Tensor)(a, b)
-
-
-def _mul(a, b):
-    return _binary("mul", "ijrsdk_mul", torch.ops.aten.mul.Tensor)(a, b)
 
 
 def _sum(a, dtype=None):
@@ -513,10 +473,6 @@ def _dot(a, b):
         _log("dot")
         return out
     return _generic(torch.ops.aten.dot.default, (a, b), {})
-
-
-def _relu(a):
-    return _unary("relu", "ijrsdk_relu", torch.ops.aten.relu.default)(a)
 
 
 def _abs(a):
@@ -639,18 +595,8 @@ IJRSDK_ATEN_COVERAGE = {
 }
 
 _KERNELS = {
-    "mm": _mm,
-    "mv": _mv,
-    "add.Tensor": _add,
-    "sub.Tensor": _sub,
-    "div.Tensor": _div,
-    "mul.Tensor": _mul,
     "mul.Scalar": _mul_scalar,
-    "neg": _unary("neg", "ijrsdk_neg", torch.ops.aten.neg.default),
-    "exp": _unary("exp", "ijrsdk_exp", torch.ops.aten.exp.default),
-    "sqrt": _unary("sqrt", "ijrsdk_sqrt", torch.ops.aten.sqrt.default),
     "log": _unary("log", "ijrsdk_log", torch.ops.aten.log.default),
-    "relu": _relu,
     "abs": _abs,
     "tanh": _tanh,
     "sigmoid": _sigmoid,

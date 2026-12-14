@@ -43,6 +43,15 @@ that layer, plus a Python module that wires it up.
   into) and `resize_`
   (reallocates through the device allocator; same-shape calls keep strides
   like ATen).
+* **Compute kernels**: `add.Tensor`, `sub.Tensor`, `mul.Tensor`, `div.Tensor`,
+  `relu`, `sqrt`, `exp`, `neg`, `mm` and `mv` are C++ functions that call the
+  `ijrsdk_*` C ABI directly (the extension links `libijrsdk.so`).  The call is
+  dispatcher -> C++ -> IjrSDK, with no Python hop.  They cover f32/f64, the
+  half dtypes (computed in f32), broadcasting, and the same cpu-alias
+  stopgap for anything the C ABI cannot express (another dtype, a mixed
+  device, `alpha != 1`).  Because they have no Python left to append to
+  `ROUTE_LOG`, the extension keeps per-op counters (`route_counts()` /
+  `reset_routes()` in `real_device.py`) for the tests.
 
 ## What the Python layer registers
 
@@ -50,7 +59,9 @@ that layer, plus a Python module that wires it up.
 module (`is_available`, `device_count`, `current_device`,
 `manual_seed_all`, `get_rng_state`, `set_rng_state`, `set_backend`,
 `backend`, `backend_name`, ...), and `aten` kernels for the ops of
-`torch_ext.py`.
+`torch_ext.py` that the C++ layer does not already provide: `mul.Scalar`
+(scale), `log`, `abs`, `tanh`, `sigmoid`, `maximum`, `minimum`, `sum`,
+`_softmax`, `dot`, `_copy_from_and_resize`, `uniform_` and `normal_`.
 
 `torch.ijrsdk.set_backend("gpu")` (or `"cpu"`) selects IjrSDK's compute
 backend: it only changes the kernels `libijrsdk.so` runs internally (the
@@ -155,7 +166,7 @@ all work.
 ## Performance (honest numbers)
 
 `python -m torch_ijrsdk.bench_real_device`, best of 10 after warmup (best of
-200 for the 1k rows), on this machine (AMD Ryzen laptop with its AMD GPU,
+200 for the small rows), on this machine (AMD Ryzen laptop with its AMD GPU,
 torch 2.15 CPU build).  `device` is the ijrsdk device, timed with both IjrSDK
 backends:
 
@@ -167,13 +178,41 @@ backends:
 | mul f32 256k | 0.036 ms | 4.995 ms | 4.965 ms |
 | relu f32 256k | 0.027 ms | 4.582 ms | 4.664 ms |
 | exp f32 256k | 0.186 ms | 27.278 ms | 27.544 ms |
-| add f32 1k | 0.005 ms | 0.024 ms | 0.024 ms |
-| relu f32 1k | 0.005 ms | 0.020 ms | 0.020 ms |
+| add f32 1k | 0.005 ms | 0.013 ms | 0.012 ms |
+| relu f32 1k | 0.006 ms | 0.010 ms | 0.010 ms |
 | add f64 64k | 0.031 ms | 3.429 ms | 3.460 ms |
 
 The device path is 45-210x slower than ATen's vectorized CPU kernels for the
-large rows (the 1k rows are only ~5x: there the fixed dispatch cost dominates
-on both sides), and the GPU backend does not change that yet.
+large rows (the small rows are only a few times slower: there the fixed
+dispatch cost dominates on both sides), and the GPU backend does not change
+that yet.
+
+### The torch-layer dispatch cost
+
+The compute kernels `add`, `sub`, `mul`, `div`, `relu`, `sqrt`, `exp`, `neg`,
+`mm` and `mv` were Python functions registered on PrivateUse1: every call
+paid PyTorch's Python-kernel dispatch plus a `ctypes` round trip before
+IjrSDK ran.  They are now C++ functions in the extension (`add_tensor`,
+`sdk_binary`, ... in `csrc/ijr_device.cpp`) that call the `ijrsdk_*` C ABI on
+the device storage directly - the extension links `libijrsdk.so`, so there is
+no ctypes and no Python in the path.  The remaining ops stay Python.
+
+Small rows, best of 200 (device, IjrSDK cpu backend), before -> after:
+
+| op | Python kernel | C++ kernel |
+| --- | --- | --- |
+| add f32 16 | 20 us | 9 us |
+| relu f32 16 | 17 us | 7 us |
+| add f32 256 | 21 us | 9 us |
+| relu f32 256 | 17 us | 7 us |
+| add f32 1k | 22 us | 13 us |
+| relu f32 1k | 21 us | 10 us |
+
+That is 2-3x on small tensors.  The large rows do not move: >97% of their
+time is the SDK's own kernel (a direct bridge call and the full op agree to
+within 3% on the same buffers), which is why the large rows above are
+unchanged.  What is left is the dispatcher -> C++ entry (~2-5 us) and then
+IjrSDK.
 
 ### What the GPU backend can actually compute
 
@@ -200,7 +239,18 @@ loop in matmul, larger session buffers - not a torch-layer change.
 
 ### What was optimized
 
-**The torch layer (this round).**  Profiling the routed path first: a direct
+**The compute kernels (this round).**  `add`, `sub`, `mul`, `div`, `relu`,
+`sqrt`, `exp`, `neg`, `mm` and `mv` moved from Python kernels to C++ ones that
+call the `ijrsdk_*` C ABI directly, which removes the Python-kernel dispatch
+and the ctypes round trip: 2-3x on small tensors (the table is in "The
+torch-layer dispatch cost" above), unchanged on large ones because they are
+SDK-bound.  The move also needed the extension to link `libijrsdk.so`
+(`extra_ldflags` with an rpath), and a C++ route counter
+(`route_counts`/`reset_routes`) to replace what `ROUTE_LOG` did for the
+Python kernels in the tests.  What remains per small op: the dispatcher and
+the C++ entry (~2-5 us), then the SDK kernel.
+
+**The torch layer (previous round).**  Profiling the routed path first: a direct
 bridge call and the full aten op were timed on the same buffers, and for the
 large rows they are the same number - add 256k 7.42 ms bridge vs 7.60 ms op,
 matmul 256x256 39.80 vs 39.85 - i.e. >97% of the time is inside libijrsdk,
@@ -225,11 +275,10 @@ The bridge functions are also resolved once instead of per call.  Best of
 | add f32 4k | 51.5 us | 38.6 us |
 | relu f32 1k | 25.2 us | 19.9 us |
 
-That is a 25-35% cut of the per-op cost for small tensors; the large rows are
-unchanged because they are the SDK's scalar kernels.  What is still left in
-the torch layer is PyTorch's own Python-kernel dispatch (~15-20 us per op
-before any of our code runs) - removing it needs the hot kernels written in
-C++, not more Python.
+That was a 25-35% cut of the per-op cost for small tensors; the large rows
+were unchanged because they are the SDK's scalar kernels.  The remaining
+Python-kernel dispatch has since been removed for the hot ops (this round,
+above).
 
 **The bridge (previous round).**  The bridge no longer rebuilds `Tensor`
 objects element by element for the GPU path: it dispatches straight from the
@@ -280,10 +329,11 @@ runs the CPU kernel.  When converting results back:
   CPU-alias fallback and the host-side RNG engine also stop being possible
   then.
 * **A native kernel set.**  Unregistered aten ops go through the CPU-alias
-  fallback (correct values, but it copies).  The registered kernels are still
-  Python functions, so every op pays PyTorch's Python-kernel dispatch
-  (~15-20 us) before our code runs; moving the hot ones into the C++
-  extension is the next torch-layer win.
+  fallback (correct values, but it copies).  The hot ops (add, sub, mul, div,
+  relu, sqrt, exp, neg, matmul) are C++ kernels now; the rest (`log`, `abs`,
+  `tanh`, `sigmoid`, `maximum`, `minimum`, `sum`, `_softmax`, `dot`, `scale`,
+  the RNG) are still Python functions and pay the Python-kernel dispatch.
+  Moving them too is the next step.
 * **Native half kernels.**  float16/bfloat16 run as convert-to-f32, kernel,
   convert-back.  Values are at least as accurate as ATen's half kernels (the
   accumulation is f32) but not bit-identical, and the two casts per op cost

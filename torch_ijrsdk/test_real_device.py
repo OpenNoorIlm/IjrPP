@@ -25,6 +25,21 @@ def check(name, cond):
         raise AssertionError(name)
 
 
+def routing(fn):
+    """Run fn and return (result, names of the ops routed to IjrSDK).
+
+    The Python kernels append to ROUTE_LOG; the C++ kernels (add, mul, ...,
+    matmul) only bump counters in the extension, so both are collected.
+    """
+    rd.reset_routes()
+    rd.ROUTE_LOG = []
+    result = fn()
+    names = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    names += [name for name, n in rd.route_counts().items() if n]
+    return result, names
+
+
 def test_creation():
     t = torch.empty(2, 3, device="ijrsdk")
     check("device type", t.device.type == "ijrsdk")
@@ -63,19 +78,13 @@ def test_ijrsdk_matmul():
     ad = a.to("ijrsdk")
     bd = b.to("ijrsdk")
 
-    rd.ROUTE_LOG = []
-    c = ad @ bd
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    c, routes = routing(lambda: ad @ bd)
     check("matmul routed through IjrSDK, got %r" % (routes,), "matmul" in routes)
     check("matmul device", c.device.type == "ijrsdk")
     close("matmul value", c.cpu(), a @ b)
 
     # non-contiguous operands are materialized before the bridge reads them
-    rd.ROUTE_LOG = []
-    c2 = ad @ bd.t().t()
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    c2, routes = routing(lambda: ad @ bd.t().t())
     check("non-contiguous matmul routed", "matmul" in routes)
     close("non-contiguous matmul value", c2.cpu(), a @ b)
 
@@ -85,10 +94,7 @@ def test_ijrsdk_add():
     b = torch.randn(3, 4)
     ad, bd = a.to("ijrsdk"), b.to("ijrsdk")
 
-    rd.ROUTE_LOG = []
-    c = ad + bd
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    c, routes = routing(lambda: ad + bd)
     check("add routed through IjrSDK, got %r" % (routes,), "vecadd" in routes)
     close("add value", c.cpu(), a + b)
 
@@ -252,18 +258,12 @@ def test_float64():
     check("float64 on device",
           ad.device.type == "ijrsdk" and ad.dtype == torch.float64)
 
-    rd.ROUTE_LOG = []
-    c = ad @ bd
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    c, routes = routing(lambda: ad @ bd)
     check("f64 matmul routed through IjrSDK, got %r" % (routes,),
           "matmul" in routes)
     close("f64 matmul", c.cpu(), a @ b, tol=1e-12)
 
-    rd.ROUTE_LOG = []
-    s = ad + ad
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    s, routes = routing(lambda: ad + ad)
     check("f64 add routed through IjrSDK, got %r" % (routes,),
           "vecadd" in routes)
     close("f64 add", s.cpu(), a + a, tol=1e-12)
@@ -284,84 +284,54 @@ def test_float64():
 
     # the remaining f64 bridge exports route through IjrSDK too
     n64 = torch.tensor([1.5, -2.0, 0.25], dtype=torch.float64).to("ijrsdk")
-    rd.ROUTE_LOG = []
-    got = -n64
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    got, routes = routing(lambda: -n64)
     check("f64 neg routed, got %r" % (routes,), "neg" in routes)
     close("f64 neg value", got.cpu(), -n64.cpu(), tol=1e-12)
 
     l64 = torch.tensor([1.0, 2.0, 4.0], dtype=torch.float64).to("ijrsdk")
-    rd.ROUTE_LOG = []
-    got = l64.log()
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    got, routes = routing(lambda: l64.log())
     check("f64 log routed, got %r" % (routes,), "log" in routes)
     close("f64 log value", got.cpu(), torch.log(l64.cpu()), tol=1e-12)
 
     r64 = torch.tensor([-1.0, 0.5, 2.0], dtype=torch.float64).to("ijrsdk")
-    rd.ROUTE_LOG = []
-    got = r64.relu()
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    got, routes = routing(lambda: r64.relu())
     check("f64 relu routed, got %r" % (routes,), "relu" in routes)
     close("f64 relu value", got.cpu(), torch.relu(r64.cpu()), tol=1e-12)
 
-    rd.ROUTE_LOG = []
-    got = ad.sum()
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    got, routes = routing(lambda: ad.sum())
     check("f64 sum routed, got %r" % (routes,), "sum" in routes)
     check("f64 sum dtype", got.dtype == torch.float64)
     close("f64 sum value", got.cpu(), a.sum(), tol=1e-12)
 
-    rd.ROUTE_LOG = []
-    got = torch.dot(l64, l64)
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    got, routes = routing(lambda: torch.dot(l64, l64))
     check("f64 dot routed, got %r" % (routes,), "dot" in routes)
     close("f64 dot value", got.cpu(), torch.dot(l64.cpu(), l64.cpu()),
           tol=1e-12)
 
-    rd.ROUTE_LOG = []
-    got = torch.softmax(l64, 0)
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    got, routes = routing(lambda: torch.softmax(l64, 0))
     check("f64 softmax routed, got %r" % (routes,), "softmax" in routes)
     close("f64 softmax value", got.cpu(), torch.softmax(l64.cpu(), 0),
           tol=1e-12)
 
     # abs / max / min (ABI 4)
     v64 = torch.tensor([-1.5, 0.0, 2.5], dtype=torch.float64).to("ijrsdk")
-    rd.ROUTE_LOG = []
-    got = v64.abs()
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    got, routes = routing(lambda: v64.abs())
     check("f64 abs routed, got %r" % (routes,), "abs" in routes)
     close("f64 abs value", got.cpu(), v64.cpu().abs(), tol=1e-12)
 
     o64 = torch.tensor([2.0, 1.0, 4.0], dtype=torch.float64).to("ijrsdk")
-    rd.ROUTE_LOG = []
-    got = torch.maximum(v64, o64)
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    got, routes = routing(lambda: torch.maximum(v64, o64))
     check("f64 max routed, got %r" % (routes,), "max" in routes)
     close("f64 max value", got.cpu(), torch.maximum(v64.cpu(), o64.cpu()),
           tol=1e-12)
 
-    rd.ROUTE_LOG = []
-    got = torch.minimum(v64, o64)
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    got, routes = routing(lambda: torch.minimum(v64, o64))
     check("f64 min routed, got %r" % (routes,), "min" in routes)
     close("f64 min value", got.cpu(), torch.minimum(v64.cpu(), o64.cpu()),
           tol=1e-12)
 
     # scale is the aten mul.Scalar spelling
-    rd.ROUTE_LOG = []
-    got = torch.ops.aten.mul.Scalar(v64, 3.0)
-    routes = list(rd.ROUTE_LOG)
-    rd.ROUTE_LOG = None
+    got, routes = routing(lambda: torch.ops.aten.mul.Scalar(v64, 3.0))
     check("f64 scale routed, got %r" % (routes,), "scale" in routes)
     close("f64 scale value", got.cpu(), v64.cpu() * 3.0, tol=1e-12)
 
@@ -385,19 +355,13 @@ def test_half_dtypes():
         check("%s on device" % dt,
               ad.device.type == "ijrsdk" and ad.dtype == dt)
 
-        rd.ROUTE_LOG = []
-        c = ad @ bd
-        routes = list(rd.ROUTE_LOG)
-        rd.ROUTE_LOG = None
+        c, routes = routing(lambda: ad @ bd)
         check("%s matmul routed through IjrSDK, got %r" % (dt, routes),
               "matmul" in routes)
         check("%s matmul dtype" % dt, c.dtype == dt)
         close("%s matmul" % dt, c.cpu().float(), ah.float() @ bh.float(), tol)
 
-        rd.ROUTE_LOG = []
-        add = ad + ad
-        routes = list(rd.ROUTE_LOG)
-        rd.ROUTE_LOG = None
+        add, routes = routing(lambda: ad + ad)
         check("%s add routed through IjrSDK, got %r" % (dt, routes),
               "vecadd" in routes)
         for name, got, want in [
@@ -412,10 +376,7 @@ def test_half_dtypes():
             check("%s %s dtype" % (dt, name), got.dtype == dt)
             close("%s %s" % (dt, name), got.cpu().float(), want, tol)
 
-        rd.ROUTE_LOG = []
-        s = ad.sum()
-        routes = list(rd.ROUTE_LOG)
-        rd.ROUTE_LOG = None
+        s, routes = routing(lambda: ad.sum())
         check("%s sum routed through IjrSDK, got %r" % (dt, routes),
               "sum" in routes)
         check("%s sum dtype" % dt, s.dtype == dt)
@@ -460,10 +421,7 @@ def test_gpu_backend():
         b = torch.randn(5, 3)
         ad, bd = a.to("ijrsdk"), b.to("ijrsdk")
 
-        rd.ROUTE_LOG = []
-        c = ad @ bd
-        routes = list(rd.ROUTE_LOG)
-        rd.ROUTE_LOG = None
+        c, routes = routing(lambda: ad @ bd)
         check("gpu matmul still routed through IjrSDK, got %r" % (routes,),
               "matmul" in routes)
         close("gpu matmul", c.cpu(), a @ b, tol=1e-2)

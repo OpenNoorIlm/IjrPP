@@ -76,9 +76,9 @@ def main():
 
     # small tensors: the IjrSDK kernel is microseconds, so this is where the
     # torch-layer dispatch cost shows up
-    xs, ys = x[:1024], y[:1024]
-    run("add f32 1k", (xs, ys), torch.add, iters=200)
-    run("relu f32 1k", (xs,), torch.relu, iters=200)
+    for n in (16, 256, 1024):
+        run("add f32 %d" % n, (x[:n], y[:n]), torch.add, iters=200)
+        run("relu f32 %d" % n, (x[:n],), torch.relu, iters=200)
 
     x64, y64 = x[:65536].double(), y[:65536].double()
     run("add f64 64k", (x64, y64), torch.add)
