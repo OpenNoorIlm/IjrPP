@@ -1,0 +1,230 @@
+` ijr::hashlib - MD5, SHA-1 and SHA-256 hex digests (ported from Python 3.14's hashlib).
+` Words are 32-bit ints: int arithmetic wraps two's-complement, which is exactly
+` what the hash functions need.  Names carry a hashlib_ prefix because imported
+` modules share one namespace.
+
+` Byte value 0..255 at position i (char is signed in C++).
+func hashlib_byte(str(s), int(i)) -> int:
+    int c = s[i]
+    return c < 0 ? c + 256 : c
+
+func hashlib_bytes(str(msg)) -> array[int]:
+    array[int] r
+    for (int i = 0; i < msg.size(); i++):
+        r.push_back(hashlib_byte(msg, i))
+    return r
+
+` Rotate a 32-bit word left by 1..30 bits.
+func hashlib_rotl(int(x), int(n)) -> int:
+    int right = (x >> (32 - n)) & (0x7fffffff >> (31 - n))
+    return (x << n) | right
+
+` Logical right shift of a 32-bit word by 1..30 bits.
+func hashlib_shr(int(x), int(n)) -> int:
+    return (x >> n) & (0x7fffffff >> (n - 1))
+
+func hashlib_hex(array[int](bs)) -> str:
+    str digits = "0123456789abcdef"
+    str r = ""
+    for b in bs:
+        r = r + digits.substr((b >> 4) & 15, 1)
+        r = r + digits.substr(b & 15, 1)
+    return r
+
+` One 32-bit word from four message bytes.
+func hashlib_word(array[int](bs), int(off), bool(big_endian)) -> int:
+    if big_endian:
+        return (bs[off] << 24) | (bs[off + 1] << 16) | (bs[off + 2] << 8) | bs[off + 3]
+    return bs[off] | (bs[off + 1] << 8) | (bs[off + 2] << 16) | (bs[off + 3] << 24)
+
+` Append 0x80, zero padding and the 64-bit message bit length.
+func hashlib_pad(array[int](msg), bool(big_endian)) -> array[int]:
+    array[int] m = msg
+    int n = msg.size()
+    m.push_back(128)
+    while m.size() % 64 != 56:
+        m.push_back(0)
+    int lo = n * 8
+    int hi = n / 536870912
+    if big_endian:
+        m.push_back((hi >> 24) & 255)
+        m.push_back((hi >> 16) & 255)
+        m.push_back((hi >> 8) & 255)
+        m.push_back(hi & 255)
+        m.push_back((lo >> 24) & 255)
+        m.push_back((lo >> 16) & 255)
+        m.push_back((lo >> 8) & 255)
+        m.push_back(lo & 255)
+    else:
+        m.push_back(lo & 255)
+        m.push_back((lo >> 8) & 255)
+        m.push_back((lo >> 16) & 255)
+        m.push_back((lo >> 24) & 255)
+        m.push_back(hi & 255)
+        m.push_back((hi >> 8) & 255)
+        m.push_back((hi >> 16) & 255)
+        m.push_back((hi >> 24) & 255)
+    return m
+
+` Hex digest of the final state words (little-endian for MD5, big-endian for SHA).
+func hashlib_words_hex(array[int](words), bool(big_endian)) -> str:
+    array[int] bs
+    for x in words:
+        if big_endian:
+            bs.push_back((x >> 24) & 255)
+            bs.push_back((x >> 16) & 255)
+            bs.push_back((x >> 8) & 255)
+            bs.push_back(x & 255)
+        else:
+            bs.push_back(x & 255)
+            bs.push_back((x >> 8) & 255)
+            bs.push_back((x >> 16) & 255)
+            bs.push_back((x >> 24) & 255)
+    return hashlib_hex(bs)
+
+` MD5 (RFC 1321) as lowercase hex.
+func hashlib_md5(str(msg)) -> str:
+    array[int] m = hashlib_pad(hashlib_bytes(msg), false)
+    array[int] K = [-680876936, -389564586, 606105819, -1044525330, -176418897, 1200080426, -1473231341, -45705983, 1770035416, -1958414417, -42063, -1990404162, 1804603682, -40341101, -1502002290, 1236535329, -165796510, -1069501632, 643717713, -373897302, -701558691, 38016083, -660478335, -405537848, 568446438, -1019803690, -187363961, 1163531501, -1444681467, -51403784, 1735328473, -1926607734, -378558, -2022574463, 1839030562, -35309556, -1530992060, 1272893353, -155497632, -1094730640, 681279174, -358537222, -722521979, 76029189, -640364487, -421815835, 530742520, -995338651, -198630844, 1126891415, -1416354905, -57434055, 1700485571, -1894986606, -1051523, -2054922799, 1873313359, -30611744, -1560198380, 1309151649, -145523070, -1120210379, 718787259, -343485551]
+    array[int] S = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21]
+    int h0 = 1732584193
+    int h1 = -271733879
+    int h2 = -1732584194
+    int h3 = 271733878
+    for (int off = 0; off < m.size(); off+64):
+        array[int] w
+        for (int j = 0; j < 16; j++):
+            w.push_back(hashlib_word(m, off + j * 4, false))
+        int a = h0
+        int b = h1
+        int c = h2
+        int d = h3
+        for (int i = 0; i < 64; i++):
+            int f = 0
+            int g = 0
+            if i < 16:
+                f = (b & c) | (~b & d)
+                g = i
+            else if i < 32:
+                f = (b & d) | (c & ~d)
+                g = (5 * i + 1) % 16
+            else if i < 48:
+                f = b ^ c ^ d
+                g = (3 * i + 5) % 16
+            else:
+                f = c ^ (b | ~d)
+                g = (7 * i) % 16
+            int sum = a + f + K[i] + w[g]
+            int rotated = hashlib_rotl(sum, S[i])
+            a = d
+            d = c
+            c = b
+            b = b + rotated
+        h0 = h0 + a
+        h1 = h1 + b
+        h2 = h2 + c
+        h3 = h3 + d
+    array[int] state = [h0, h1, h2, h3]
+    return hashlib_words_hex(state, false)
+
+` SHA-1 (RFC 3174) as lowercase hex.
+func hashlib_sha1(str(msg)) -> str:
+    array[int] m = hashlib_pad(hashlib_bytes(msg), true)
+    int h0 = 1732584193
+    int h1 = -271733879
+    int h2 = -1732584194
+    int h3 = 271733878
+    int h4 = -1009589776
+    for (int off = 0; off < m.size(); off+64):
+        array[int] w
+        for (int j = 0; j < 16; j++):
+            w.push_back(hashlib_word(m, off + j * 4, true))
+        for (int i = 16; i < 80; i++):
+            w.push_back(hashlib_rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1))
+        int a = h0
+        int b = h1
+        int c = h2
+        int d = h3
+        int e = h4
+        for (int i = 0; i < 80; i++):
+            int f = 0
+            int k = 0
+            if i < 20:
+                f = (b & c) | (~b & d)
+                k = 1518500249
+            else if i < 40:
+                f = b ^ c ^ d
+                k = 1859775393
+            else if i < 60:
+                f = (b & c) | (b & d) | (c & d)
+                k = -1894007588
+            else:
+                f = b ^ c ^ d
+                k = -899497514
+            int temp = hashlib_rotl(a, 5) + f + e + k + w[i]
+            e = d
+            d = c
+            c = hashlib_rotl(b, 30)
+            b = a
+            a = temp
+        h0 = h0 + a
+        h1 = h1 + b
+        h2 = h2 + c
+        h3 = h3 + d
+        h4 = h4 + e
+    array[int] state = [h0, h1, h2, h3, h4]
+    return hashlib_words_hex(state, true)
+
+` SHA-256 (FIPS 180-4) as lowercase hex.
+func hashlib_sha256(str(msg)) -> str:
+    array[int] m = hashlib_pad(hashlib_bytes(msg), true)
+    array[int] K = [1116352408, 1899447441, -1245643825, -373957723, 961987163, 1508970993, -1841331548, -1424204075, -670586216, 310598401, 607225278, 1426881987, 1925078388, -2132889090, -1680079193, -1046744716, -459576895, -272742522, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, -1740746414, -1473132947, -1341970488, -1084653625, -958395405, -710438585, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, -2117940946, -1838011259, -1564481375, -1474664885, -1035236496, -949202525, -778901479, -694614492, -200395387, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, -2067236844, -1933114872, -1866530822, -1538233109, -1090935817, -965641998]
+    int h0 = 1779033703
+    int h1 = -1150833019
+    int h2 = 1013904242
+    int h3 = -1521486534
+    int h4 = 1359893119
+    int h5 = -1694144372
+    int h6 = 528734635
+    int h7 = 1541459225
+    for (int off = 0; off < m.size(); off+64):
+        array[int] w
+        for (int j = 0; j < 16; j++):
+            w.push_back(hashlib_word(m, off + j * 4, true))
+        for (int i = 16; i < 64; i++):
+            int s0 = hashlib_rotl(w[i - 15], 25) ^ hashlib_rotl(w[i - 15], 14) ^ hashlib_shr(w[i - 15], 3)
+            int s1 = hashlib_rotl(w[i - 2], 15) ^ hashlib_rotl(w[i - 2], 13) ^ hashlib_shr(w[i - 2], 10)
+            w.push_back(w[i - 16] + s0 + w[i - 7] + s1)
+        int a = h0
+        int b = h1
+        int c = h2
+        int d = h3
+        int e = h4
+        int f = h5
+        int g = h6
+        int h = h7
+        for (int i = 0; i < 64; i++):
+            int S1 = hashlib_rotl(e, 26) ^ hashlib_rotl(e, 21) ^ hashlib_rotl(e, 7)
+            int ch = (e & f) ^ (~e & g)
+            int temp1 = h + S1 + ch + K[i] + w[i]
+            int S0 = hashlib_rotl(a, 30) ^ hashlib_rotl(a, 19) ^ hashlib_rotl(a, 10)
+            int maj = (a & b) ^ (a & c) ^ (b & c)
+            int temp2 = S0 + maj
+            h = g
+            g = f
+            f = e
+            e = d + temp1
+            d = c
+            c = b
+            b = a
+            a = temp1 + temp2
+        h0 = h0 + a
+        h1 = h1 + b
+        h2 = h2 + c
+        h3 = h3 + d
+        h4 = h4 + e
+        h5 = h5 + f
+        h6 = h6 + g
+        h7 = h7 + h
+    array[int] state = [h0, h1, h2, h3, h4, h5, h6, h7]
+    return hashlib_words_hex(state, true)

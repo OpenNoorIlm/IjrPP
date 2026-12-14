@@ -1,0 +1,37 @@
+import ijr::hashlib
+
+func main() -> int:
+    ` empty input
+    if hashlib_md5("") != "d41d8cd98f00b204e9800998ecf8427e": return 1
+    if hashlib_sha1("") != "da39a3ee5e6b4b0d3255bfef95601890afd80709": return 2
+    if hashlib_sha256("") != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855": return 3
+    ` "abc"
+    if hashlib_md5("abc") != "900150983cd24fb0d6963f7d28e17f72": return 4
+    if hashlib_sha1("abc") != "a9993e364706816aba3e25717850c26c9cd0d89d": return 5
+    if hashlib_sha256("abc") != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad": return 6
+    ` 43 bytes (one block)
+    str fox = "The quick brown fox jumps over the lazy dog"
+    if hashlib_md5(fox) != "9e107d9d372bb6826bd81d3542a419d6": return 7
+    if hashlib_sha1(fox) != "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12": return 8
+    if hashlib_sha256(fox) != "d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592": return 9
+    ` 95 bytes (multiple blocks)
+    str longmsg = "Ijr++ is a small statically typed language that compiles to C++17 and also runs an interpreter."
+    if hashlib_md5(longmsg) != "c5eacbca7a565307a625711f116cdfa1": return 10
+    if hashlib_sha1(longmsg) != "0b088f14124e3f612220ba6995d655ebd0906783": return 11
+    if hashlib_sha256(longmsg) != "3b8b8642f64640a2d9cb3059c53eac735d1030476a09e74ecbcaeb2a3e7669f2": return 12
+    ` 72 bytes with high (negative char) byte values
+    str binary = ""
+    for (int i = 0; i < 9; i++):
+        binary.push_back(0)
+        binary.push_back(1)
+        binary.push_back(200)
+        binary.push_back(255)
+        binary.push_back(128)
+        binary.push_back(65)
+        binary.push_back(66)
+        binary.push_back(67)
+    if hashlib_md5(binary) != "38ab7bf5ced236973c236e7f481545d4": return 13
+    if hashlib_sha1(binary) != "1fbbd6ffd042fb4ccbe719d677c32928a0684c22": return 14
+    if hashlib_sha256(binary) != "3657bbea0b3913674312fe2115eeba5d2fa67012f45937f84ee41f12aad84ae1": return 15
+    printl("hashlib ok")
+    return 0
