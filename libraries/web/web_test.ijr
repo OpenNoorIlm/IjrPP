@@ -39,6 +39,10 @@ func HandleB(HttpRequest(req)) -> HttpResponse:
 func HandleC(HttpRequest(req)) -> HttpResponse:
     return web_text("ccc")
 
+` A 40000-byte body, for MAX_FRAME_SIZE splitting.
+func HandleBig(HttpRequest(req)) -> HttpResponse:
+    return web_text(Repeat("y", 40000))
+
 ` WebSocket echo: text/binary get an "echo:" prefix, ping gets a pong.
 func WsEcho(WebSocket*(ws), HttpRequest(req)) -> nothing:
     while ws->open:
@@ -507,6 +511,37 @@ func H2WindowClient(int(port)) -> int:
     close(fd)
     return 0
 
+` MAX_FRAME_SIZE from the peer's SETTINGS caps outgoing DATA frames: with
+` 32768 a 40000-byte body is 32768 + 7232 (not 16384 + 16384 + 7232).
+func H2MaxFrameClient(int(port)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 297
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    ` SETTINGS: MAX_FRAME_SIZE (id 5) = 32768
+    web_send(fd, web_h2_frame(4, 0, 0, web_byte_str(0) + web_byte_str(5) + web_h2_window(32768)))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4 or f2.type != 4: return 298
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+    web_send(fd, web_h2_frame(1, 5, 1, web_hpack_indexed(2) + web_hpack_literal(4, "/big") + web_hpack_indexed(6)))
+    int total = 0
+    int first = -1
+    int done = 0
+    int guard = 0
+    while done == 0 and guard < 30:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 299
+        if f.type == 0:
+            if f.payload.size() > 32768: return 300
+            if first < 0: first = f.payload.size()
+            total = total + f.payload.size()
+            if (f.flags & 1) != 0: done = 1
+    if first != 32768: return 301
+    if total != 40000: return 302
+    close(fd)
+    return 0
+
 ` Nested push: /index promises /a, /a promises /b, but /b's push of /c is
 ` over the connection's push limit, so exactly two promises arrive.
 func H2NestedPushClient(int(port)) -> int:
@@ -568,6 +603,33 @@ func H2NestedPushClient(int(port)) -> int:
     if mainb != "index": return 279
     if ba != "aaa": return 280
     if bb != "bbb": return 281
+    close(fd)
+    return 0
+
+` Peer SETTINGS_MAX_CONCURRENT_STREAMS caps pushed streams. INITIAL_WINDOW_SIZE
+` is 0, so every pushed stream stays open (its body is queued) and the nested
+` chain /index -> /a -> /b stops after `limit` promises.
+func H2PushPeerLimitClient(int(port), int(limit)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 303
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    ` SETTINGS: MAX_CONCURRENT_STREAMS (3) = limit, INITIAL_WINDOW_SIZE (4) = 0
+    web_send(fd, web_h2_frame(4, 0, 0, web_byte_str(0) + web_byte_str(3) + web_h2_window(limit) + web_byte_str(0) + web_byte_str(4) + web_h2_window(0)))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4 or f2.type != 4: return 304
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+    web_send(fd, web_h2_frame(1, 5, 1, web_hpack_indexed(2) + web_hpack_literal(4, "/index") + web_hpack_indexed(6)))
+    int promises = 0
+    int main_headers = 0
+    int guard = 0
+    while main_headers == 0 and guard < 40:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 305
+        if f.type == 5: promises = promises + 1
+        if f.type == 1 and f.stream == 1: main_headers = 1
+    if promises != limit: return 306
     close(fd)
     return 0
 
@@ -882,6 +944,25 @@ func main() -> int:
     WebSocketFrame pb = web_ws_parse(bframe)
     if pb.payload != big or pb.opcode != 2: return 119
 
+    ` fragmentation: text "he" + ping + continuation "llo" reassembles, and
+    ` the ping is delivered in between (control frames interleave)
+    WebSocket wsu
+    wsu.open = true
+    wsu.pending = web_ws_frame(WebSocketFrame::OP_TEXT, "he", false) + web_ws_frame(WebSocketFrame::OP_PING, "p") + web_ws_frame(WebSocketFrame::OP_CONT, "llo", true)
+    WebSocketFrame uf1 = web_ws_read(&wsu)
+    if uf1.opcode != WebSocketFrame::OP_PING or uf1.payload != "p": return 218
+    WebSocketFrame uf2 = web_ws_read(&wsu)
+    if uf2.opcode != WebSocketFrame::OP_TEXT or uf2.payload != "hello" or not uf2.fin: return 219
+    if wsu.frag_opcode != -1 or wsu.frag_payload.size() != 0: return 220
+
+    ` permessage-deflate is offered but declined (no fake compression)
+    HttpRequest upd = web_parse_request("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n\r\n")
+    if not web_ws_offers_deflate(upd): return 221
+    if web_ws_offers_deflate(up): return 222
+    str hsd = web_ws_handshake(upd)
+    if web_find(hsd, "Sec-WebSocket-Extensions") >= 0: return 223
+    if web_find(hsd, "permessage-deflate") >= 0: return 224
+
     ` ---- chunked response writer ----
     if web_chunk("abc") != "3\r\nabc\r\n": return 120
     if web_chunk("") != "": return 121
@@ -1134,6 +1215,13 @@ func main() -> int:
     ws.pending = wp
     web_send(wfd, web_ws_client_frame(WebSocketFrame::OP_TEXT, "hi", "abcd"))
     WebSocketFrame wf = web_ws_read(&ws)
+    ` fragmented text with a ping in the middle: the handler answers the ping,
+    ` then echoes the reassembled message
+    web_send(wfd, web_ws_client_frame(WebSocketFrame::OP_TEXT, "fr", "abcd", false))
+    web_send(wfd, web_ws_client_frame(WebSocketFrame::OP_PING, "p", "abcd"))
+    web_send(wfd, web_ws_client_frame(WebSocketFrame::OP_CONT, "ag", "abcd", true))
+    WebSocketFrame wf2 = web_ws_read(&ws)
+    WebSocketFrame wf3 = web_ws_read(&ws)
     web_send(wfd, web_ws_client_frame(WebSocketFrame::OP_CLOSE, web_byte_str(3) + web_byte_str(232), "abcd"))
     close(wfd)
 
@@ -1161,6 +1249,8 @@ func main() -> int:
     if not web_starts_with(whs, "HTTP/1.1 101 Switching Protocols"): return 104
     if web_find(whs, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") < 0: return 105
     if wf.opcode != WebSocketFrame::OP_TEXT or wf.payload != "echo:hi": return 106
+    if wf2.opcode != WebSocketFrame::OP_PONG or wf2.payload != "p": return 107
+    if wf3.opcode != WebSocketFrame::OP_TEXT or wf3.payload != "echo:frag": return 108
 
     ` ---- end to end 3: worker threads keep a stalled client from
     ` monopolizing the accept loop ----
@@ -1208,6 +1298,7 @@ func main() -> int:
     web_route(h2srv.router, "GET", "/trailer", HandleTrailer)
     web_route(h2srv.router, "GET", "/pushme", HandleHome)
     web_route(h2srv.router, "GET", "/style.css", HandleStyle)
+    web_route(h2srv.router, "GET", "/big", HandleBig)
     web_push_route(h2srv.router, "/pushme", "/style.css")
     $thread h2_thread = web_run(&h2srv)
     int h2res = H2Client(h2srv.port)
@@ -1218,6 +1309,7 @@ func main() -> int:
     int h2u2 = H2PushClient(h2srv.port, 2)
     int h2lres = H2StreamLimitClient(h2srv.port, 4)
     int h2wres = H2WindowClient(h2srv.port)
+    int h2mres = H2MaxFrameClient(h2srv.port)
     web_stop(&h2srv)
     $join h2_thread
     if h2res != 0: return h2res
@@ -1228,7 +1320,8 @@ func main() -> int:
     if h2u2 != 0: return h2u2
     if h2lres != 0: return h2lres
     if h2wres != 0: return h2wres
-    if h2srv.requests != 16: return 172
+    if h2mres != 0: return h2mres
+    if h2srv.requests != 17: return 172
 
     ` ---- end to end 4b: nested pushes and the push limit ----
     Server h2nsrv
@@ -1251,9 +1344,13 @@ func main() -> int:
     web_push_route(h2nsrv.router, "/b", "/c")
     $thread nested_thread = web_run(&h2nsrv)
     int h2nres = H2NestedPushClient(h2nsrv.port)
+    int h2pl1 = H2PushPeerLimitClient(h2nsrv.port, 1)
+    int h2pl2 = H2PushPeerLimitClient(h2nsrv.port, 2)
     web_stop(&h2nsrv)
     $join nested_thread
     if h2nres != 0: return h2nres
+    if h2pl1 != 0: return h2pl1
+    if h2pl2 != 0: return h2pl2
 
     ` ---- end to end 5: HTTPS (TLS via OpenSSL) ----
     if MakeCert("/tmp/ijr_web_tls") != 0: return 251

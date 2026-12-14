@@ -70,10 +70,12 @@
 `     concurrent handshakes on one Server race. HTTP/2 without ALPN needs
 `     Server.h2 - there is no Upgrade: h2c dance.
 `   - HTTP/2 is minimal: MAX_CONCURRENT_STREAMS is enforced for peer streams
-`     but there is no h2c Upgrade dance; sending is weighted round robin over
-`     the priority tree, and pushes are capped (Server.max_pushes per
-`     connection, 8 levels deep). The receive window uses the default
-`     65535-byte size (no SETTINGS_INITIAL_WINDOW_SIZE of our own).
+`     and the peer's value caps pushed streams, the peer's MAX_FRAME_SIZE caps
+`     outgoing DATA frames, but there is no h2c Upgrade dance; sending is
+`     weighted round robin over the priority tree, and pushes are capped
+`     (Server.max_pushes per connection, 8 levels deep). The receive window
+`     uses the default 65535-byte size (no SETTINGS_INITIAL_WINDOW_SIZE of
+`     our own).
 `     HPACK keeps a dynamic table per direction with eviction and size
 `     updates; flow control uses the default windows plus WINDOW_UPDATE
 `     (SETTINGS_INITIAL_WINDOW_SIZE is honoured).
@@ -85,9 +87,11 @@
 `     :params capture whole decoded segments, so an encoded "/" (%2F)
 `     becomes a separator after decoding.
 `   - Header values are not parsed; bodies are read only up to their framing.
-`   - WebSocket: text/binary/close/ping/pong frames, no fragmentation
-`     reassembly (continuation frames arrive as-is), no extensions
-`     (permessage-deflate), no client-side handshake helper.
+`   - WebSocket: text/binary/close/ping/pong frames; fragmented messages are
+`     reassembled (continuation frames, control frames interleave), but
+`     there is no extension support: permessage-deflate is declined by the
+`     handshake (compression is out of scope, no RSV1 frames are produced or
+`     decoded), and there is no client-side handshake helper.
 `   - One connection at a time per worker thread; workers share the listen
 `     socket. Server functions take Server* so a $thread shares the state.
 
@@ -251,6 +255,9 @@ class Http2Conn():
     Public int max_streams = 100
     Public int max_pushes = 16
     Public int pushes = 0
+    ` peer SETTINGS: largest DATA frame we may send and streams we may open
+    Public int max_frame_size = 16384
+    Public int peer_max_streams = 2147483647
     Public int push_id = 2
     Public bool push_enabled = true
     Public HpackContext recv_ctx
@@ -276,6 +283,9 @@ class WebSocket():
     Public bool open = false
     Public str pending = ""
     Public SSL* ssl = null
+    ` reassembly state for a fragmented data message (RFC 6455 section 5.4)
+    Public int frag_opcode = -1
+    Public str frag_payload = ""
 
 ` ---- small string helpers (self-contained, no other Ijr modules) ----
 
@@ -1139,8 +1149,16 @@ func web_is_websocket(HttpRequest(req)) -> bool:
 func web_ws_accept_key(str(key)) -> str:
     return web_base64_encode(web_sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 
+` True when the client offered permessage-deflate. The extension is NOT
+` implemented (no DEFLATE encoder/decoder is written), so the handshake never
+` negotiates it - it sends no Sec-WebSocket-Extensions header and the client
+` must fall back to plain frames. This helper only reports the offer.
+func web_ws_offers_deflate(HttpRequest(req)) -> bool:
+    return web_find(web_lower(web_header(req, "Sec-WebSocket-Extensions")), "permessage-deflate") >= 0
+
 ` The handshake reply: 101 on success, 426 for an unsupported version,
-` "" when the request is not an upgrade.
+` "" when the request is not an upgrade. Extensions are declined: the reply
+` carries no Sec-WebSocket-Extensions (permessage-deflate is out of scope).
 func web_ws_handshake(HttpRequest(req)) -> str:
     if not web_is_websocket(req): return ""
     if web_header(req, "Sec-WebSocket-Version") != "13":
@@ -1210,9 +1228,11 @@ func web_ws_frame(int(opcode), str(payload), bool(fin = true)) -> str:
     return r + payload
 
 ` Build a masked client frame (for tests and client code).
-func web_ws_client_frame(int(opcode), str(payload), str(mask)) -> str:
+func web_ws_client_frame(int(opcode), str(payload), str(mask), bool(fin = true)) -> str:
     int len = payload.size()
-    str r = web_byte_str(opcode | 0x80)
+    int b0 = opcode
+    if fin: b0 = b0 | 0x80
+    str r = web_byte_str(b0)
     if len < 126:
         r = r + web_byte_str(128 | len)
     else if len <= 65535:
@@ -1261,8 +1281,8 @@ func web_ws_fill(WebSocket*(ws), int(n)) -> bool:
         ws->open = false
     return ws->open
 
-` Read one frame from ws (opcode -1 on close/error/timeout).
-func web_ws_read(WebSocket*(ws)) -> WebSocketFrame:
+` Read one raw frame from ws (opcode -1 on close/error/timeout).
+func web_ws_read_raw(WebSocket*(ws)) -> WebSocketFrame:
     WebSocketFrame f
     if not ws->open: return f
     web_ws_fill(ws, 2)
@@ -1273,6 +1293,39 @@ func web_ws_read(WebSocket*(ws)) -> WebSocketFrame:
     if total < 0: return f
     f = web_ws_parse(ws->pending.substr(0, total))
     ws->pending = ws->pending.substr(total, ws->pending.size() - total)
+    return f
+
+` Read one complete application message from ws (opcode -1 on
+` close/error/timeout). Fragmented text/binary messages are reassembled from
+` continuation frames; control frames (ping/pong/close) are returned as soon
+` as they arrive, even in the middle of a fragmented message.
+func web_ws_read(WebSocket*(ws)) -> WebSocketFrame:
+    WebSocketFrame f
+    while ws->open:
+        f = web_ws_read_raw(ws)
+        if f.opcode < 0: return f
+        if f.opcode == WebSocketFrame::OP_CONT:
+            if ws->frag_opcode < 0:
+                ` continuation without a start frame: protocol error
+                ws->open = false
+                WebSocketFrame bad
+                return bad
+            ws->frag_payload = ws->frag_payload + f.payload
+            if not f.fin: continue
+            f.opcode = ws->frag_opcode
+            f.payload = ws->frag_payload
+            f.fin = true
+            ws->frag_opcode = -1
+            ws->frag_payload = ""
+            return f
+        if f.opcode == WebSocketFrame::OP_TEXT or f.opcode == WebSocketFrame::OP_BINARY:
+            if not f.fin:
+                ws->frag_opcode = f.opcode
+                ws->frag_payload = f.payload
+                continue
+            return f
+        ` control frame: deliver immediately (may interleave a fragment)
+        return f
     return f
 
 ` Send a frame; false when the connection is gone.
@@ -1781,6 +1834,15 @@ func web_h2_peer_streams(ref Http2Conn(c)) -> int:
             n = n + 1
     return n
 
+` Number of server-pushed (even) streams still open, for the peer's
+` SETTINGS_MAX_CONCURRENT_STREAMS (it limits streams the server initiates).
+func web_h2_push_streams(ref Http2Conn(c)) -> int:
+    int n = 0
+    for (int i = 0; i < c.streams.size(); i++):
+        if c.streams[i].id % 2 == 0 and c.streams[i].id > 0 and c.streams[i].open and not c.streams[i].closed:
+            n = n + 1
+    return n
+
 ` Account n received DATA bytes against the connection and stream receive
 ` windows (RFC 9113 section 6.9). A WINDOW_UPDATE restores the full 65535-byte
 ` window once it drops below half, instead of crediting every frame back.
@@ -1836,7 +1898,7 @@ func web_h2_flush(ref Http2Conn(c), int(idx)) -> nothing:
         int n = st.pending.size()
         if n > c.conn_window: n = c.conn_window
         if n > st.send_window: n = st.send_window
-        if n > 16384: n = 16384
+        if n > c.max_frame_size: n = c.max_frame_size
         int flags = 0
         if n == st.pending.size(): flags = Http2Frame::FLAG_END_STREAM
         web_send(c.fd, web_h2_frame(Http2Frame::DATA, flags, st.id, st.pending.substr(0, n)), c.ssl)
@@ -1917,12 +1979,14 @@ func web_hpack_encode_push(ref HpackContext(ctx), str(path), str(authority)) -> 
 
 ` Promise and serve path on a new even stream associated with stream
 ` (RFC 7540 section 8.2). Returns false when push is disabled, the
-` connection's push budget (Server.max_pushes) is spent, the path has no
-` route, or nesting goes deeper than 8. A pushed response runs the same push
-` rules, so pushes can nest.
+` connection's push budget (Server.max_pushes) is spent, the peer's
+` SETTINGS_MAX_CONCURRENT_STREAMS is reached, the path has no route, or
+` nesting goes deeper than 8. A pushed response runs the same push rules, so
+` pushes can nest.
 func web_h2_push(Server*(s), ref Http2Conn(c), int(stream), str(path), int(depth = 0)) -> bool:
     if not c.push_enabled: return false
     if c.pushes >= c.max_pushes: return false
+    if web_h2_push_streams(c) >= c.peer_max_streams: return false
     if depth > 8: return false
     if c.push_id > 2147483646: return false
     HttpRequest preq
@@ -1999,11 +2063,16 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
                     web_hpack_set_limit(c.send_ctx, val)
                 else if sid == 2:
                     c.push_enabled = val != 0
+                else if sid == 3:
+                    c.peer_max_streams = val
                 else if sid == 4:
                     int delta = val - c.initial_window
                     c.initial_window = val
                     for (int i = 0; i < c.streams.size(); i++):
                         c.streams[i].send_window = c.streams[i].send_window + delta
+                else if sid == 5:
+                    ` MAX_FRAME_SIZE: 16384..16777215, anything else is ignored
+                    if val >= 16384 and val <= 16777215: c.max_frame_size = val
                 off = off + 6
             web_send(c.fd, web_h2_frame(Http2Frame::SETTINGS, Http2Frame::FLAG_ACK, 0, ""), c.ssl)
     else if f.type == Http2Frame::PING:
