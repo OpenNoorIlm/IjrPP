@@ -70,6 +70,23 @@ func main() -> int:
     if not near(sdk_exp(1.0), 2.718281828, 0.001): return 14
     if not near(sdk_sqrt(9.0), 3.0, 0.0001): return 15
 
+    ` the elementwise kernels added with the GPU kernel set
+    Tensor ab = d.tensor(0)
+    d.abs(ng, ab)               ` |-1 -2 -3 -4| = 1 2 3 4
+    if not near(ab.get(0), 1.0, 0.0001) or not near(ab.get(3), 4.0, 0.0001): return 28
+    Tensor mx = d.tensor(0)
+    d.max(a, b, mx)             ` max(1 2 3 4, 0 2 4 6) = 1 2 4 6
+    if not near(mx.get(0), 1.0, 0.0001) or not near(mx.get(2), 4.0, 0.0001) or not near(mx.get(3), 6.0, 0.0001): return 29
+    Tensor mn = d.tensor(0)
+    d.min(a, b, mn)             ` min(1 2 3 4, 0 2 4 6) = 0 2 3 4
+    if not near(mn.get(0), 0.0, 0.0001) or not near(mn.get(2), 3.0, 0.0001) or not near(mn.get(3), 4.0, 0.0001): return 30
+    Tensor th = d.tensor(0)
+    d.tanh(a, th)
+    if not near(th.get(0), 0.761594156, 0.0001) or not near(th.get(1), 0.964027580, 0.0001): return 31
+    Tensor sg = d.tensor(0)
+    d.sigmoid(a, sg)
+    if not near(sg.get(0), 0.731058579, 0.0001) or not near(sg.get(1), 0.880797078, 0.0001): return 32
+
     ` switchable modes: the SIMD backend must agree with the scalar CPU one.
     Device sd = Device::open("simd")
     if sd.name() != "simd": return 16

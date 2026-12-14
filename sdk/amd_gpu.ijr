@@ -329,6 +329,7 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     ` kind "vecadd": c[i] = a[i] + b[i]   "relu": c[i] = max(a[i], 0)
     ` kind "scale":  c[i] = s * a[i]      (s = inB[0])
     ` kind "copy":   c[i] = a[i]
+    ` kind "abs"/"max"/"min"/"tanh"/"sigmoid": the elementwise kernels
     ` kind "sum"/"dot": every lane reduces the whole array serially
     `                   (args[0] = n, the total lands in out[0])
     IsaAddr at
@@ -393,6 +394,16 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
         shader = Isa_addlane(at)
     else if kind == "mullane":
         shader = Isa_mullane(at)
+    else if kind == "abs":
+        shader = Isa_absk(at)
+    else if kind == "max":
+        shader = Isa_maxk(at)
+    else if kind == "min":
+        shader = Isa_mink(at)
+    else if kind == "tanh":
+        shader = Isa_tanhk(at)
+    else if kind == "sigmoid":
+        shader = Isa_sigmoidk(at)
     else:
         return Fail()
     for (int i = shader.size(); i < 64; i++):
@@ -766,3 +777,72 @@ func GpuSumT(Tensor(a)) -> float:
     array[int] sargs = [a.size()]
     array[float] c = GpuMap("sum", av, av, sargs)
     return c[0]
+
+` Tensor-level |a| on the GPU.
+func GpuAbsT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("abs", av, av, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level max(a, b) on the GPU.
+func GpuMaxT(Tensor(a), Tensor(b)) -> Tensor:
+    array[float] av
+    array[float] bv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+        bv.push_back(b.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("max", av, bv, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level min(a, b) on the GPU.
+func GpuMinT(Tensor(a), Tensor(b)) -> Tensor:
+    array[float] av
+    array[float] bv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+        bv.push_back(b.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("min", av, bv, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level tanh on the GPU (expanded through the hardware exp).
+func GpuTanhT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("tanh", av, av, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level sigmoid on the GPU (expanded through the hardware exp).
+func GpuSigmoidT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("sigmoid", av, av, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t

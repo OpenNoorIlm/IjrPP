@@ -45,6 +45,16 @@ lib.ijrsdk_relu.argtypes = [PF, PF, ctypes.c_int]
 lib.ijrsdk_relu.restype = ctypes.c_int
 lib.ijrsdk_scale.argtypes = [PF, PF, ctypes.c_int, F]
 lib.ijrsdk_scale.restype = ctypes.c_int
+lib.ijrsdk_abs.argtypes = [PF, PF, ctypes.c_int]
+lib.ijrsdk_abs.restype = ctypes.c_int
+lib.ijrsdk_max.argtypes = [PF, PF, PF, ctypes.c_int]
+lib.ijrsdk_max.restype = ctypes.c_int
+lib.ijrsdk_min.argtypes = [PF, PF, PF, ctypes.c_int]
+lib.ijrsdk_min.restype = ctypes.c_int
+lib.ijrsdk_tanh.argtypes = [PF, PF, ctypes.c_int]
+lib.ijrsdk_tanh.restype = ctypes.c_int
+lib.ijrsdk_sigmoid.argtypes = [PF, PF, ctypes.c_int]
+lib.ijrsdk_sigmoid.restype = ctypes.c_int
 lib.ijrsdk_dot.argtypes = [PF, PF, ctypes.c_int]
 lib.ijrsdk_dot.restype = F
 lib.ijrsdk_sum.argtypes = [PF, ctypes.c_int]
@@ -166,6 +176,46 @@ def scale(a, n, s):
     st = lib.ijrsdk_scale(_fptr(a), c, n, s)
     if st != 0:
         raise RuntimeError("ijrsdk_scale failed: %d" % st)
+    return c
+
+
+def abs(a, n):
+    c = (F * n)()
+    st = lib.ijrsdk_abs(_fptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_abs failed: %d" % st)
+    return c
+
+
+def max(a, b, n):
+    c = (F * n)()
+    st = lib.ijrsdk_max(_fptr(a), _fptr(b), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_max failed: %d" % st)
+    return c
+
+
+def min(a, b, n):
+    c = (F * n)()
+    st = lib.ijrsdk_min(_fptr(a), _fptr(b), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_min failed: %d" % st)
+    return c
+
+
+def tanh(a, n):
+    c = (F * n)()
+    st = lib.ijrsdk_tanh(_fptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_tanh failed: %d" % st)
+    return c
+
+
+def sigmoid(a, n):
+    c = (F * n)()
+    st = lib.ijrsdk_sigmoid(_fptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_sigmoid failed: %d" % st)
     return c
 
 

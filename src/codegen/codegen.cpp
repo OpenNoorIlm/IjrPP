@@ -1640,7 +1640,7 @@ bool isMulIdents(const Expr* e, const std::string& x, const std::string& y) {
 //  Elementwise kernels: c[i] = f(a[i], b[i], s)
 // ============================================================
 
-enum class GpuOp { Copy, Add, Sub, Mul, Div, MulScalar, Relu, Exp, Sqrt, Log, Neg, LaneFloat, AddLane, MulLane, Popc, Clz, Ctz };
+enum class GpuOp { Copy, Add, Sub, Mul, Div, MulScalar, Relu, Exp, Sqrt, Log, Neg, Abs, Max, Min, Tanh, Sigmoid, LaneFloat, AddLane, MulLane, Popc, Clz, Ctz };
 
 struct GpuPlan {
     GpuOp op = GpuOp::Copy;
@@ -1761,6 +1761,36 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
         if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "log")) {
             if (!arrIndex(cl->args[0].get(), x)) return false;
             plan.op = GpuOp::Log;
+            return true;
+        }
+        // abs(a[i]) - the absolute value of each element
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "abs")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Abs;
+            return true;
+        }
+        // tanh(a[i]) / sigmoid(a[i]) - lowered through the hardware exp
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "tanh")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Tanh;
+            return true;
+        }
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "sigmoid")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Sigmoid;
+            return true;
+        }
+        // max(a[i], b[i]) / min(a[i], b[i]) - the larger/smaller of two arrays
+        if (cl->args.size() == 2 && sameIdent(cl->callee.get(), "max")) {
+            if (!arrIndex(cl->args[0].get(), x) || !arrIndex(cl->args[1].get(), y)) return false;
+            plan.op = GpuOp::Max;
+            plan.usesB = true;
+            return true;
+        }
+        if (cl->args.size() == 2 && sameIdent(cl->callee.get(), "min")) {
+            if (!arrIndex(cl->args[0].get(), x) || !arrIndex(cl->args[1].get(), y)) return false;
+            plan.op = GpuOp::Min;
+            plan.usesB = true;
             return true;
         }
         // float($lane) - the lane id as a float
@@ -2168,6 +2198,39 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
             g.emit(0x3FB8AA3B);
             g.emit(0x0A020501, "v_mul_f32 v1, v1, v2");
             g.emit(0x7E024101, "v_exp_f32 v1, v1");
+            break;
+        case GpuOp::Abs:
+            g.emit(0x260202FF, "v_and_b32 v1, 0x7fffffff, v1");   // clear the sign bit
+            g.emit(0x7FFFFFFF);
+            break;
+        case GpuOp::Max: g.emit(0x16020501, "v_max_f32 v1, v1, v2"); break;
+        case GpuOp::Min: g.emit(0x14020501, "v_min_f32 v1, v1, v2"); break;
+        case GpuOp::Tanh:
+            // tanh(x) = 1 - 2/(exp(2x) + 1); the hardware exp is exp2
+            g.emit(0x7E0402F4, "v_mov_b32 v2, 2.0");
+            g.emit(0x0A020501, "v_mul_f32 v1, v1, v2");
+            g.emit(0x7E0402FF, "v_mov_b32 v2, log2(e)");
+            g.emit(0x3FB8AA3B);
+            g.emit(0x0A020501, "v_mul_f32 v1, v1, v2");
+            g.emit(0x7E024101, "v_exp_f32 v1, v1");
+            g.emit(0x7E0402F2, "v_mov_b32 v2, 1.0");
+            g.emit(0x02020501, "v_add_f32 v1, v1, v2");
+            g.emit(0x7E024501, "v_rcp_f32 v1, v1");
+            g.emit(0x7E0402F4, "v_mov_b32 v2, 2.0");
+            g.emit(0x0A020501, "v_mul_f32 v1, v1, v2");
+            g.emit(0x7E0402F2, "v_mov_b32 v2, 1.0");
+            g.emit(0x04020302, "v_sub_f32 v1, v2, v1");
+            break;
+        case GpuOp::Sigmoid:
+            // sigmoid(x) = 1/(1 + exp(-x))
+            g.emit(0x04020280, "v_sub_f32 v1, 0, v1");
+            g.emit(0x7E0402FF, "v_mov_b32 v2, log2(e)");
+            g.emit(0x3FB8AA3B);
+            g.emit(0x0A020501, "v_mul_f32 v1, v1, v2");
+            g.emit(0x7E024101, "v_exp_f32 v1, v1");
+            g.emit(0x7E0402F2, "v_mov_b32 v2, 1.0");
+            g.emit(0x02020501, "v_add_f32 v1, v1, v2");
+            g.emit(0x7E024501, "v_rcp_f32 v1, v1");
             break;
         case GpuOp::MulScalar: g.emit(0x0A020206, "v_mul_f32 v1, s6, v1"); break;
         case GpuOp::Relu: g.emit(0x16020280, "v_max_f32 v1, 0, v1"); break;

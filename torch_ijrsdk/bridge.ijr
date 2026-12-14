@@ -33,6 +33,11 @@ func BridgeDev() -> Device:
     d.gpuSub = GpuSubT
     d.gpuSqrt = GpuSqrtT
     d.gpuLog = GpuLogT
+    d.gpuAbs = GpuAbsT
+    d.gpuMax = GpuMaxT
+    d.gpuMin = GpuMinT
+    d.gpuTanh = GpuTanhT
+    d.gpuSigmoid = GpuSigmoidT
     return d
 
 func BridgeIn(float*(p), int(n)) -> Tensor:
@@ -140,6 +145,41 @@ $export func ijrsdk_scale(float*(a), float*(c), int(n), float(s)) -> int:
     if n < 0: return 1
     Tensor r
     BridgeDev().scale(BridgeIn(a, n), s, r)
+    return BridgeOut(r, c, n)
+
+` c = |a|, n elements.
+$export func ijrsdk_abs(float*(a), float*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor r
+    BridgeDev().abs(BridgeIn(a, n), r)
+    return BridgeOut(r, c, n)
+
+` c = max(a, b), n elements.
+$export func ijrsdk_max(float*(a), float*(b), float*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor r
+    BridgeDev().max(BridgeIn(a, n), BridgeIn(b, n), r)
+    return BridgeOut(r, c, n)
+
+` c = min(a, b), n elements.
+$export func ijrsdk_min(float*(a), float*(b), float*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor r
+    BridgeDev().min(BridgeIn(a, n), BridgeIn(b, n), r)
+    return BridgeOut(r, c, n)
+
+` c = tanh(a), n elements.
+$export func ijrsdk_tanh(float*(a), float*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor r
+    BridgeDev().tanh(BridgeIn(a, n), r)
+    return BridgeOut(r, c, n)
+
+` c = sigmoid(a), n elements.
+$export func ijrsdk_sigmoid(float*(a), float*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor r
+    BridgeDev().sigmoid(BridgeIn(a, n), r)
     return BridgeOut(r, c, n)
 
 ` Dot product of a and b (n elements each).

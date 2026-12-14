@@ -132,6 +132,11 @@ class Device():
     Public func(Tensor) -> Tensor gpuLog = null
     Public func(Tensor) -> Tensor gpuRelu = null
     Public func(Tensor, float) -> Tensor gpuScale = null
+    Public func(Tensor) -> Tensor gpuAbs = null
+    Public func(Tensor, Tensor) -> Tensor gpuMax = null
+    Public func(Tensor, Tensor) -> Tensor gpuMin = null
+    Public func(Tensor) -> Tensor gpuTanh = null
+    Public func(Tensor) -> Tensor gpuSigmoid = null
 
     ` The pure-Ijr CPU backend (always available).
     Public static func cpu() -> Device:
@@ -314,6 +319,71 @@ class Device():
             SimdRelu(a, c)
         else:
             NoGpu(self.backend)
+
+    ` Elementwise |a|, routed to the GPU backend when it has one.
+    Public func abs(child: self, Tensor(a), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuAbs != null:
+                c.copy_from(self.gpuAbs(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_abs(a.get(i)))
+
+    ` Elementwise max(a, b), routed to the GPU backend when it has one.
+    Public func max(child: self, Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuMax != null:
+                c.copy_from(self.gpuMax(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            float x = a.get(i)
+            float y = b.get(i)
+            c.set(i, x > y ? x : y)
+
+    ` Elementwise min(a, b), routed to the GPU backend when it has one.
+    Public func min(child: self, Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuMin != null:
+                c.copy_from(self.gpuMin(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            float x = a.get(i)
+            float y = b.get(i)
+            c.set(i, x < y ? x : y)
+
+    ` Elementwise tanh, routed to the GPU backend when it has one.
+    Public func tanh(child: self, Tensor(a), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuTanh != null:
+                c.copy_from(self.gpuTanh(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            float e = sdk_exp(2.0 * a.get(i))
+            c.set(i, (e - 1.0) / (e + 1.0))
+
+    ` Elementwise sigmoid, routed to the GPU backend when it has one.
+    Public func sigmoid(child: self, Tensor(a), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuSigmoid != null:
+                c.copy_from(self.gpuSigmoid(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, 1.0 / (1.0 + sdk_exp(-a.get(i))))
 
     Public func dot(child: self, Tensor(a), Tensor(b)) -> float:
         if self.backend == "gpu" or self.backend == "hybrid":

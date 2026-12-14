@@ -107,6 +107,36 @@ def main():
     torch.ops.torch_ijrsdk.log(lx).sum().backward()
     if close("log grad", lx.grad, 1.0 / lx.detach()) != 0: return 37
 
+    ab = torch.tensor([-1.5, 0.0, 2.5], requires_grad=True)
+    if close("abs", torch.ops.torch_ijrsdk.abs(ab), torch.abs(ab)) != 0: return 38
+    torch.ops.torch_ijrsdk.abs(ab).sum().backward()
+    if not torch.equal(ab.grad, torch.tensor([-1.0, 0.0, 1.0])): return 39
+
+    mx1 = torch.tensor([1.0, 5.0, -2.0], requires_grad=True)
+    mx2 = torch.tensor([3.0, 2.0, 4.0], requires_grad=True)
+    if close("max", torch.ops.torch_ijrsdk.max(mx1, mx2), torch.maximum(mx1, mx2)) != 0: return 40
+    torch.ops.torch_ijrsdk.max(mx1, mx2).sum().backward()
+    if not torch.equal(mx1.grad, torch.tensor([0.0, 1.0, 0.0])): return 41
+    if not torch.equal(mx2.grad, torch.tensor([1.0, 0.0, 1.0])): return 42
+
+    mn1 = torch.tensor([1.0, 5.0, -2.0], requires_grad=True)
+    mn2 = torch.tensor([3.0, 2.0, 4.0], requires_grad=True)
+    if close("min", torch.ops.torch_ijrsdk.min(mn1, mn2), torch.minimum(mn1, mn2)) != 0: return 43
+    torch.ops.torch_ijrsdk.min(mn1, mn2).sum().backward()
+    if not torch.equal(mn1.grad, torch.tensor([1.0, 0.0, 1.0])): return 44
+    if not torch.equal(mn2.grad, torch.tensor([0.0, 1.0, 0.0])): return 45
+
+    th = torch.tensor([-0.5, 0.0, 1.5], requires_grad=True)
+    if close("tanh", torch.ops.torch_ijrsdk.tanh(th), torch.tanh(th)) != 0: return 46
+    torch.ops.torch_ijrsdk.tanh(th).sum().backward()
+    if close("tanh grad", th.grad, 1 - torch.tanh(th.detach()) ** 2) != 0: return 47
+
+    sg = torch.tensor([-0.5, 0.0, 1.5], requires_grad=True)
+    if close("sigmoid", torch.ops.torch_ijrsdk.sigmoid(sg), torch.sigmoid(sg)) != 0: return 48
+    torch.ops.torch_ijrsdk.sigmoid(sg).sum().backward()
+    want_sg = torch.sigmoid(sg.detach()) * (1 - torch.sigmoid(sg.detach()))
+    if close("sigmoid grad", sg.grad, want_sg) != 0: return 49
+
     # broadcasting: the elementwise ops follow Torch's shape rules
     def bcast_check(op, ref, *shapes):
         got = [torch.randn(sh, requires_grad=True) for sh in shapes]

@@ -223,6 +223,100 @@ class IjrRelu(torch.autograd.Function):
         return g * (y > 0).float()
 
 
+class IjrAbs(torch.autograd.Function):
+    """|x| computed by IjrSDK; backward is g * sign(x)."""
+
+    @staticmethod
+    def forward(ctx, a):
+        _f32(a)
+        import torch_ijrsdk as ti
+        ctx.save_for_backward(a)
+        return _flat(ti.abs(a.contiguous(), a.numel()), a.shape)
+
+    @staticmethod
+    def backward(ctx, g):
+        (a,) = ctx.saved_tensors
+        return g * torch.sign(a)
+
+
+class IjrMax(torch.autograd.Function):
+    """Elementwise maximum computed by IjrSDK; ties split the gradient."""
+
+    @staticmethod
+    def forward(ctx, a, b):
+        _f32(a, b)
+        import torch_ijrsdk as ti
+        a2, b2 = torch.broadcast_tensors(a, b)
+        a2, b2 = a2.contiguous(), b2.contiguous()
+        ctx.shapes = (a.shape, b.shape)
+        ctx.save_for_backward(a2, b2)
+        return _flat(ti.max(a2, b2, a2.numel()), a2.shape)
+
+    @staticmethod
+    def backward(ctx, g):
+        a, b = ctx.saved_tensors
+        half = (a == b).float() * 0.5
+        da = g * ((a > b).float() + half)
+        db = g * ((b > a).float() + half)
+        return _unbcast(da, ctx.shapes[0]), _unbcast(db, ctx.shapes[1])
+
+
+class IjrMin(torch.autograd.Function):
+    """Elementwise minimum computed by IjrSDK; ties split the gradient."""
+
+    @staticmethod
+    def forward(ctx, a, b):
+        _f32(a, b)
+        import torch_ijrsdk as ti
+        a2, b2 = torch.broadcast_tensors(a, b)
+        a2, b2 = a2.contiguous(), b2.contiguous()
+        ctx.shapes = (a.shape, b.shape)
+        ctx.save_for_backward(a2, b2)
+        return _flat(ti.min(a2, b2, a2.numel()), a2.shape)
+
+    @staticmethod
+    def backward(ctx, g):
+        a, b = ctx.saved_tensors
+        half = (a == b).float() * 0.5
+        da = g * ((a < b).float() + half)
+        db = g * ((b < a).float() + half)
+        return _unbcast(da, ctx.shapes[0]), _unbcast(db, ctx.shapes[1])
+
+
+class IjrTanh(torch.autograd.Function):
+    """tanh(x) computed by IjrSDK; backward is g * (1 - out^2)."""
+
+    @staticmethod
+    def forward(ctx, a):
+        _f32(a)
+        import torch_ijrsdk as ti
+        y = _flat(ti.tanh(a.contiguous(), a.numel()), a.shape)
+        ctx.save_for_backward(y)
+        return y
+
+    @staticmethod
+    def backward(ctx, g):
+        (y,) = ctx.saved_tensors
+        return g * (1 - y * y)
+
+
+class IjrSigmoid(torch.autograd.Function):
+    """sigmoid(x) computed by IjrSDK; backward is g * out * (1 - out)."""
+
+    @staticmethod
+    def forward(ctx, a):
+        _f32(a)
+        import torch_ijrsdk as ti
+        y = _flat(ti.sigmoid(a.contiguous(), a.numel()), a.shape)
+        ctx.save_for_backward(y)
+        return y
+
+    @staticmethod
+    def backward(ctx, g):
+        (y,) = ctx.saved_tensors
+        return g * y * (1 - y)
+
+
 class IjrScale(torch.autograd.Function):
     """s * x computed by IjrSDK."""
 
@@ -312,6 +406,11 @@ def register():
     lib.define("sqrt(Tensor a) -> Tensor")
     lib.define("log(Tensor a) -> Tensor")
     lib.define("scale(Tensor a, float s) -> Tensor")
+    lib.define("abs(Tensor a) -> Tensor")
+    lib.define("max(Tensor a, Tensor b) -> Tensor")
+    lib.define("min(Tensor a, Tensor b) -> Tensor")
+    lib.define("tanh(Tensor a) -> Tensor")
+    lib.define("sigmoid(Tensor a) -> Tensor")
     lib.define("dot(Tensor a, Tensor b) -> Tensor")
     lib.define("sum(Tensor a) -> Tensor")
     lib.impl("matmul", IjrMatmul.apply)
@@ -326,6 +425,11 @@ def register():
     lib.impl("sqrt", IjrSqrt.apply)
     lib.impl("log", IjrLog.apply)
     lib.impl("scale", IjrScale.apply)
+    lib.impl("abs", IjrAbs.apply)
+    lib.impl("max", IjrMax.apply)
+    lib.impl("min", IjrMin.apply)
+    lib.impl("tanh", IjrTanh.apply)
+    lib.impl("sigmoid", IjrSigmoid.apply)
     lib.impl("dot", IjrDot.apply)
     lib.impl("sum", IjrSum.apply)
     _registered = lib

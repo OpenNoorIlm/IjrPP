@@ -30,6 +30,11 @@ def main():
     if check("softmax", ti.softmax((F * 2)(0.0, 0.0), 2), [0.5, 0.5]) != 0: return 4
     if abs(ti.dot(a, a, 4) - 30.0) > 0.001: return 5
     if abs(ti.tsum(a, 4) - 10.0) > 0.001: return 6
+    if check("abs", ti.abs((F * 3)(-1.5, 0.0, 2.5), 3), [1.5, 0.0, 2.5]) != 0: return 9
+    if check("max", ti.max(a, b, 4), [1.0, 2.0, 3.0, 4.0]) != 0: return 10
+    if check("min", ti.min(a, b, 4), [1.0, 0.0, 0.0, 1.0]) != 0: return 11
+    if check("tanh", ti.tanh((F * 2)(0.0, 1.0), 2), [0.0, 0.7615942]) != 0: return 12
+    if check("sigmoid", ti.sigmoid((F * 2)(0.0, 1.0), 2), [0.5, 0.7310586]) != 0: return 13
     # the AMD GPU backend, when this machine has the device
     if ti.set_backend(1) == 0:
         try:

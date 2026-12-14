@@ -65,6 +65,11 @@ loss.backward()
 | `sqrt(a)` | IjrSDK | `g / (2 * out)` |
 | `log(a)` | IjrSDK | `g / a` |
 | `scale(a, s)` | IjrSDK | `s * g` |
+| `abs(a)` | IjrSDK | `g * sign(a)` |
+| `max(a, b)` | IjrSDK | mask (ties split) |
+| `min(a, b)` | IjrSDK | mask (ties split) |
+| `tanh(a)` | IjrSDK | `g * (1 - out^2)` |
+| `sigmoid(a)` | IjrSDK | `g * out * (1 - out)` |
 | `softmax(a)` | IjrSDK | in Torch |
 | `dot(a, b)` | IjrSDK | `g*b`, `g*a` |
 | `sum(a)` | IjrSDK | broadcast `g` |

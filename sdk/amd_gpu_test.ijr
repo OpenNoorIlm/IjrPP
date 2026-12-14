@@ -199,6 +199,38 @@ func main() -> int:
     if Check("clz", GpuMap("clz", iv, b, noargs, 0), wantClz) != 0: return 14
     if Check("ctz", GpuMap("ctz", iv, b, noargs, 0), wantCtz) != 0: return 15
 
+    ` abs / max / min: the new elementwise kernels
+    array[float] mix
+    array[float] wantAbs
+    for (int i = 0; i < 64; i++):
+        mix.push_back(float(i) - 32.0)
+        wantAbs.push_back(i < 32 ? 32.0 - float(i) : float(i) - 32.0)
+    if Check("abs", GpuMap("abs", mix, b, noargs, 0), wantAbs) != 0: return 40
+    array[float] wantMax
+    array[float] wantMin
+    for (int i = 0; i < 64; i++):
+        wantMax.push_back(a[i] > b[i] ? a[i] : b[i])
+        wantMin.push_back(a[i] < b[i] ? a[i] : b[i])
+    if Check("max", GpuMap("max", a, b, noargs, 0), wantMax) != 0: return 41
+    if Check("min", GpuMap("min", a, b, noargs, 0), wantMin) != 0: return 42
+
+    ` tanh / sigmoid: gfx90c has no v_tanh_f32 - the shader expands them
+    ` through the hardware exp (compare with a tolerance)
+    array[float] gotTanh = GpuMap("tanh", mix, mix, noargs, 0)
+    array[float] gotSig = GpuMap("sigmoid", mix, mix, noargs, 0)
+    if gotTanh.size() < 64 or gotSig.size() < 64: return 43
+    for (int i = 0; i < 64; i++):
+        float e2 = exp(2.0 * mix[i])
+        float wantT = (e2 - 1.0) / (e2 + 1.0)
+        float wantS = 1.0 / (1.0 + exp(-mix[i]))
+        float dT = gotTanh[i] - wantT
+        if dT < 0.0: dT = -dT
+        float dS = gotSig[i] - wantS
+        if dS < 0.0: dS = -dS
+        if dT > 0.005 or dS > 0.005:
+            printl("tanh/sigmoid mismatch at ", i, ": ", gotTanh[i], " / ", gotSig[i], " != ", wantT, " / ", wantS)
+            return 44
+
     ` ---- zero-copy inputs (GEM userptr) ----
     ` Page-aligned caller memory: the driver pins these pages instead of
     ` copying them into the SDK's GEM buffers.
@@ -242,5 +274,5 @@ func main() -> int:
     munmap(pa, 4096)
     munmap(pb, 4096)
 
-    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic, userptr)")
+    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic, abs, max, min, tanh, sigmoid, userptr)")
     return 0
