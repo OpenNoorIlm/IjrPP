@@ -74,12 +74,14 @@ loss.backward()
 | `dot(a, b)` | IjrSDK | `g*b`, `g*a` |
 | `sum(a)` | IjrSDK | broadcast `g` |
 
-`matmul`, `vecadd`, `mul`, `sub`, `div`, `sqrt` and `exp` accept float32
-and float64 tensors (float64 dispatches to the `*_f64` bridge entry points,
-which run the double-precision CPU kernels); a mix of the two dtypes is
-refused. The other ops take float32 only. Any other dtype raises
-`TypeError` (the bridge ABI is typed `float*`/`double*`, so silently
-reinterpreting bytes is never done).
+Every op accepts float32 and float16/bfloat16 tensors. The half dtypes are
+computed in float32 (convert, run the f32 kernel, convert back) and autograd
+keeps the original dtype for saved tensors and gradients. `matmul`, `vecadd`,
+`mul`, `sub`, `div`, `sqrt` and `exp` also accept float64 (dispatched to the
+`*_f64` bridge entry points, which run the double-precision CPU kernels), as
+do the other ops with an f64 export; `tanh`/`sigmoid` have no f64 kernel. A
+mix of dtypes is refused. Any other dtype raises `TypeError` (the bridge ABI
+is typed `float*`/`double*`, so silently reinterpreting bytes is never done).
 
 ## Demos
 
@@ -88,6 +90,8 @@ python -m torch_ijrsdk.train_demo          # XOR MLP, CPU
 python -m torch_ijrsdk.train_demo --gpu    # the same compute on the AMD GPU
 python -m torch_ijrsdk.adam_demo           # Adam written with the ops
 python -m torch_ijrsdk.adam_demo --gpu     # the optimizer on the AMD GPU
+python -m torch_ijrsdk.attention_demo      # attention fwd+bwd, checked vs aten
+python -m torch_ijrsdk.attention_demo --device ijrsdk   # same on the device
 ```
 
 The SDK kernels behind the ops are pure Ijr++ (`sdk/`), lowered to GCN ISA

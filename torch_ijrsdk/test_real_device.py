@@ -154,6 +154,16 @@ def test_views():
     close("view value", v.cpu(), src.t())
     close("contiguous of view", v.contiguous().cpu(), src.t().contiguous())
 
+    # a view of a slice keeps the slice's storage offset (as_strided with no
+    # explicit offset must preserve it, like ATen)
+    src3 = torch.arange(24, dtype=torch.float32).reshape(2, 3, 4)
+    big = src3.to("ijrsdk")
+    sl = big[1]
+    check("slice offset", sl.storage_offset() == 12)
+    check("transpose of a slice keeps the offset", sl.t().storage_offset() == 12)
+    close("transpose of a slice", sl.t().cpu(), src3[1].t())
+    close("slice matmul", (sl @ sl.t()).cpu(), src3[1] @ src3[1].t())
+
 
 def test_fallback_views():
     # aten::view is a backend op: it has no composite kernel, so it goes
@@ -363,6 +373,79 @@ def test_float64():
     close("f64 autograd", xd.grad.cpu(), xc.grad, tol=1e-10)
 
 
+def test_half_dtypes():
+    # float16/bfloat16 have no IjrSDK kernels of their own: the device runs
+    # the float32 ones and converts around them.  Values, routing and the
+    # autograd dtype must all survive.
+    for dt, tol in ((torch.float16, 0.005), (torch.bfloat16, 0.02)):
+        a = torch.randn(3, 4)
+        b = torch.randn(4, 2)
+        ah, bh = a.to(dt), b.to(dt)
+        ad, bd = ah.to("ijrsdk"), bh.to("ijrsdk")
+        check("%s on device" % dt,
+              ad.device.type == "ijrsdk" and ad.dtype == dt)
+
+        rd.ROUTE_LOG = []
+        c = ad @ bd
+        routes = list(rd.ROUTE_LOG)
+        rd.ROUTE_LOG = None
+        check("%s matmul routed through IjrSDK, got %r" % (dt, routes),
+              "matmul" in routes)
+        check("%s matmul dtype" % dt, c.dtype == dt)
+        close("%s matmul" % dt, c.cpu().float(), ah.float() @ bh.float(), tol)
+
+        rd.ROUTE_LOG = []
+        add = ad + ad
+        routes = list(rd.ROUTE_LOG)
+        rd.ROUTE_LOG = None
+        check("%s add routed through IjrSDK, got %r" % (dt, routes),
+              "vecadd" in routes)
+        for name, got, want in [
+            ("add", add, ah.float() + ah.float()),
+            ("mul", ad * ad, ah.float() * ah.float()),
+            ("relu", ad.relu(), torch.relu(ah).float()),
+            ("exp", ad.exp(), torch.exp(ah).float()),
+            ("neg", -ad, -ah.float()),
+            ("abs", ad.abs(), ah.float().abs()),
+            ("tanh", ad.tanh(), torch.tanh(ah).float()),
+        ]:
+            check("%s %s dtype" % (dt, name), got.dtype == dt)
+            close("%s %s" % (dt, name), got.cpu().float(), want, tol)
+
+        rd.ROUTE_LOG = []
+        s = ad.sum()
+        routes = list(rd.ROUTE_LOG)
+        rd.ROUTE_LOG = None
+        check("%s sum routed through IjrSDK, got %r" % (dt, routes),
+              "sum" in routes)
+        check("%s sum dtype" % dt, s.dtype == dt)
+        close("%s sum" % dt, s.cpu().float(), ah.float().sum(), tol)
+
+        v = torch.randn(5).to(dt).to("ijrsdk")
+        sm = torch.softmax(v, 0)
+        check("%s softmax dtype" % dt, sm.dtype == dt)
+        close("%s softmax" % dt, sm.cpu().float(),
+              torch.softmax(v.cpu().float(), 0), tol)
+        d = torch.dot(v, v)
+        check("%s dot dtype" % dt, d.dtype == dt)
+        close("%s dot" % dt, d.cpu().float(),
+              torch.dot(v.cpu().float(), v.cpu().float()), tol)
+
+        # autograd: same graph on the device and on cpu, gradients in dt
+        x = torch.randn(3, 4)
+        y = torch.randn(4, 3)
+        xd = x.to(dt).to("ijrsdk").requires_grad_(True)
+        yd = y.to(dt).to("ijrsdk").requires_grad_(True)
+        (xd @ yd).sum().backward()
+        xc = x.to(dt).float().requires_grad_(True)
+        yc = y.to(dt).float().requires_grad_(True)
+        (xc @ yc).sum().backward()
+        check("%s grad dtype" % dt,
+              xd.grad.dtype == dt and yd.grad.dtype == dt)
+        close("%s matmul grad x" % dt, xd.grad.cpu().float(), xc.grad, tol)
+        close("%s matmul grad y" % dt, yd.grad.cpu().float(), yc.grad, tol)
+
+
 def test_gpu_backend():
     if not os.path.exists("/dev/dri"):
         print("skip test_gpu_backend (no /dev/dri)")
@@ -437,8 +520,8 @@ def main():
     tests = [test_creation, test_fill, test_ijrsdk_matmul, test_ijrsdk_add,
              test_autograd, test_cpu_roundtrip, test_views,
              test_fallback_views, test_copy_from_and_resize, test_resize,
-             test_device_rng, test_float64, test_aten_coverage,
-             test_gpu_backend]
+             test_device_rng, test_float64, test_half_dtypes,
+             test_aten_coverage, test_gpu_backend]
     for test in tests:
         test()
         print("ok  %s" % test.__name__)

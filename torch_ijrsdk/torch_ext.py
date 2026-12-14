@@ -9,28 +9,42 @@ torch_vulkan uses Vulkan tensors and torch_xla uses XLA devices.
 import torch
 
 
+# The half dtypes have no IjrSDK kernels of their own: they are computed by
+# converting to float32, running the f32 kernel and converting the result
+# back.  Autograd stays in the original dtype (every saved tensor and every
+# gradient is f16/bf16; the conversion happens only around the kernel).
+_LOWP = (torch.float16, torch.bfloat16)
+_FLOAT_DTYPES = (torch.float32, torch.float64) + _LOWP
+
+
 def _f32(*ts):
-    """Ops without an f64 kernel speak float32 only - refuse anything else
-    instead of reinterpreting the bytes of another dtype."""
+    """Ops without an f64 kernel speak float32 (or a half dtype computed in
+    float32) - refuse anything else instead of reinterpreting its bytes."""
     for t in ts:
-        if t.dtype != torch.float32:
-            raise TypeError("torch_ijrsdk op is float32 only, got %s" % t.dtype)
+        if t.dtype not in (torch.float32,) + _LOWP:
+            raise TypeError("torch_ijrsdk op is float32/float16/bfloat16 only, got %s" % t.dtype)
 
 
 def _dtype(*ts):
-    """The common dtype of the f32/f64-capable bridge inputs.
+    """The common dtype of the bridge inputs.
 
-    The bridge speaks float32 and float64; anything else - and a mix of the
-    two - is refused instead of reinterpreting the bytes of another dtype."""
+    The bridge speaks float32 and float64.  float16/bfloat16 are accepted and
+    computed in float32; any other dtype - and a mix of dtypes - is refused
+    instead of reinterpreting the bytes of another dtype."""
     dt = None
     for t in ts:
-        if t.dtype not in (torch.float32, torch.float64):
-            raise TypeError("torch_ijrsdk ops are float32/float64 only, got %s" % t.dtype)
+        if t.dtype not in _FLOAT_DTYPES:
+            raise TypeError("torch_ijrsdk ops are floating point only, got %s" % t.dtype)
         if dt is None:
             dt = t.dtype
         elif t.dtype != dt:
             raise TypeError("torch_ijrsdk ops need one dtype, got %s and %s" % (dt, t.dtype))
     return dt
+
+
+def _work(dt):
+    """The dtype the IjrSDK kernel runs in for an input of dtype ``dt``."""
+    return torch.float32 if dt in _LOWP else dt
 
 
 def _unbcast(g, shape):
@@ -54,13 +68,17 @@ def _flat(c, shape, dtype=torch.float32):
 def _matmul_raw(a, b, rows, inner, cols):
     import torch_ijrsdk as ti
     dt = _dtype(a, b)
-    if dt == torch.float64:
+    w = _work(dt)
+    # the bridge reads flat contiguous buffers: a transposed operand must be
+    # materialized first
+    a, b = a.to(w).contiguous(), b.to(w).contiguous()
+    if w == torch.float64:
         c = ti.matmul64(a, b, rows, inner, cols)
     else:
         c = ti.matmul(a, b, rows, inner, cols)
-    out = torch.empty((rows, cols), dtype=dt)
-    out.copy_(torch.frombuffer(c, dtype=dt).reshape(rows, cols))
-    return out
+    out = torch.empty((rows, cols), dtype=w)
+    out.copy_(torch.frombuffer(c, dtype=w).reshape(rows, cols))
+    return out.to(dt)
 
 
 class IjrMatmul(torch.autograd.Function):
@@ -95,11 +113,13 @@ class IjrVecadd(torch.autograd.Function):
         ctx.shapes = (a.shape, b.shape)
         a2, b2 = torch.broadcast_tensors(a, b)
         a2, b2 = a2.contiguous(), b2.contiguous()
-        if dt == torch.float64:
+        w = _work(dt)
+        a2, b2 = a2.to(w), b2.to(w)
+        if w == torch.float64:
             c = ti.vecadd64(a2, b2, a2.numel())
         else:
             c = ti.vecadd(a2, b2, a2.numel())
-        return _flat(c, a2.shape, dt)
+        return _flat(c, a2.shape, w).to(dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -117,11 +137,13 @@ class IjrMul(torch.autograd.Function):
         a2, b2 = a2.contiguous(), b2.contiguous()
         ctx.shapes = (a.shape, b.shape)
         ctx.save_for_backward(a2, b2)
-        if dt == torch.float64:
-            c = ti.mul64(a2, b2, a2.numel())
+        w = _work(dt)
+        aw, bw = a2.to(w), b2.to(w)
+        if w == torch.float64:
+            c = ti.mul64(aw, bw, aw.numel())
         else:
-            c = ti.mul(a2, b2, a2.numel())
-        return _flat(c, a2.shape, dt)
+            c = ti.mul(aw, bw, aw.numel())
+        return _flat(c, a2.shape, w).to(dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -143,11 +165,13 @@ class IjrDiv(torch.autograd.Function):
         a2, b2 = a2.contiguous(), b2.contiguous()
         ctx.shapes = (a.shape, b.shape)
         ctx.save_for_backward(a2, b2)
-        if dt == torch.float64:
-            c = ti.div64(a2, b2, a2.numel())
+        w = _work(dt)
+        aw, bw = a2.to(w), b2.to(w)
+        if w == torch.float64:
+            c = ti.div64(aw, bw, aw.numel())
         else:
-            c = ti.div(a2, b2, a2.numel())
-        return _flat(c, a2.shape, dt)
+            c = ti.div(aw, bw, aw.numel())
+        return _flat(c, a2.shape, w).to(dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -165,11 +189,13 @@ class IjrSub(torch.autograd.Function):
         ctx.shapes = (a.shape, b.shape)
         a2, b2 = torch.broadcast_tensors(a, b)
         a2, b2 = a2.contiguous(), b2.contiguous()
-        if dt == torch.float64:
-            c = ti.sub64(a2, b2, a2.numel())
+        w = _work(dt)
+        aw, bw = a2.to(w), b2.to(w)
+        if w == torch.float64:
+            c = ti.sub64(aw, bw, aw.numel())
         else:
-            c = ti.sub(a2, b2, a2.numel())
-        return _flat(c, a2.shape, dt)
+            c = ti.sub(aw, bw, aw.numel())
+        return _flat(c, a2.shape, w).to(dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -183,11 +209,13 @@ class IjrSqrt(torch.autograd.Function):
     def forward(ctx, a):
         dt = _dtype(a)
         import torch_ijrsdk as ti
-        if dt == torch.float64:
-            c = ti.sqrt64(a.contiguous(), a.numel())
+        w = _work(dt)
+        aw = a.to(w).contiguous()
+        if w == torch.float64:
+            c = ti.sqrt64(aw, aw.numel())
         else:
-            c = ti.sqrt(a.contiguous(), a.numel())
-        y = _flat(c, a.shape, dt)
+            c = ti.sqrt(aw, aw.numel())
+        y = _flat(c, a.shape, w).to(dt)
         ctx.save_for_backward(y)
         return y
 
@@ -205,11 +233,13 @@ class IjrLog(torch.autograd.Function):
         dt = _dtype(a)
         import torch_ijrsdk as ti
         ctx.save_for_backward(a)
-        if dt == torch.float64:
-            c = ti.log64(a.contiguous(), a.numel())
+        w = _work(dt)
+        aw = a.to(w).contiguous()
+        if w == torch.float64:
+            c = ti.log64(aw, aw.numel())
         else:
-            c = ti.log(a.contiguous(), a.numel())
-        return _flat(c, a.shape, dt)
+            c = ti.log(aw, aw.numel())
+        return _flat(c, a.shape, w).to(dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -224,11 +254,13 @@ class IjrNeg(torch.autograd.Function):
     def forward(ctx, a):
         dt = _dtype(a)
         import torch_ijrsdk as ti
-        if dt == torch.float64:
-            c = ti.neg64(a.contiguous(), a.numel())
+        w = _work(dt)
+        aw = a.to(w).contiguous()
+        if w == torch.float64:
+            c = ti.neg64(aw, aw.numel())
         else:
-            c = ti.neg(a.contiguous(), a.numel())
-        return _flat(c, a.shape, dt)
+            c = ti.neg(aw, aw.numel())
+        return _flat(c, a.shape, w).to(dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -242,11 +274,13 @@ class IjrExp(torch.autograd.Function):
     def forward(ctx, a):
         dt = _dtype(a)
         import torch_ijrsdk as ti
-        if dt == torch.float64:
-            c = ti.exp64(a.contiguous(), a.numel())
+        w = _work(dt)
+        aw = a.to(w).contiguous()
+        if w == torch.float64:
+            c = ti.exp64(aw, aw.numel())
         else:
-            c = ti.exp(a.contiguous(), a.numel())
-        y = _flat(c, a.shape, dt)
+            c = ti.exp(aw, aw.numel())
+        y = _flat(c, a.shape, w).to(dt)
         ctx.save_for_backward(y)
         return y
 
@@ -263,11 +297,13 @@ class IjrRelu(torch.autograd.Function):
     def forward(ctx, a):
         dt = _dtype(a)
         import torch_ijrsdk as ti
-        if dt == torch.float64:
-            c = ti.relu64(a.contiguous(), a.numel())
+        w = _work(dt)
+        aw = a.to(w).contiguous()
+        if w == torch.float64:
+            c = ti.relu64(aw, aw.numel())
         else:
-            c = ti.relu(a.contiguous(), a.numel())
-        y = _flat(c, a.shape, dt)
+            c = ti.relu(aw, aw.numel())
+        y = _flat(c, a.shape, w).to(dt)
         ctx.save_for_backward(y)
         return y
 
@@ -285,11 +321,13 @@ class IjrAbs(torch.autograd.Function):
         dt = _dtype(a)
         import torch_ijrsdk as ti
         ctx.save_for_backward(a)
-        if dt == torch.float64:
-            c = ti.abs64(a.contiguous(), a.numel())
+        w = _work(dt)
+        aw = a.to(w).contiguous()
+        if w == torch.float64:
+            c = ti.abs64(aw, aw.numel())
         else:
-            c = ti.abs(a.contiguous(), a.numel())
-        return _flat(c, a.shape, dt)
+            c = ti.abs(aw, aw.numel())
+        return _flat(c, a.shape, w).to(dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -308,11 +346,13 @@ class IjrMax(torch.autograd.Function):
         a2, b2 = a2.contiguous(), b2.contiguous()
         ctx.shapes = (a.shape, b.shape)
         ctx.save_for_backward(a2, b2)
-        if dt == torch.float64:
-            c = ti.max64(a2, b2, a2.numel())
+        w = _work(dt)
+        aw, bw = a2.to(w), b2.to(w)
+        if w == torch.float64:
+            c = ti.max64(aw, bw, aw.numel())
         else:
-            c = ti.max(a2, b2, a2.numel())
-        return _flat(c, a2.shape, dt)
+            c = ti.max(aw, bw, aw.numel())
+        return _flat(c, a2.shape, w).to(dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -334,11 +374,13 @@ class IjrMin(torch.autograd.Function):
         a2, b2 = a2.contiguous(), b2.contiguous()
         ctx.shapes = (a.shape, b.shape)
         ctx.save_for_backward(a2, b2)
-        if dt == torch.float64:
-            c = ti.min64(a2, b2, a2.numel())
+        w = _work(dt)
+        aw, bw = a2.to(w), b2.to(w)
+        if w == torch.float64:
+            c = ti.min64(aw, bw, aw.numel())
         else:
-            c = ti.min(a2, b2, a2.numel())
-        return _flat(c, a2.shape, dt)
+            c = ti.min(aw, bw, aw.numel())
+        return _flat(c, a2.shape, w).to(dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -355,8 +397,10 @@ class IjrTanh(torch.autograd.Function):
     @staticmethod
     def forward(ctx, a):
         _f32(a)
+        dt = _dtype(a)
         import torch_ijrsdk as ti
-        y = _flat(ti.tanh(a.contiguous(), a.numel()), a.shape)
+        y = _flat(ti.tanh(a.to(torch.float32).contiguous(), a.numel()),
+                  a.shape).to(dt)
         ctx.save_for_backward(y)
         return y
 
@@ -372,8 +416,10 @@ class IjrSigmoid(torch.autograd.Function):
     @staticmethod
     def forward(ctx, a):
         _f32(a)
+        dt = _dtype(a)
         import torch_ijrsdk as ti
-        y = _flat(ti.sigmoid(a.contiguous(), a.numel()), a.shape)
+        y = _flat(ti.sigmoid(a.to(torch.float32).contiguous(), a.numel()),
+                  a.shape).to(dt)
         ctx.save_for_backward(y)
         return y
 
@@ -390,12 +436,14 @@ class IjrScale(torch.autograd.Function):
     def forward(ctx, a, s):
         dt = _dtype(a)
         import torch_ijrsdk as ti
-        if dt == torch.float64:
-            c = ti.scale64(a.contiguous(), a.numel(), float(s))
+        w = _work(dt)
+        aw = a.to(w).contiguous()
+        if w == torch.float64:
+            c = ti.scale64(aw, aw.numel(), float(s))
         else:
-            c = ti.scale(a.contiguous(), a.numel(), float(s))
+            c = ti.scale(aw, aw.numel(), float(s))
         ctx.s = float(s)
-        return _flat(c, a.shape, dt)
+        return _flat(c, a.shape, w).to(dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -409,12 +457,14 @@ class IjrSoftmax(torch.autograd.Function):
     def forward(ctx, a):
         dt = _dtype(a)
         import torch_ijrsdk as ti
-        n = a.numel()
-        if dt == torch.float64:
-            c = ti.softmax64(a.contiguous(), n)
+        w = _work(dt)
+        aw = a.to(w).contiguous()
+        n = aw.numel()
+        if w == torch.float64:
+            c = ti.softmax64(aw, n)
         else:
-            c = ti.softmax(a.contiguous(), n)
-        y = _flat(c, a.shape, dt)
+            c = ti.softmax(aw, n)
+        y = _flat(c, a.shape, w).to(dt)
         ctx.save_for_backward(y)
         return y
 
@@ -433,10 +483,12 @@ class IjrDot(torch.autograd.Function):
         dt = _dtype(a, b)
         import torch_ijrsdk as ti
         ctx.save_for_backward(a, b)
-        if dt == torch.float64:
-            value = ti.dot64(a.contiguous(), b.contiguous(), a.numel())
+        w = _work(dt)
+        aw, bw = a.to(w).contiguous(), b.to(w).contiguous()
+        if w == torch.float64:
+            value = ti.dot64(aw, bw, aw.numel())
         else:
-            value = ti.dot(a.contiguous(), b.contiguous(), a.numel())
+            value = ti.dot(aw, bw, aw.numel())
         return torch.tensor(value, dtype=dt)
 
     @staticmethod
@@ -453,10 +505,12 @@ class IjrSum(torch.autograd.Function):
         dt = _dtype(a)
         import torch_ijrsdk as ti
         ctx.input_shape = a.shape
-        if dt == torch.float64:
-            value = ti.tsum64(a.contiguous(), a.numel())
+        w = _work(dt)
+        aw = a.to(w).contiguous()
+        if w == torch.float64:
+            value = ti.tsum64(aw, aw.numel())
         else:
-            value = ti.tsum(a.contiguous(), a.numel())
+            value = ti.tsum(aw, aw.numel())
         return torch.tensor(value, dtype=dt)
 
     @staticmethod

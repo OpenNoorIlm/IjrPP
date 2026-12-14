@@ -453,6 +453,13 @@ kernel-test: ijr-compile
 	echo "$$out" | grep -q "global_store_dword"; \
 	echo "$$out" | grep -q "s_endpgm"; \
 	echo "KERNEL LOWERING OK"
+# Attention forward/backward through torch_ijrsdk ops, checked against aten;
+# then the same model on the ijrsdk device.
+torch-attention-demo: torchsdk-bridge
+	@set -e; $(TORCH_PY) -m torch_ijrsdk.attention_demo; \
+	$(TORCH_PY) -m torch_ijrsdk.attention_demo --device ijrsdk; \
+	echo "TORCH ATTENTION DEMO OK"
+
 torch-real-device-test: torchsdk-bridge
 	@set -e; $(TORCH_PY) -m torch_ijrsdk.test_real_device; \
 	echo "TORCH REAL DEVICE OK"

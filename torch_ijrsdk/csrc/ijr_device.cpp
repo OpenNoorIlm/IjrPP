@@ -333,8 +333,10 @@ at::Tensor as_strided(
   auto storage = self.unsafeGetTensorImpl()->storage();
   auto result = at::detail::make_tensor<at::TensorImpl>(
       std::move(storage), self.key_set(), self.dtype());
+  // like ATen: a missing storage_offset means "keep the input's", not zero -
+  // t() and friends rely on that for views of a sliced tensor
   result.unsafeGetTensorImpl()->set_sizes_and_strides(
-      size, stride, storage_offset);
+      size, stride, storage_offset.value_or(self.sym_storage_offset()));
   return result;
 }
 

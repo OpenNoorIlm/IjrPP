@@ -20,8 +20,9 @@ Tensor wrapper subclass, it registers an actual backend for
 On the Python side it renames PrivateUse1 to ``ijrsdk``, registers the
 ``torch.ijrsdk`` device module, routes the IjrSDK-backed aten ops
 (``mm``, ``add``, ``mul``, ...) to the kernels in ``libijrsdk.so`` (the same
-ones ``torch_ijrsdk.torch_ext`` wraps) - float32 and, where the bridge exports
-them (ABI 2), float64 - and installs a fallback that runs any other aten op
+ones ``torch_ijrsdk.torch_ext`` wraps) - float32, float64 where the bridge
+exports it and float16/bfloat16 computed in float32 - and installs a fallback
+that runs any other aten op
 through a CPU alias of the device memory while the device has no native
 kernels of its own.
 
@@ -194,10 +195,36 @@ def _status(status, name):
         raise RuntimeError("ijrsdk %s failed with status %d" % (name, status))
 
 
+# bridge entry point name -> ctypes function, resolved once
+_FNS = {}
+
+
+def _fn(name):
+    f = _FNS.get(name)
+    if f is None:
+        f = _FNS[name] = getattr(_ijr().lib, name)
+    return f
+
+
 def _ptr(t):
-    """A typed pointer for the bridge: float* for f32, double* for f64."""
-    ti = _ijr()
-    return ctypes.cast(t.data_ptr(), ti.PD if t.dtype == torch.float64 else ti.PF)
+    """The address of ``t``'s data for the bridge.
+
+    The C ABI takes pointers, and its ctypes argtypes are ``c_void_p``, so the
+    integer address is passed straight through - no ``ctypes.cast`` object per
+    operand (that was the largest per-op cost in the Python kernel).
+    """
+    return t.data_ptr()
+
+
+# The dtypes the IjrSDK bridge can compute.  float16/bfloat16 have no kernels
+# of their own: they run through the float32 ones with a cast on each side.
+_LOWP = (torch.float16, torch.bfloat16)
+_FLOAT_DTYPES = (torch.float32, torch.float64) + _LOWP
+
+
+def _work_dtype(dtype):
+    """The dtype the IjrSDK kernel runs in for an input of ``dtype``."""
+    return torch.float32 if dtype in _LOWP else dtype
 
 
 def _cpu_alias(t):
@@ -216,6 +243,19 @@ def _cpu_alias(t):
     flat = torch.frombuffer(buf, dtype=t.dtype,
                             count=nbytes // t.element_size())
     return flat.as_strided(t.size(), t.stride(), t.storage_offset())
+
+
+def _cast(t, dtype):
+    """Cast a device tensor through its cpu alias (no dispatch recursion).
+
+    Used to feed half tensors to the float32 IjrSDK kernels and to convert
+    their results back; it is a no-op when the dtype already matches.
+    """
+    if t.dtype == dtype:
+        return t
+    out = torch.empty_like(t, dtype=dtype)
+    _cpu_alias(out).copy_(_cpu_alias(t))
+    return out
 
 
 def _move_to_device(y):
@@ -320,12 +360,18 @@ _F64_UNARY = {"ijrsdk_sqrt", "ijrsdk_exp", "ijrsdk_neg", "ijrsdk_log",
 
 
 def _same_float_dtype(*ts):
-    dtypes = {t.dtype for t in ts}
-    return len(dtypes) == 1 and dtypes.pop() in (torch.float32, torch.float64)
+    dt = ts[0].dtype
+    if dt not in _FLOAT_DTYPES:
+        return False
+    return all(t.dtype == dt for t in ts)
 
 
 def _bridge(func, dtype):
-    """The bridge entry point for ``func`` at ``dtype``, or None."""
+    """The bridge entry point for ``func`` at ``dtype``, or None.
+
+    f64 uses the ``*_f64`` exports where they exist; f32 and the half dtypes
+    (computed in f32) use the f32 entry point.
+    """
     if dtype == torch.float64:
         return func + "_f64" if func in _F64_BINARY | _F64_UNARY else None
     return func
@@ -334,16 +380,15 @@ def _bridge(func, dtype):
 def _mm_impl(aten_op, a, b):
     if _same_float_dtype(a, b) and a.dim() == 2 and b.dim() == 2 \
             and a.shape[1] == b.shape[0]:
-        a, b = a.contiguous(), b.contiguous()
-        out = torch.empty((a.shape[0], b.shape[1]), dtype=a.dtype,
-                          device=a.device)
-        func = "ijrsdk_matmul_f64" if a.dtype == torch.float64 \
-            else "ijrsdk_matmul"
-        _status(getattr(_ijr().lib, func)(_ptr(a), _ptr(b), _ptr(out),
-                                         a.shape[0], a.shape[1], b.shape[1]),
-                "matmul")
+        dt = a.dtype
+        w = _work_dtype(dt)
+        a, b = _cast(a.contiguous(), w), _cast(b.contiguous(), w)
+        out = torch.empty((a.shape[0], b.shape[1]), dtype=w, device=a.device)
+        func = "ijrsdk_matmul_f64" if w == torch.float64 else "ijrsdk_matmul"
+        _status(_fn(func)(_ptr(a), _ptr(b), _ptr(out),
+                          a.shape[0], a.shape[1], b.shape[1]), "matmul")
         _log("matmul")
-        return out
+        return _cast(out, dt)
     return _generic(aten_op, (a, b), {})
 
 
@@ -354,15 +399,16 @@ def _mm(a, b):
 def _mv(a, b):
     if _same_float_dtype(a, b) and a.dim() == 2 and b.dim() == 1 \
             and a.shape[1] == b.shape[0]:
-        a, b = a.contiguous(), b.contiguous()
-        out = torch.empty(a.shape[0], dtype=a.dtype, device=a.device)
-        func = "ijrsdk_matmul_f64" if a.dtype == torch.float64 \
-            else "ijrsdk_matmul"
+        dt = a.dtype
+        w = _work_dtype(dt)
+        a, b = _cast(a.contiguous(), w), _cast(b.contiguous(), w)
+        out = torch.empty(a.shape[0], dtype=w, device=a.device)
+        func = "ijrsdk_matmul_f64" if w == torch.float64 else "ijrsdk_matmul"
         # a (N, M) @ b (M,) is the N x 1 matmul, whose output is contiguous
-        _status(getattr(_ijr().lib, func)(_ptr(a), _ptr(b), _ptr(out),
-                                         a.shape[0], a.shape[1], 1), "matmul")
+        _status(_fn(func)(_ptr(a), _ptr(b), _ptr(out),
+                          a.shape[0], a.shape[1], 1), "matmul")
         _log("matmul")
-        return out
+        return _cast(out, dt)
     return _generic(torch.ops.aten.mv.default, (a, b), {})
 
 
@@ -372,13 +418,16 @@ def _binary(name, func, aten):
                 and _same_float_dtype(a, b)):
             bridge = _bridge(func, a.dtype)
             if bridge is not None:
-                a2, b2 = torch.broadcast_tensors(a, b)
-                a2, b2 = a2.contiguous(), b2.contiguous()
+                dt = a.dtype
+                w = _work_dtype(dt)
+                if a.shape != b.shape:   # broadcast_tensors is not free
+                    a, b = torch.broadcast_tensors(a, b)
+                a2, b2 = _cast(a.contiguous(), w), _cast(b.contiguous(), w)
                 out = torch.empty_like(a2)
-                _status(getattr(_ijr().lib, bridge)(
+                _status(_fn(bridge)(
                     _ptr(a2), _ptr(b2), _ptr(out), a2.numel()), name)
                 _log(name)
-                return out
+                return _cast(out, dt)
         return _generic(aten, (a, b) + args, dict(kwargs))
     return impl
 
@@ -388,12 +437,13 @@ def _unary(name, func, aten):
         if isinstance(a, torch.Tensor) and _same_float_dtype(a):
             bridge = _bridge(func, a.dtype)
             if bridge is not None:
-                a = a.contiguous()
+                dt = a.dtype
+                a = _cast(a.contiguous(), _work_dtype(dt))
                 out = torch.empty_like(a)
-                _status(getattr(_ijr().lib, bridge)(
+                _status(_fn(bridge)(
                     _ptr(a), _ptr(out), a.numel()), name)
                 _log(name)
-                return out
+                return _cast(out, dt)
         return _generic(aten, (a,), {})
     return impl
 
@@ -424,10 +474,11 @@ def _mul(a, b):
 def _sum(a, dtype=None):
     if _same_float_dtype(a) and (dtype is None or dtype == a.dtype) \
             and a.numel() > 0:
-        a = a.contiguous()
+        dt = a.dtype
+        a = _cast(a.contiguous(), _work_dtype(dt))
         func = "ijrsdk_sum_f64" if a.dtype == torch.float64 else "ijrsdk_sum"
-        value = getattr(_ijr().lib, func)(_ptr(a), a.numel())
-        out = torch.empty((), dtype=a.dtype, device=a.device)
+        value = _fn(func)(_ptr(a), a.numel())
+        out = torch.empty((), dtype=dt, device=a.device)
         _cpu_alias(out)[()] = value
         _log("sum")
         return out
@@ -437,24 +488,27 @@ def _sum(a, dtype=None):
 def _softmax(a, dim, half_to_float=False):
     if (not half_to_float and _same_float_dtype(a) and a.dim() == 1
             and dim in (0, -1) and a.numel() > 0):
-        a = a.contiguous()
+        dt = a.dtype
+        a = _cast(a.contiguous(), _work_dtype(dt))
         out = torch.empty_like(a)
         func = "ijrsdk_softmax_f64" if a.dtype == torch.float64 \
             else "ijrsdk_softmax"
-        _status(getattr(_ijr().lib, func)(_ptr(a), _ptr(out), a.numel()),
+        _status(_fn(func)(_ptr(a), _ptr(out), a.numel()),
                 "softmax")
         _log("softmax")
-        return out
+        return _cast(out, dt)
     return _generic(torch.ops.aten._softmax.default, (a, dim, half_to_float), {})
 
 
 def _dot(a, b):
     if _same_float_dtype(a, b) and a.dim() == 1 and b.dim() == 1 \
             and a.numel() == b.numel() and a.numel() > 0:
-        a, b = a.contiguous(), b.contiguous()
-        func = "ijrsdk_dot_f64" if a.dtype == torch.float64 else "ijrsdk_dot"
-        value = getattr(_ijr().lib, func)(_ptr(a), _ptr(b), a.numel())
-        out = torch.empty((), dtype=a.dtype, device=a.device)
+        dt = a.dtype
+        w = _work_dtype(dt)
+        a, b = _cast(a.contiguous(), w), _cast(b.contiguous(), w)
+        func = "ijrsdk_dot_f64" if w == torch.float64 else "ijrsdk_dot"
+        value = _fn(func)(_ptr(a), _ptr(b), a.numel())
+        out = torch.empty((), dtype=dt, device=a.device)
         _cpu_alias(out)[()] = value
         _log("dot")
         return out
@@ -489,13 +543,15 @@ def _mul_scalar(a, other):
     """aten::mul.Scalar - the aten spelling of torch_ijrsdk.scale."""
     if (isinstance(a, torch.Tensor) and isinstance(other, (int, float))
             and not isinstance(other, bool) and _same_float_dtype(a)):
-        a = a.contiguous()
+        dt = a.dtype
+        w = _work_dtype(dt)
+        a = _cast(a.contiguous(), w)
         out = torch.empty_like(a)
-        func = "ijrsdk_scale_f64" if a.dtype == torch.float64 else "ijrsdk_scale"
-        _status(getattr(_ijr().lib, func)(_ptr(a), _ptr(out), a.numel(),
-                                         float(other)), "scale")
+        func = "ijrsdk_scale_f64" if w == torch.float64 else "ijrsdk_scale"
+        _status(_fn(func)(_ptr(a), _ptr(out), a.numel(), float(other)),
+                "scale")
         _log("scale")
-        return out
+        return _cast(out, dt)
     return _generic(torch.ops.aten.mul.Scalar, (a, other), {})
 
 

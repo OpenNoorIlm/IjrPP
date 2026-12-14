@@ -215,9 +215,45 @@ def main():
     if close("matmul f64 grad a", x64.grad, xr.grad, T, T) != 0: return 58
     if close("matmul f64 grad b", y64.grad, yr.grad, T, T) != 0: return 59
 
-    # only float32/float64 are accepted - never reinterpret another dtype
+    # float16/bfloat16 run through the float32 kernels; values and gradients
+    # keep the input dtype
+    for dt, tol in ((torch.float16, 0.005), (torch.bfloat16, 0.02)):
+        ah = torch.tensor([[1.0, 2.0], [3.0, 4.0]], dtype=dt)
+        bh = torch.tensor([[0.5, -1.0], [2.0, 0.25]], dtype=dt)
+        mh = torch.ops.torch_ijrsdk.matmul(ah, bh)
+        if mh.dtype != dt: return 72
+        if close("matmul %s" % dt, mh.float(), ah.float() @ bh.float(), tol, 0.05) != 0: return 73
+        vh = torch.ops.torch_ijrsdk.vecadd(ah, bh)
+        if vh.dtype != dt: return 74
+        if close("vecadd %s" % dt, vh.float(), ah.float() + bh.float(), tol, 0.05) != 0: return 75
+        smh = torch.ops.torch_ijrsdk.softmax(ah.flatten())
+        if smh.dtype != dt: return 76
+        if close("softmax %s" % dt, smh.float(), torch.softmax(ah.flatten().float(), 0), tol, 0.05) != 0: return 77
+        th = torch.ops.torch_ijrsdk.tanh(ah.flatten())
+        if th.dtype != dt: return 78
+        if close("tanh %s" % dt, th.float(), torch.tanh(ah.flatten().float()), tol, 0.05) != 0: return 79
+        suh = torch.ops.torch_ijrsdk.sum(ah)
+        if suh.dtype != dt: return 80
+        if close("sum %s" % dt, suh.float(), ah.float().sum(), tol, 0.05) != 0: return 81
+
+        xh = torch.tensor([[1.0, 2.0], [3.0, 4.0]], dtype=dt, requires_grad=True)
+        yh = torch.tensor([[0.5, -1.0], [2.0, 0.25]], dtype=dt, requires_grad=True)
+        torch.ops.torch_ijrsdk.matmul(xh, yh).sum().backward()
+        xr = xh.detach().clone().float().requires_grad_(True)
+        yr = yh.detach().clone().float().requires_grad_(True)
+        (xr @ yr).sum().backward()
+        if xh.grad.dtype != dt or yh.grad.dtype != dt: return 82
+        if close("matmul %s grad a" % dt, xh.grad.float(), xr.grad, tol, 0.05) != 0: return 83
+        if close("matmul %s grad b" % dt, yh.grad.float(), yr.grad, tol, 0.05) != 0: return 84
+        eh = torch.tensor([0.0, 1.0, -1.0], dtype=dt, requires_grad=True)
+        torch.ops.torch_ijrsdk.exp(eh).sum().backward()
+        if eh.grad.dtype != dt: return 85
+        if close("exp %s grad" % dt, eh.grad.float(),
+                 torch.exp(eh.detach().float()), tol, 0.05) != 0: return 86
+
+    # non-floating dtypes are still refused - never reinterpret their bytes
     try:
-        torch.ops.torch_ijrsdk.vecadd(torch.ones(3, dtype=torch.float16), torch.ones(3, dtype=torch.float16))
+        torch.ops.torch_ijrsdk.vecadd(torch.ones(3, dtype=torch.int64), torch.ones(3, dtype=torch.int64))
         return 31
     except TypeError:
         pass

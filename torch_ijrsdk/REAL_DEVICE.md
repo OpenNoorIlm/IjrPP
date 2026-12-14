@@ -14,6 +14,7 @@ that layer, plus a Python module that wires it up.
 | `real_device.py` | loads the extension (`torch.utils.cpp_extension.load`), renames PrivateUse1 to `ijrsdk`, registers `torch.ijrsdk`, registers the IjrSDK-backed aten kernels and a generic fallback |
 | `test_real_device.py` | the test (`make torch-real-device-test`) |
 | `bench_real_device.py` | device vs cpu timings (`python -m torch_ijrsdk.bench_real_device`) |
+| `attention_demo.py` | attention forward/backward through the op sets, checked against aten (`make torch-attention-demo`) |
 
 ## What the C++ layer registers
 
@@ -36,8 +37,10 @@ that layer, plus a Python module that wires it up.
   per-device and independent of the CPU one.
 * **Kernels**: `empty.memory_format` and `empty_strided` (via
   `at::detail::empty_generic_symint` / `empty_strided_symint_generic`),
-  `as_strided` (views share storage), `_copy_from` (cpu <-> device copies,
-  which `clone`, `copy_`, `.to()` and `.cpu()` funnel into) and `resize_`
+  `as_strided` (views share storage; a missing `storage_offset` keeps the
+  input's, like ATen, so views of a slice stay correct), `_copy_from`
+  (cpu <-> device copies, which `clone`, `copy_`, `.to()` and `.cpu()` funnel
+  into) and `resize_`
   (reallocates through the device allocator; same-shape calls keep strides
   like ATen).
 
@@ -95,6 +98,14 @@ exactly like float32 ones.  `Device64` has no f64 tanh/sigmoid kernels, so
 those two stay float32-only in the bridge; float64 tensors still work for them
 through the generic fallback.
 
+`float16` and `bfloat16` are supported too: IjrSDK has no half kernels, so the
+kernel converts the operands to float32, runs the f32 entry point and converts
+the result back (the same in `torch_ext`).  The dtype is preserved end to end
+- including autograd, which saves the original half tensors and returns half
+gradients - and every op above is routed this way; the generic fallback also
+handles half tensors (ATen has half CPU kernels).  The extra cast costs two
+copies per op, so half precision is about convenience and memory, not speed.
+
 The kernels write straight into the device tensor's memory (the pointers go to
 `libijrsdk.so`), and autograd is the normal PyTorch autograd above them - the
 backward graph redispatches into the same kernels.
@@ -127,6 +138,8 @@ ok  test_device_rng      # device generator: seed, state round-trip, independenc
                          #   from CPU RNG, explicit torch.Generator(device="ijrsdk")
 ok  test_float64         # every bridge op with an f64 export routed to *_f64
                          #   (ROUTE_LOG), correct values, f64 autograd
+ok  test_half_dtypes     # float16/bfloat16: routed through the f32 kernels,
+                         #   dtype kept for values, sums and autograd grads
 ok  test_aten_coverage   # every op the extension exports is mapped to an aten
                          #   kernel that has a PrivateUse1 implementation
 ok  test_gpu_backend     # IjrSDK gpu backend: matmul/elementwise/softmax values
@@ -141,22 +154,26 @@ all work.
 
 ## Performance (honest numbers)
 
-`python -m torch_ijrsdk.bench_real_device`, best of 10 after warmup, on this
-machine (AMD Ryzen laptop with its AMD GPU, torch 2.15 CPU build).  `device`
-is the ijrsdk device, timed with both IjrSDK backends:
+`python -m torch_ijrsdk.bench_real_device`, best of 10 after warmup (best of
+200 for the 1k rows), on this machine (AMD Ryzen laptop with its AMD GPU,
+torch 2.15 CPU build).  `device` is the ijrsdk device, timed with both IjrSDK
+backends:
 
 | op | cpu | device (IjrSDK cpu) | device (IjrSDK gpu) |
 | --- | --- | --- | --- |
-| matmul f32 256x256 | 0.292 ms | 40.847 ms | 41.256 ms |
-| matmul f64 128x128 | 0.113 ms | 5.614 ms | 5.594 ms |
-| add f32 256k | 0.032 ms | 7.624 ms | 7.876 ms |
-| mul f32 256k | 0.042 ms | 4.912 ms | 5.087 ms |
-| relu f32 256k | 0.029 ms | 4.658 ms | 4.666 ms |
-| exp f32 256k | 0.188 ms | 28.108 ms | 28.333 ms |
-| add f64 64k | 0.039 ms | 3.652 ms | 3.548 ms |
+| matmul f32 256x256 | 0.258 ms | 40.418 ms | 39.955 ms |
+| matmul f64 128x128 | 0.117 ms | 5.319 ms | 5.289 ms |
+| add f32 256k | 0.036 ms | 7.605 ms | 7.658 ms |
+| mul f32 256k | 0.036 ms | 4.995 ms | 4.965 ms |
+| relu f32 256k | 0.027 ms | 4.582 ms | 4.664 ms |
+| exp f32 256k | 0.186 ms | 27.278 ms | 27.544 ms |
+| add f32 1k | 0.005 ms | 0.024 ms | 0.024 ms |
+| relu f32 1k | 0.005 ms | 0.020 ms | 0.020 ms |
+| add f64 64k | 0.031 ms | 3.429 ms | 3.460 ms |
 
-The device path is 20-180x slower than ATen's vectorized CPU kernels, and the
-GPU backend does not change that yet.
+The device path is 45-210x slower than ATen's vectorized CPU kernels for the
+large rows (the 1k rows are only ~5x: there the fixed dispatch cost dominates
+on both sides), and the GPU backend does not change that yet.
 
 ### What the GPU backend can actually compute
 
@@ -183,10 +200,41 @@ loop in matmul, larger session buffers - not a torch-layer change.
 
 ### What was optimized
 
-The bridge no longer rebuilds `Tensor` objects element by element for the GPU
-path: it dispatches straight from the caller's buffers with
-`GpuMapUserptr` (zero-copy GEM userptr when page aligned, one `memcpy`
-otherwise).  Measured before/after with the same script (at sizes that the
+**The torch layer (this round).**  Profiling the routed path first: a direct
+bridge call and the full aten op were timed on the same buffers, and for the
+large rows they are the same number - add 256k 7.42 ms bridge vs 7.60 ms op,
+matmul 256x256 39.80 vs 39.85 - i.e. >97% of the time is inside libijrsdk,
+which is why the table above did not move.  What *was* left in the Python
+kernel showed up on small tensors, and two things dominated it:
+
+* `ctypes.cast(data_ptr, PF/PD)` for every operand: ~2.3 us each, three per
+  binary op.  The bridge's ctypes argtypes are now `c_void_p`, so the integer
+  `data_ptr()` is passed straight in (ctypes arrays still convert too);
+* `torch.broadcast_tensors(a, b)` on every binary op even when the shapes
+  were already equal: ~4.6 us.  It now only runs when they differ.
+
+The bridge functions are also resolved once instead of per call.  Best of
+1000 single-op timings with the same script before/after (the machine has
+~10% run-to-run noise, so the after numbers are the conservative second run):
+
+| op | before | after |
+| --- | --- | --- |
+| add f32 16 | 31.9 us | 19.8 us |
+| add f32 256 | 33.4 us | 21.0 us |
+| add f32 1k | 38.2 us | 25.4 us |
+| add f32 4k | 51.5 us | 38.6 us |
+| relu f32 1k | 25.2 us | 19.9 us |
+
+That is a 25-35% cut of the per-op cost for small tensors; the large rows are
+unchanged because they are the SDK's scalar kernels.  What is still left in
+the torch layer is PyTorch's own Python-kernel dispatch (~15-20 us per op
+before any of our code runs) - removing it needs the hot kernels written in
+C++, not more Python.
+
+**The bridge (previous round).**  The bridge no longer rebuilds `Tensor`
+objects element by element for the GPU path: it dispatches straight from the
+caller's buffers with `GpuMapUserptr` (zero-copy GEM userptr when page
+aligned, one `memcpy` otherwise).  Measured before/after with the same script (at sizes that the
 GPU only partially computes, so these are path timings, not speedups of a
 correct result): matmul 256x256 12.1 -> 9.3 ms, add 256k 18.2 -> 8.6 ms,
 mul 256k 18.9 -> 8.5 ms, relu 256k 9.3 -> 5.6 ms, exp 256k 8.7 -> 4.7 ms.
@@ -195,8 +243,9 @@ are the correct ones (CPU kernels outside the envelope).
 
 Page-aligning the allocator for userptr pinning was tried and rejected: the
 submit fails (EPERM) and the pinned path measured slower (4.2 ms vs 0.14 ms
-for a 64k add).  Python dispatch overhead is negligible (~0.1 ms of a
-9-50 ms op), so there was nothing to win there.
+for a 64k add).  For the large ops Python dispatch overhead is negligible
+(~0.1 ms of a 9-50 ms op); it only matters for small tensors, which is what
+the torch-layer work above addresses.
 
 ## Fallback view aliasing - exact behaviour
 
@@ -231,7 +280,14 @@ runs the CPU kernel.  When converting results back:
   CPU-alias fallback and the host-side RNG engine also stop being possible
   then.
 * **A native kernel set.**  Unregistered aten ops go through the CPU-alias
-  fallback (correct values, but it copies).
+  fallback (correct values, but it copies).  The registered kernels are still
+  Python functions, so every op pays PyTorch's Python-kernel dispatch
+  (~15-20 us) before our code runs; moving the hot ones into the C++
+  extension is the next torch-layer win.
+* **Native half kernels.**  float16/bfloat16 run as convert-to-f32, kernel,
+  convert-back.  Values are at least as accurate as ATen's half kernels (the
+  accumulation is f32) but not bit-identical, and the two casts per op cost
+  time and a temporary.
 * **f64 acceleration.**  The bridge's `*_f64` entry points run on the CPU
   `Device64` kernels (IjrSDK's AMD backend for f64 is being brought up
   separately), so double tensors are correct but not GPU-accelerated.
