@@ -400,6 +400,45 @@ func H2PushClient(int(port), int(mode)) -> int:
     close(fd)
     return 0
 
+` Generate a throwaway self-signed certificate into dir; 0 on success.
+func MakeCert(str(dir)) -> int:
+    str cmd = "mkdir -p " + dir
+    if system(cmd.c_str()) != 0: return -1
+    cmd = "openssl req -x509 -newkey rsa:2048 -keyout " + dir + "/key.pem -out " + dir + "/cert.pem -days 1 -nodes -subj /CN=localhost 2>/dev/null"
+    if system(cmd.c_str()) != 0: return -1
+    return 0
+
+` One HTTPS GET: returns the raw response ("" on failure).
+func HttpsGet(int(port), str(path)) -> str:
+    int fd = Connect(port)
+    if fd < 0: return ""
+    SSL_CTX* ctx = SSL_CTX_new(TLS_client_method())
+    if ctx == null:
+        close(fd)
+        return ""
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, null)
+    SSL* ssl = SSL_new(ctx)
+    SSL_set_fd(ssl, fd)
+    if SSL_connect(ssl) <= 0:
+        SSL_free(ssl)
+        SSL_CTX_free(ctx)
+        close(fd)
+        return ""
+    str req = "GET " + path + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+    SSL_write(ssl, req.c_str(), req.size())
+    char* buf = malloc(8192)
+    str resp = ""
+    int n = SSL_read(ssl, buf, 8192)
+    while n > 0:
+        resp.append(buf, n)
+        n = SSL_read(ssl, buf, 8192)
+    free(buf)
+    SSL_shutdown(ssl)
+    SSL_free(ssl)
+    SSL_CTX_free(ctx)
+    close(fd)
+    return resp
+
 func main() -> int:
     ` ---- request parsing from a raw string ----
     str raw = "POST /submit?name=ijr HTTP/1.1\r\nHost: localhost\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello"
@@ -861,6 +900,26 @@ func main() -> int:
     if h2u0 != 0: return h2u0
     if h2u2 != 0: return h2u2
     if h2srv.requests != 15: return 172
+
+    ` ---- end to end 5: HTTPS (TLS via OpenSSL) ----
+    if MakeCert("/tmp/ijr_web_tls") != 0: return 251
+    Server tsrv
+    tsrv.cert = "/tmp/ijr_web_tls/cert.pem"
+    tsrv.key = "/tmp/ijr_web_tls/key.pem"
+    int bound5 = -1
+    for (int p = 8230; p < 8260; p++):
+        tsrv.port = p
+        if web_bind(&tsrv) == 0:
+            bound5 = p
+            break
+    if bound5 < 0: return 252
+    web_route(tsrv.router, "GET", "/", HandleHome)
+    $thread tls_thread = web_run(&tsrv)
+    str tresp = HttpsGet(tsrv.port, "/")
+    web_stop(&tsrv)
+    $join tls_thread
+    if web_find(tresp, "HTTP/1.1 200 OK") != 0: return 253
+    if web_find(tresp, "home") < 0: return 254
 
     printl("web ok")
     return 0

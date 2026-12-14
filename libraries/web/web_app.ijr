@@ -1,6 +1,8 @@
 ` web_app.ijr - a tiny demo for ijr::web. Build and run:
-`   ./ijr-compile libraries/web/web_app.ijr -o /tmp/web_app && /tmp/web_app
+`   ./ijr-compile libraries/web/web_app.ijr -o /tmp/web_app \
+`       --link -lssl --link -lcrypto && /tmp/web_app
 `   /tmp/web_app 9000        ` any port, 8080 by default
+` (TLS: set srv.cert / srv.key to PEM files before web_bind, then use https.)
 ` then, from another terminal:
 `   curl http://127.0.0.1:8080/
 `   curl http://127.0.0.1:8080/json

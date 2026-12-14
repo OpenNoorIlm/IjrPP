@@ -207,7 +207,9 @@ libraries-test: ijr-compile
 	@set -e; \
 	for f in libraries/*/*_test.ijr; do \
 	  echo "=== $$f"; \
-	  ./ijr-compile "$$f" -o /tmp/ijr_libtest >/dev/null; \
+	  extra=""; \
+	  case "$$f" in libraries/web/*) extra="--link -lssl --link -lcrypto";; esac; \
+	  ./ijr-compile "$$f" -o /tmp/ijr_libtest $$extra >/dev/null; \
 	  /tmp/ijr_libtest; \
 	done; \
 	echo "LIBRARIES OK"

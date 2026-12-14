@@ -45,6 +45,11 @@
 `   (PUSH_PROMISE) and serves on even streams when the client allows push
 `   (SETTINGS_ENABLE_PUSH). PING, GOAWAY, CONTINUATION and RST_STREAM are
 `   handled.
+`   TLS: set Server.cert and Server.key (PEM files) and web_bind builds an
+`   OpenSSL context; accepted connections are wrapped with SSL_accept and all
+`   reads/writes go through SSL_read/SSL_write (HTTP/1.1, HTTP/2 and
+`   WebSocket alike). No ALPN is negotiated, so an h2 client over TLS must
+`   speak h2 directly (Server.h2).
 `   Connections are persistent (keep-alive) by default: each accepted socket
 `   serves requests until the peer closes, asks for Connection: close, or
 `   goes idle for Server.timeout_ms (SO_RCVTIMEO), so a stalled client can
@@ -53,9 +58,10 @@
 `   and the thread can be joined - a clean shutdown without signals.
 `
 ` Limits
-`   - HTTP/1.1 and h2c (cleartext, prior knowledge) only; no TLS/ALPN (out
-`     of scope: it needs a TLS stack). HTTP/2 needs Server.h2 - there is no
-`     Upgrade: h2c dance.
+`   - TLS is OpenSSL-based (link -lssl -lcrypto) and needs Server.cert/key.
+`     There is no ALPN, so HTTP/2 over TLS is prior-knowledge only, and the
+`     framework sets no client verification. HTTP/2 needs Server.h2 - there
+`     is no Upgrade: h2c dance.
 `   - HTTP/2 is minimal: one PUSH_PROMISE + response per registered push
 `     route (no nested pushes), strict highest-effective-weight sending (no
 `     weighted round-robin), no MAX_CONCURRENT_STREAMS, and received DATA is
@@ -80,6 +86,8 @@
 ` The C headers are `include`d rather than `import c::... <h>`: a library's
 ` C imports are not re-emitted when another program imports it, while
 ` include lines are merged, so this keeps ijr::web self-contained.
+` Programs using ijr::web must link OpenSSL:
+`   ijr-compile app.ijr --link -lssl --link -lcrypto
 include <sys/socket.h>
 include <sys/time.h>
 include <netinet/in.h>
@@ -89,6 +97,8 @@ include <stdlib.h>
 include <vector>
 include <thread>
 include <poll.h>
+include <openssl/ssl.h>
+include <openssl/err.h>
 
 ` ---- HTTP data ----
 
@@ -146,6 +156,9 @@ class Server():
     Public int timeout_ms = 5000
     Public int workers = 1
     Public bool h2 = false
+    Public str cert = ""
+    Public str key = ""
+    Public SSL_CTX* tls_ctx = null
 
 ` One HTTP/2 frame (type -1 on EOF/error). Static members are the frame
 ` types and flags of RFC 9113.
@@ -201,6 +214,7 @@ class HpackContext():
 ` streams and the next server-push stream id (even, starts at 2).
 class Http2Conn():
     Public int fd = -1
+    Public SSL* ssl = null
     Public int conn_window = 65535
     Public int initial_window = 65535
     Public int push_id = 2
@@ -227,6 +241,7 @@ class WebSocket():
     Public int fd = -1
     Public bool open = false
     Public str pending = ""
+    Public SSL* ssl = null
 
 ` ---- small string helpers (self-contained, no other Ijr modules) ----
 
@@ -796,16 +811,14 @@ func web_request_end(str(buf)) -> int:
 ` Read one request from fd, keeping leftover bytes in pending for the next
 ` request on the same connection. Returns a request with ok == false on
 ` EOF, timeout or a truncated/garbled message.
-func web_read_request(int(fd), ref str(pending)) -> HttpRequest:
-    char* buf = malloc(4096)
+func web_read_request(int(fd), ref str(pending), ssl: SSL* = null) -> HttpRequest:
     int end = web_request_end(pending)
     while end < 0:
-        int n = recv(fd, buf, 4096, 0)
-        if n <= 0: break
-        pending.append(buf, n)
+        str got = web_recv_str(fd, 4096, ssl)
+        if got.size() == 0: break
+        pending = pending + got
         if pending.size() > 1048576: break
         end = web_request_end(pending)
-    free(buf)
     if end < 0:
         HttpRequest bad = web_parse_request(pending)
         bad.ok = false
@@ -932,14 +945,34 @@ func web_format_response(HttpResponse(r)) -> str:
 func web_format_head(HttpResponse(r)) -> str:
     return web_format_headers(r)
 
-` Write all of payload to fd. Returns the number of bytes sent.
-func web_send(int(fd), str(payload)) -> int:
+` Write all of payload to the connection (TLS via SSL_write when ssl is
+` set). Returns the number of bytes sent.
+func web_send(int(fd), str(payload), ssl: SSL* = null) -> int:
     int sent = 0
     while sent < payload.size():
-        int n = send(fd, payload.substr(sent, payload.size() - sent).c_str(), payload.size() - sent, MSG_NOSIGNAL)
+        int n = 0
+        if ssl != null:
+            n = SSL_write(ssl, payload.substr(sent, payload.size() - sent).c_str(), payload.size() - sent)
+        else:
+            n = send(fd, payload.substr(sent, payload.size() - sent).c_str(), payload.size() - sent, MSG_NOSIGNAL)
         if n <= 0: break
         sent = sent + n
     return sent
+
+` Read up to n bytes from the connection (TLS via SSL_read when ssl is
+` set). Returns "" on EOF/error/timeout.
+func web_recv_str(int(fd), int(n), ssl: SSL* = null) -> str:
+    if n <= 0: return ""
+    char* buf = malloc(n + 1)
+    int got = 0
+    if ssl != null:
+        got = SSL_read(ssl, buf, n)
+    else:
+        got = recv(fd, buf, n, 0)
+    str r = ""
+    if got > 0: r.append(buf, got)
+    free(buf)
+    return r
 
 ` ---- routing ----
 
@@ -1187,13 +1220,11 @@ func web_ws_fill(WebSocket*(ws), int(n)) -> bool:
     if ws->pending.size() >= n: return true
     int want = n - ws->pending.size()
     if want > 4096: want = 4096
-    char* buf = malloc(4096)
-    int got = recv(ws->fd, buf, want, 0)
-    if got > 0:
-        ws->pending.append(buf, got)
+    str got = web_recv_str(ws->fd, want, ws->ssl)
+    if got.size() > 0:
+        ws->pending = ws->pending + got
     else:
         ws->open = false
-    free(buf)
     return ws->open
 
 ` Read one frame from ws (opcode -1 on close/error/timeout).
@@ -1213,7 +1244,7 @@ func web_ws_read(WebSocket*(ws)) -> WebSocketFrame:
 ` Send a frame; false when the connection is gone.
 func web_ws_send(WebSocket*(ws), int(opcode), str(payload)) -> bool:
     if not ws->open: return false
-    if web_send(ws->fd, web_ws_frame(opcode, payload)) <= 0:
+    if web_send(ws->fd, web_ws_frame(opcode, payload), ws->ssl) <= 0:
         ws->open = false
         return false
     return true
@@ -1225,15 +1256,16 @@ func web_ws_send_text(WebSocket*(ws), str(msg)) -> bool:
 ` Send a close frame (code 1000 by default) and close the socket.
 func web_ws_close(WebSocket*(ws), int(code = 1000)) -> nothing:
     if ws->open:
-        web_send(ws->fd, web_ws_frame(WebSocketFrame::OP_CLOSE, web_byte_str((code >> 8) & 255) + web_byte_str(code & 255)))
+        web_send(ws->fd, web_ws_frame(WebSocketFrame::OP_CLOSE, web_byte_str((code >> 8) & 255) + web_byte_str(code & 255)), ws->ssl)
         ws->open = false
     if ws->fd >= 0:
+        if ws->ssl != null: SSL_shutdown(ws->ssl)
         close(ws->fd)
         ws->fd = -1
 
 ` Run the ws route matching req on fd. Returns true when it consumed the
 ` connection (the socket is closed by the time it returns true).
-func web_ws_serve(ref Router(router), int(fd), HttpRequest(req), ref str(pending)) -> bool:
+func web_ws_serve(ref Router(router), int(fd), HttpRequest(req), ref str(pending), ssl: SSL* = null) -> bool:
     if not web_is_websocket(req): return false
     int idx = web_ws_find(router, req.path)
     if idx < 0: return false
@@ -1246,6 +1278,7 @@ func web_ws_serve(ref Router(router), int(fd), HttpRequest(req), ref str(pending
     ws.fd = fd
     ws.open = true
     ws.pending = pending
+    ws.ssl = ssl
     pending = ""
     router.ws_routes[idx].handler(&ws, req)
     if ws.open:
@@ -1254,17 +1287,15 @@ func web_ws_serve(ref Router(router), int(fd), HttpRequest(req), ref str(pending
 
 ` ---- HTTP/2 framing (RFC 9113) ----
 
-` Read exactly n bytes from fd (shorter on EOF/error/timeout).
-func web_recv_exact(int(fd), int(n)) -> str:
+` Read exactly n bytes from the connection (shorter on EOF/error/timeout).
+func web_recv_exact(int(fd), int(n), ssl: SSL* = null) -> str:
     str r = ""
-    char* buf = malloc(4096)
     while r.size() < n:
         int want = n - r.size()
         if want > 4096: want = 4096
-        int got = recv(fd, buf, want, 0)
-        if got <= 0: break
-        r.append(buf, got)
-    free(buf)
+        str got = web_recv_str(fd, want, ssl)
+        if got.size() == 0: break
+        r = r + got
     return r
 
 ` One HTTP/2 frame: 9-byte header (length, type, flags, stream) + payload.
@@ -1294,15 +1325,15 @@ func web_h2_parse(str(raw)) -> Http2Frame:
     return f
 
 ` Read one frame from fd (type -1 on EOF/error).
-func web_h2_read_frame(int(fd)) -> Http2Frame:
+func web_h2_read_frame(int(fd), ssl: SSL* = null) -> Http2Frame:
     Http2Frame f
-    str h = web_recv_exact(fd, 9)
+    str h = web_recv_exact(fd, 9, ssl)
     if h.size() != 9: return f
     int len = web_byte_at(h, 0) * 65536 + web_byte_at(h, 1) * 256 + web_byte_at(h, 2)
     f.type = web_byte_at(h, 3)
     f.flags = web_byte_at(h, 4)
     f.stream = (web_byte_at(h, 5) & 127) * 16777216 + web_byte_at(h, 6) * 65536 + web_byte_at(h, 7) * 256 + web_byte_at(h, 8)
-    f.payload = web_recv_exact(fd, len)
+    f.payload = web_recv_exact(fd, len, ssl)
     if f.payload.size() != len: f.type = -1
     return f
 
@@ -1683,12 +1714,12 @@ func web_h2_request(str(block)) -> HttpRequest:
 
 ` Send response headers (END_STREAM when head or no body) and return the
 ` body bytes still to send (flow-controlled by the caller).
-func web_h2_respond(int(fd), int(stream), HttpResponse(resp), bool(head), ref HpackContext(enc)) -> str:
+func web_h2_respond(int(fd), int(stream), HttpResponse(resp), bool(head), ref HpackContext(enc), ssl: SSL* = null) -> str:
     web_header_set(resp, "Content-Length", str(resp.body.size()))
     str block = web_hpack_encode_response_ctx(enc, resp)
     int flags = Http2Frame::FLAG_END_HEADERS
     if head or resp.body.size() == 0: flags = flags | Http2Frame::FLAG_END_STREAM
-    web_send(fd, web_h2_frame(Http2Frame::HEADERS, flags, stream, block))
+    web_send(fd, web_h2_frame(Http2Frame::HEADERS, flags, stream, block), ssl)
     if head: return ""
     return resp.body
 
@@ -1740,7 +1771,7 @@ func web_h2_flush(ref Http2Conn(c), int(idx)) -> nothing:
         if n > 16384: n = 16384
         int flags = 0
         if n == st.pending.size(): flags = Http2Frame::FLAG_END_STREAM
-        web_send(c.fd, web_h2_frame(Http2Frame::DATA, flags, st.id, st.pending.substr(0, n)))
+        web_send(c.fd, web_h2_frame(Http2Frame::DATA, flags, st.id, st.pending.substr(0, n)), c.ssl)
         st.pending = st.pending.substr(n, st.pending.size() - n)
         c.conn_window = c.conn_window - n
         st.send_window = st.send_window - n
@@ -1792,7 +1823,7 @@ func web_h2_apply_priority(ref Http2Conn(c), Http2Frame(f)) -> nothing:
 func web_h2_send_response(Server*(s), ref Http2Conn(c), int(idx), HttpResponse(resp)) -> nothing:
     int id = c.streams[idx].id
     bool head = c.streams[idx].req.method == "HEAD"
-    str body = web_h2_respond(c.fd, id, resp, head, c.send_ctx)
+    str body = web_h2_respond(c.fd, id, resp, head, c.send_ctx, c.ssl)
     Http2Stream st = c.streams[idx]
     st.pending = body
     if body.size() == 0: st.closed = true
@@ -1825,7 +1856,7 @@ func web_h2_push(Server*(s), ref Http2Conn(c), int(stream), str(path)) -> bool:
     c.push_id = c.push_id + 2
     str block = web_hpack_encode_push(c.send_ctx, path, s->host)
     str payload = web_byte_str((promised >> 24) & 127) + web_byte_str((promised >> 16) & 255) + web_byte_str((promised >> 8) & 255) + web_byte_str(promised & 255) + block
-    web_send(c.fd, web_h2_frame(Http2Frame::PUSH_PROMISE, Http2Frame::FLAG_END_HEADERS, stream, payload))
+    web_send(c.fd, web_h2_frame(Http2Frame::PUSH_PROMISE, Http2Frame::FLAG_END_HEADERS, stream, payload), c.ssl)
     $atomic s->requests += 1
     Http2Stream pst
     pst.id = promised
@@ -1865,10 +1896,10 @@ func web_has_data(int(fd)) -> bool:
 
 ` Handle one frame; false when the connection is done (EOF, GOAWAY, stop).
 func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
-    Http2Frame f = web_h2_read_frame(c.fd)
+    Http2Frame f = web_h2_read_frame(c.fd, c.ssl)
     if f.type < 0: return false
     if s->running == 0:
-        web_send(c.fd, web_h2_goaway(f.stream, 0))
+        web_send(c.fd, web_h2_goaway(f.stream, 0), c.ssl)
         return false
     if f.type == Http2Frame::SETTINGS:
         if (f.flags & Http2Frame::FLAG_ACK) == 0:
@@ -1886,10 +1917,10 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
                     for (int i = 0; i < c.streams.size(); i++):
                         c.streams[i].send_window = c.streams[i].send_window + delta
                 off = off + 6
-            web_send(c.fd, web_h2_frame(Http2Frame::SETTINGS, Http2Frame::FLAG_ACK, 0, ""))
+            web_send(c.fd, web_h2_frame(Http2Frame::SETTINGS, Http2Frame::FLAG_ACK, 0, ""), c.ssl)
     else if f.type == Http2Frame::PING:
         if (f.flags & Http2Frame::FLAG_ACK) == 0:
-            web_send(c.fd, web_h2_frame(Http2Frame::PING, Http2Frame::FLAG_ACK, 0, f.payload))
+            web_send(c.fd, web_h2_frame(Http2Frame::PING, Http2Frame::FLAG_ACK, 0, f.payload), c.ssl)
     else if f.type == Http2Frame::GOAWAY:
         return false
     else if f.type == Http2Frame::PRIORITY:
@@ -1939,8 +1970,8 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
             st.req.body = st.req.body + chunk
             c.streams[i] = st
             if f.payload.size() > 0:
-                web_send(c.fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, 0, web_h2_window(f.payload.size())))
-                web_send(c.fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, f.stream, web_h2_window(f.payload.size())))
+                web_send(c.fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, 0, web_h2_window(f.payload.size())), c.ssl)
+                web_send(c.fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, f.stream, web_h2_window(f.payload.size())), c.ssl)
             if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
                 web_h2_serve_stream(s, c, i)
     return true
@@ -1950,17 +1981,18 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
 ` Per-stream state lives in Http2Conn; DATA is flow-controlled in both
 ` directions. Frames that are already buffered are handled as one batch and
 ` then the priority drain runs, so PRIORITY weights decide the send order.
-func web_handle_h2(Server*(s), int(fd)) -> nothing:
+func web_handle_h2(Server*(s), int(fd), ssl: SSL* = null) -> nothing:
     timeval tv
     tv.tv_sec = s->timeout_ms / 1000
     tv.tv_usec = (s->timeout_ms % 1000) * 1000
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(timeval))
-    str preface = web_recv_exact(fd, 24)
+    str preface = web_recv_exact(fd, 24, ssl)
     if preface != "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n":
         close(fd)
         return
     Http2Conn c
     c.fd = fd
+    c.ssl = ssl
     web_send(fd, web_h2_frame(Http2Frame::SETTINGS, 0, 0, ""))
     bool alive = true
     while alive:
@@ -1968,7 +2000,33 @@ func web_handle_h2(Server*(s), int(fd)) -> nothing:
         while alive and web_has_data(fd):
             alive = web_h2_step(s, c)
         web_h2_drain(c)
+    if ssl != null: SSL_shutdown(ssl)
     close(fd)
+
+` ---- TLS (OpenSSL) ----
+
+` Create a server TLS context from PEM certificate/key files (null on error).
+func web_tls_ctx(str(cert_path), str(key_path)) -> SSL_CTX*:
+    SSL_CTX* ctx = SSL_CTX_new(TLS_server_method())
+    if ctx == null: return null
+    if SSL_CTX_use_certificate_file(ctx, cert_path.c_str(), SSL_FILETYPE_PEM) <= 0:
+        SSL_CTX_free(ctx)
+        return null
+    if SSL_CTX_use_PrivateKey_file(ctx, key_path.c_str(), SSL_FILETYPE_PEM) <= 0:
+        SSL_CTX_free(ctx)
+        return null
+    return ctx
+
+` Wrap a connection fd in a TLS session (SSL_accept); null on handshake error.
+func web_tls_accept(SSL_CTX*(ctx), int(fd)) -> SSL*:
+    if ctx == null: return null
+    SSL* ssl = SSL_new(ctx)
+    if ssl == null: return null
+    SSL_set_fd(ssl, fd)
+    if SSL_accept(ssl) <= 0:
+        SSL_free(ssl)
+        return null
+    return ssl
 
 ` ---- server ----
 
@@ -1998,19 +2056,28 @@ func web_bind(Server*(s)) -> int:
         close(s->listen_fd)
         s->listen_fd = -1
         return -3
+    if s->cert.size() > 0 and s->key.size() > 0:
+        s->tls_ctx = web_tls_ctx(s->cert, s->key)
+        if s->tls_ctx == null:
+            close(s->listen_fd)
+            s->listen_fd = -1
+            return -4
     s->running = 1
     return 0
 
-` Close the listening socket.
+` Close the listening socket (and the TLS context).
 func web_close(Server*(s)) -> nothing:
     if s->listen_fd >= 0:
         close(s->listen_fd)
         s->listen_fd = -1
+    if s->tls_ctx != null:
+        SSL_CTX_free(s->tls_ctx)
+        s->tls_ctx = null
 
 ` Serve one connection: read requests until close/timeout, keep-alive aware.
-func web_handle(Server*(s), int(fd)) -> nothing:
+func web_handle(Server*(s), int(fd), ssl: SSL* = null) -> nothing:
     if s->h2:
-        web_handle_h2(s, fd)
+        web_handle_h2(s, fd, ssl)
         return
     timeval tv
     tv.tv_sec = s->timeout_ms / 1000
@@ -2018,14 +2085,14 @@ func web_handle(Server*(s), int(fd)) -> nothing:
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(timeval))
     str pending = ""
     while true:
-        HttpRequest req = web_read_request(fd, pending)
+        HttpRequest req = web_read_request(fd, pending, ssl)
         if not req.ok:
             if req.method.size() > 0:
                 HttpResponse bad = web_status(400, "400 Bad Request")
                 web_header_set(bad, "Connection", "close")
-                web_send(fd, web_format_response(bad))
+                web_send(fd, web_format_response(bad), ssl)
             break
-        if web_ws_serve(s->router, fd, req, pending):
+        if web_ws_serve(s->router, fd, req, pending, ssl):
             $atomic s->requests += 1
             return
         HttpResponse resp = web_dispatch(s->router, req)
@@ -2034,11 +2101,12 @@ func web_handle(Server*(s), int(fd)) -> nothing:
         else:
             web_header_set(resp, "Connection", "close")
         if req.method == "HEAD":
-            web_send(fd, web_format_head(resp))
+            web_send(fd, web_format_head(resp), ssl)
         else:
-            web_send(fd, web_format_response(resp))
+            web_send(fd, web_format_response(resp), ssl)
         $atomic s->requests += 1
         if not req.keep_alive: break
+    if ssl != null: SSL_shutdown(ssl)
     close(fd)
 
 ` One accept loop: serve connections until web_stop clears the flag.
@@ -2049,7 +2117,15 @@ func web_accept_loop(Server*(s)) -> nothing:
             if fd >= 0: close(fd)
             break
         if fd < 0: continue
-        web_handle(s, fd)
+        if s->tls_ctx != null:
+            SSL* ssl = web_tls_accept(s->tls_ctx, fd)
+            if ssl == null:
+                close(fd)
+                continue
+            web_handle(s, fd, ssl)
+            SSL_free(ssl)
+        else:
+            web_handle(s, fd)
 
 ` Accept and serve until web_stop clears the running flag. Run in a $thread.
 ` Server.workers > 1 runs that many accept loops on the shared socket.
@@ -2072,7 +2148,15 @@ func web_run_n(Server*(s), int(n)) -> nothing:
     while served < n:
         int fd = accept(s->listen_fd, null, null)
         if fd < 0: continue
-        web_handle(s, fd)
+        if s->tls_ctx != null:
+            SSL* ssl = web_tls_accept(s->tls_ctx, fd)
+            if ssl == null:
+                close(fd)
+                continue
+            web_handle(s, fd, ssl)
+            SSL_free(ssl)
+        else:
+            web_handle(s, fd)
         served = served + 1
 
 ` Ask web_run to stop: clears the flag, then wakes every accept() with a
