@@ -185,3 +185,671 @@ Public class DomElement():
         if self.text.size() == 0:
             return r + "/>"
         return r + ">" + xml_escape(self.text) + "</" + self.tagName + ">"
+
+` ------------------------------------------------ namespaces + element tree
+` A namespace-aware element tree (xml.etree.ElementTree style) and an XPath
+` subset.  Nodes live in a flat arena linked by parent/first/next indexes.
+
+` Split "prefix:local" into [prefix, local] (prefix "" when none).
+func xml_split_qname(str(name)) -> array[str]:
+    int colon = name.find(":", 0)
+    array[str] r
+    if colon < 0:
+        r.push_back("")
+        r.push_back(name)
+        return r
+    r.push_back(name.substr(0, colon))
+    r.push_back(name.substr(colon + 1))
+    return r
+
+` "prefix:local" (local alone when prefix is "").
+func xml_join_qname(str(prefix), str(local)) -> str:
+    if prefix.size() == 0: return local
+    return prefix + ":" + local
+
+` Trim spaces/tabs/newlines.
+func xml_trim(str(s)) -> str:
+    int a = 0
+    int b = s.size()
+    while a < b and (s[a] == 32 or s[a] == 9 or s[a] == 10 or s[a] == 13): a = a + 1
+    while b > a and (s[b - 1] == 32 or s[b - 1] == 9 or s[b - 1] == 10 or s[b - 1] == 13): b = b - 1
+    return s.substr(a, b - a)
+
+` Remove one layer of '...' or "..." quotes.
+func xml_unquote_val(str(s)) -> str:
+    if s.size() >= 2:
+        str q = s.substr(0, 1)
+        if (q == "\"" or q == "'") and s.substr(s.size() - 1, 1) == q:
+            return s.substr(1, s.size() - 2)
+    return s
+
+` A prefix -> namespace URI table ("" is the default namespace).
+Public class XmlNamespaces():
+    Public array[str] prefixes
+    Public array[str] uris
+
+    Public func add(child: self, str(prefix), str(uri)) -> nothing:
+        for (int k = 0; k < self.prefixes.size(); k++):
+            if self.prefixes[k] == prefix:
+                self.uris[k] = uri
+                return
+        self.prefixes.push_back(prefix)
+        self.uris.push_back(uri)
+
+    ` URI bound to prefix ("" for the default; "" also when unknown).
+    Public func resolve(child: self, str(prefix)) -> str:
+        for (int k = 0; k < self.prefixes.size(); k++):
+            if self.prefixes[k] == prefix: return self.uris[k]
+        return ""
+
+    Public func truncate(child: self, int(n)) -> nothing:
+        while self.prefixes.size() > n:
+            self.prefixes.pop_back()
+            self.uris.pop_back()
+
+    Public func size(child: self) -> int:
+        return self.prefixes.size()
+
+    ` URI part of a qname.
+    Public func uri_of(child: self, str(qname)) -> str:
+        array[str] qp = xml_split_qname(qname)
+        return self.resolve(qp[0])
+
+    Public func local_of(child: self, str(qname)) -> str:
+        return xml_split_qname(qname)[1]
+
+` Unescape &amp; &lt; &gt; &quot; &apos; and numeric character references.
+func xml_unescape_full(str(s)) -> str:
+    str r = ""
+    int k = 0
+    while k < s.size():
+        int c = s[k] & 255
+        if c == 38:
+            int semi = s.find(";", k)
+            if semi < 0:
+                r.push_back(c)
+                k = k + 1
+                continue
+            str ent = s.substr(k + 1, semi - k - 1)
+            if ent == "amp":
+                r.push_back(38)
+            else if ent == "lt":
+                r.push_back(60)
+            else if ent == "gt":
+                r.push_back(62)
+            else if ent == "quot":
+                r.push_back(34)
+            else if ent == "apos":
+                r.push_back(39)
+            else if ent.size() > 1 and ent.substr(0, 1) == "#":
+                int cp = 0
+                if ent.substr(1, 1) == "x":
+                    for (int n = 2; n < ent.size(); n++):
+                        int h = ent[n] & 255
+                        int d = 0
+                        if h >= 48 and h <= 57:
+                            d = h - 48
+                        else if h >= 65 and h <= 70:
+                            d = h - 55
+                        else if h >= 97 and h <= 102:
+                            d = h - 87
+                        cp = cp * 16 + d
+                else:
+                    for (int n = 1; n < ent.size(); n++):
+                        cp = cp * 10 + ((ent[n] & 255) - 48)
+                if cp < 128:
+                    r.push_back(cp)
+                else if cp < 2048:
+                    r.push_back(192 + (cp >> 6))
+                    r.push_back(128 + (cp & 63))
+                else if cp < 65536:
+                    r.push_back(224 + (cp >> 12))
+                    r.push_back(128 + ((cp >> 6) & 63))
+                    r.push_back(128 + (cp & 63))
+                else:
+                    r.push_back(240 + (cp >> 18))
+                    r.push_back(128 + ((cp >> 12) & 63))
+                    r.push_back(128 + ((cp >> 6) & 63))
+                    r.push_back(128 + (cp & 63))
+            else:
+                r = r + "&" + ent + ";"
+            k = semi + 1
+        else:
+            r.push_back(c)
+            k = k + 1
+    return r
+
+` One element of XmlTree: the name as written plus prefix/local/namespace URI.
+Public class XmlNode():
+    Public str qname = ""
+    Public str prefix = ""
+    Public str local = ""
+    Public str ns = ""
+    Public str text = ""
+    Public str tail = ""
+    Public array[str] attr_names
+    Public array[str] attr_values
+    Public int parent = -1
+    Public int first = -1
+    Public int last = -1
+    Public int next = -1
+
+` One XPath step: a separator (descendant), a name test and predicates.
+Public class XmlStep():
+    Public bool descendant = false
+    Public str test = ""
+    Public array[str] preds
+
+` A parsed XML document with namespace info and XPath selection.
+Public class XmlTree():
+    Public array[XmlNode] nodes
+    Public int root = -1
+    Public str error = ""
+    Public str src = ""
+    Public int pos = 0
+    ` scoped declarations while parsing, and every declaration for queries
+    Public XmlNamespaces nsmap
+    Public XmlNamespaces document_ns
+
+    Public func fail(child: self, str(msg)) -> nothing:
+        if self.error.size() == 0:
+            self.error = msg
+
+    Public func at_end(child: self) -> bool:
+        return self.pos >= self.src.size()
+
+    Public func peek(child: self) -> int:
+        if self.pos >= self.src.size(): return -1
+        return self.src[self.pos] & 255
+
+    Public func starts_with(child: self, str(s)) -> bool:
+        if self.pos + s.size() > self.src.size(): return false
+        return self.src.substr(self.pos, s.size()) == s
+
+    Public func skip_ws(child: self) -> nothing:
+        while self.pos < self.src.size():
+            int c = self.src[self.pos] & 255
+            if c != 32 and c != 9 and c != 10 and c != 13: return
+            self.pos = self.pos + 1
+
+    Public func skip_comment(child: self) -> bool:
+        int end = self.src.find("-->", self.pos + 4)
+        if end < 0:
+            self.fail("unterminated comment")
+            self.pos = self.src.size()
+            return false
+        self.pos = end + 3
+        return true
+
+    Public func skip_pi(child: self) -> bool:
+        int end = self.src.find("?>", self.pos + 2)
+        if end < 0:
+            self.fail("unterminated processing instruction")
+            self.pos = self.src.size()
+            return false
+        self.pos = end + 2
+        return true
+
+    Public func skip_doctype(child: self) -> bool:
+        int depth = 0
+        while self.pos < self.src.size():
+            int c = self.src[self.pos] & 255
+            self.pos = self.pos + 1
+            if c == 91:
+                depth = depth + 1
+            else if c == 93:
+                depth = depth - 1
+            else if c == 62 and depth == 0:
+                return true
+        self.fail("unterminated doctype")
+        return false
+
+    ` A name: letters, digits, : _ - .
+    Public func read_name(child: self) -> str:
+        str r = ""
+        while self.pos < self.src.size():
+            int c = self.src[self.pos] & 255
+            bool ok = c >= 65 and c <= 90 or c >= 97 and c <= 122 or c >= 48 and c <= 57
+            ok = ok or c == 58 or c == 95 or c == 45 or c == 46
+            if not ok: break
+            r.push_back(c)
+            self.pos = self.pos + 1
+        return r
+
+    Public func read_text(child: self) -> str:
+        int start = self.pos
+        while self.pos < self.src.size() and (self.src[self.pos] & 255) != 60:
+            self.pos = self.pos + 1
+        return xml_unescape_full(self.src.substr(start, self.pos - start))
+
+    Public func add_node(child: self, str(name), int(parent)) -> int:
+        XmlNode n
+        n.qname = name
+        array[str] qp = xml_split_qname(name)
+        n.prefix = qp[0]
+        n.local = qp[1]
+        n.ns = self.nsmap.resolve(qp[0])
+        n.parent = parent
+        self.nodes.push_back(n)
+        int at = self.nodes.size() - 1
+        if parent >= 0:
+            if self.nodes[parent].first < 0:
+                self.nodes[parent].first = at
+            else:
+                self.nodes[self.nodes[parent].last].next = at
+            self.nodes[parent].last = at
+        return at
+
+    Public func append_text(child: self, int(node), int(last_child), str(txt)) -> nothing:
+        if txt.size() == 0: return
+        if last_child < 0:
+            self.nodes[node].text = self.nodes[node].text + txt
+        else:
+            self.nodes[last_child].tail = self.nodes[last_child].tail + txt
+
+    ` Parse one element, restoring the namespace scope afterwards.
+    Public func parse_element(child: self, int(parent)) -> int:
+        int mark = self.nsmap.size()
+        int r = self.parse_element_inner(parent)
+        if parent >= 0:
+            self.nsmap.truncate(mark)
+        return r
+
+    Public func parse_element_inner(child: self, int(parent)) -> int:
+        if not self.starts_with("<"):
+            self.fail("expected <")
+            return -1
+        self.pos = self.pos + 1
+        str name = self.read_name()
+        if name.size() == 0:
+            self.fail("expected element name")
+            return -1
+        int node = self.add_node(name, parent)
+        bool closed = false
+        while not closed:
+            self.skip_ws()
+            if self.at_end():
+                self.fail("unterminated start tag")
+                return node
+            int c = self.peek()
+            if c == 62:
+                self.pos = self.pos + 1
+                closed = true
+            else if c == 47:
+                self.pos = self.pos + 1
+                if self.peek() == 62:
+                    self.pos = self.pos + 1
+                    return node
+                self.fail("expected > after /")
+                return node
+            else:
+                str aname = self.read_name()
+                if aname.size() == 0:
+                    self.fail("expected attribute name")
+                    return node
+                self.skip_ws()
+                if self.peek() != 61:
+                    self.fail("expected = after attribute")
+                    return node
+                self.pos = self.pos + 1
+                self.skip_ws()
+                int q = self.peek()
+                if q != 34 and q != 39:
+                    self.fail("expected quoted attribute value")
+                    return node
+                self.pos = self.pos + 1
+                int vstart = self.pos
+                while self.pos < self.src.size() and (self.src[self.pos] & 255) != q:
+                    self.pos = self.pos + 1
+                str raw = self.src.substr(vstart, self.pos - vstart)
+                self.pos = self.pos + 1
+                str value = xml_unescape_full(raw)
+                if aname == "xmlns":
+                    self.nsmap.add("", value)
+                else if aname.size() > 6 and aname.substr(0, 6) == "xmlns:":
+                    self.nsmap.add(aname.substr(6), value)
+                self.nodes[node].attr_names.push_back(aname)
+                self.nodes[node].attr_values.push_back(value)
+        ` declarations on this element apply to the element itself
+        array[str] qp = xml_split_qname(name)
+        self.nodes[node].ns = self.nsmap.resolve(qp[0])
+        int last_child = -1
+        while true:
+            if self.at_end():
+                self.fail("unterminated element: " + name)
+                return node
+            if self.starts_with("</"):
+                self.pos = self.pos + 2
+                str close = self.read_name()
+                if close != name:
+                    self.fail("mismatched closing tag: " + close + " for " + name)
+                self.skip_ws()
+                if self.peek() == 62:
+                    self.pos = self.pos + 1
+                return node
+            if self.starts_with("<!--"):
+                self.skip_comment()
+                continue
+            if self.starts_with("<![CDATA["):
+                int end = self.src.find("]]>", self.pos + 9)
+                if end < 0:
+                    self.fail("unterminated CDATA")
+                    self.pos = self.src.size()
+                    return node
+                str chunk = self.src.substr(self.pos + 9, end - self.pos - 9)
+                self.append_text(node, last_child, chunk)
+                self.pos = end + 3
+                continue
+            if self.starts_with("<?"):
+                self.skip_pi()
+                continue
+            if self.peek() == 60:
+                int kid = self.parse_element(node)
+                if kid < 0: return node
+                last_child = kid
+                continue
+            str txt = self.read_text()
+            self.append_text(node, last_child, txt)
+        return node
+
+    ` Parse a whole document; root becomes node 0 normally.
+    Public func parse(child: self, str(text)) -> bool:
+        self.nodes.resize(0)
+        self.src = text
+        self.pos = 0
+        self.error = ""
+        self.root = -1
+        self.nsmap = XmlNamespaces()
+        self.document_ns = XmlNamespaces()
+        while true:
+            self.skip_ws()
+            if self.at_end(): break
+            if self.starts_with("<?"):
+                self.skip_pi()
+            else if self.starts_with("<!--"):
+                self.skip_comment()
+            else if self.starts_with("<!"):
+                self.skip_doctype()
+            else if self.peek() == 60:
+                int r = self.parse_element(-1)
+                if self.root < 0: self.root = r
+            else:
+                self.fail("text outside the root element")
+                break
+        ` every xmlns declaration, for query prefix resolution
+        for n in self.nodes:
+            for (int k = 0; k < n.attr_names.size(); k++):
+                str an = n.attr_names[k]
+                if an == "xmlns":
+                    self.document_ns.add("", n.attr_values[k])
+                else if an.size() > 6 and an.substr(0, 6) == "xmlns:":
+                    self.document_ns.add(an.substr(6), n.attr_values[k])
+        return self.error.size() == 0 and self.root >= 0
+
+    ` ---- reading ----
+
+    Public func count(child: self) -> int:
+        return self.nodes.size()
+
+    Public func qname(child: self, int(idx)) -> str:
+        if idx < 0 or idx >= self.nodes.size(): return ""
+        return self.nodes[idx].qname
+
+    Public func local(child: self, int(idx)) -> str:
+        if idx < 0 or idx >= self.nodes.size(): return ""
+        return self.nodes[idx].local
+
+    Public func ns_of(child: self, int(idx)) -> str:
+        if idx < 0 or idx >= self.nodes.size(): return ""
+        return self.nodes[idx].ns
+
+    Public func text(child: self, int(idx)) -> str:
+        if idx < 0 or idx >= self.nodes.size(): return ""
+        return self.nodes[idx].text
+
+    Public func tail(child: self, int(idx)) -> str:
+        if idx < 0 or idx >= self.nodes.size(): return ""
+        return self.nodes[idx].tail
+
+    Public func parent(child: self, int(idx)) -> int:
+        if idx < 0 or idx >= self.nodes.size(): return -1
+        return self.nodes[idx].parent
+
+    Public func attr(child: self, int(idx), str(name)) -> str:
+        if idx < 0 or idx >= self.nodes.size(): return ""
+        for (int k = 0; k < self.nodes[idx].attr_names.size(); k++):
+            if self.nodes[idx].attr_names[k] == name:
+                return self.nodes[idx].attr_values[k]
+        return ""
+
+    Public func has_attr(child: self, int(idx), str(name)) -> bool:
+        if idx < 0 or idx >= self.nodes.size(): return false
+        for n in self.nodes[idx].attr_names:
+            if n == name: return true
+        return false
+
+    Public func attr_names(child: self, int(idx)) -> array[str]:
+        if idx < 0 or idx >= self.nodes.size():
+            array[str] empty
+            return empty
+        return self.nodes[idx].attr_names
+
+    Public func children(child: self, int(idx)) -> array[int]:
+        array[int] r
+        if idx < 0 or idx >= self.nodes.size(): return r
+        int c = self.nodes[idx].first
+        while c >= 0:
+            r.push_back(c)
+            c = self.nodes[c].next
+        return r
+
+    ` Every descendant in document order.
+    Public func descendants(child: self, int(idx)) -> array[int]:
+        array[int] r
+        for c in self.children(idx):
+            r.push_back(c)
+            for d in self.descendants(c):
+                r.push_back(d)
+        return r
+
+    ` First direct child matching a name test.
+    Public func child(child: self, int(idx), str(test)) -> int:
+        int c = self.nodes[idx].first
+        while c >= 0:
+            if self.name_matches(c, test): return c
+            c = self.nodes[c].next
+        return -1
+
+    ` ---- XPath subset ----
+
+    ` Does node idx satisfy the name test?  "*" is any element; a prefixed
+    ` name resolves through the document's xmlns declarations (falling back
+    ` to the literal qname); an unprefixed name matches the local name.
+    Public func name_matches(child: self, int(idx), str(test)) -> bool:
+        if test == "*": return true
+        XmlNode n = self.nodes[idx]
+        array[str] qp = xml_split_qname(test)
+        if qp[0].size() == 0:
+            return n.local == qp[1]
+        str uri = self.document_ns.resolve(qp[0])
+        if uri.size() == 0:
+            return n.qname == test
+        return n.ns == uri and n.local == qp[1]
+
+    ` Split a query into steps ("/a//b[2]/@x" style predicates kept).
+    Public func split_steps(child: self, str(query)) -> array[XmlStep]:
+        array[XmlStep] steps
+        int k = 0
+        bool descendant = false
+        if query.size() > 0 and query.substr(0, 1) == "/":
+            k = 1
+            if query.size() > 1 and query.substr(1, 1) == "/":
+                descendant = true
+                k = 2
+        while k < query.size():
+            int start = k
+            int depth = 0
+            str quote = ""
+            while k < query.size():
+                str ch = query.substr(k, 1)
+                if quote.size() > 0:
+                    if ch == quote: quote = ""
+                else if ch == "\"" or ch == "'":
+                    quote = ch
+                else if ch == "[":
+                    depth = depth + 1
+                else if ch == "]":
+                    depth = depth - 1
+                else if ch == "/" and depth == 0:
+                    break
+                k = k + 1
+            str raw = query.substr(start, k - start)
+            XmlStep st
+            st.descendant = descendant
+            int b0 = raw.find("[", 0)
+            if b0 < 0:
+                st.test = raw
+            else:
+                st.test = raw.substr(0, b0)
+                int p = b0
+                while p < raw.size():
+                    if raw.substr(p, 1) != "[":
+                        p = p + 1
+                        continue
+                    int close = raw.find("]", p)
+                    if close < 0: close = raw.size()
+                    st.preds.push_back(raw.substr(p + 1, close - p - 1))
+                    p = close + 1
+            if st.test.size() > 0:
+                steps.push_back(st)
+            if k < query.size() and query.substr(k, 1) == "/":
+                k = k + 1
+                descendant = false
+                if k < query.size() and query.substr(k, 1) == "/":
+                    descendant = true
+                    k = k + 1
+        return steps
+
+    ` Candidates of one step from a context node.
+    Public func axis(child: self, int(idx), XmlStep(st)) -> array[int]:
+        array[int] r
+        if st.test == ".":
+            r.push_back(idx)
+            return r
+        if st.test == "..":
+            int p = self.nodes[idx].parent
+            if p >= 0: r.push_back(p)
+            return r
+        if st.descendant:
+            for c in self.descendants(idx):
+                if self.name_matches(c, st.test): r.push_back(c)
+            return r
+        int c = self.nodes[idx].first
+        while c >= 0:
+            if self.name_matches(c, st.test): r.push_back(c)
+            c = self.nodes[c].next
+        return r
+
+    ` Evaluate one predicate (positional [n] is handled by select).
+    Public func pred_ok(child: self, int(idx), str(pred)) -> bool:
+        str p = xml_trim(pred)
+        if p.size() == 0: return true
+        if p == "last()": return true
+        if p.substr(0, 1) == "@":
+            str body = p.substr(1)
+            int eq = body.find("=", 0)
+            if eq < 0: return self.has_attr(idx, body)
+            str an = xml_trim(body.substr(0, eq))
+            str av = xml_unquote_val(xml_trim(body.substr(eq + 1)))
+            return self.attr(idx, an) == av
+        if p.size() > 5 and p.substr(0, 5) == "text(":
+            int eq = p.find("=", 0)
+            if eq < 0: return self.text(idx).size() > 0
+            str want = xml_unquote_val(xml_trim(p.substr(eq + 1)))
+            return self.text(idx) == want
+        if p.size() > 5 and p.substr(0, 4) == "not(":
+            return not self.pred_ok(idx, p.substr(4, p.size() - 5))
+        ` [tag]: has a direct child with that name
+        int c = self.nodes[idx].first
+        while c >= 0:
+            if self.name_matches(c, p): return true
+            c = self.nodes[c].next
+        return false
+
+    ` All nodes selected by query, starting at start (root when -1).
+    Public func select(child: self, int(start), str(query)) -> array[int]:
+        int base = start
+        if base < 0: base = self.root
+        array[int] current = [base]
+        bool first = true
+        for st in self.split_steps(query):
+            array[int] next
+            for idx in current:
+                array[int] cands
+                ` an absolute query's first step names the document element
+                if first and start < 0 and not st.descendant:
+                    if self.name_matches(base, st.test):
+                        cands.push_back(base)
+                else:
+                    cands = self.axis(idx, st)
+                for pred in st.preds:
+                    str p = xml_trim(pred)
+                    if p == "last()":
+                        array[int] one
+                        if cands.size() > 0:
+                            one.push_back(cands[cands.size() - 1])
+                        cands = one
+                        continue
+                    bool numeric = p.size() > 0
+                    for (int k = 0; k < p.size(); k++):
+                        if not (p.substr(k, 1) >= "0" and p.substr(k, 1) <= "9"):
+                            numeric = false
+                    if numeric:
+                        int want = std::stoi(p)
+                        array[int] one
+                        if want >= 1 and want <= cands.size():
+                            one.push_back(cands[want - 1])
+                        cands = one
+                    else:
+                        array[int] kept
+                        for c in cands:
+                            if self.pred_ok(c, p): kept.push_back(c)
+                        cands = kept
+                for c in cands:
+                    next.push_back(c)
+            current = next
+            first = false
+            if current.size() == 0: break
+        return current
+
+    ` First node selected by query, or -1.
+    Public func select_one(child: self, int(start), str(query)) -> int:
+        array[int] found = self.select(start, query)
+        if found.size() == 0: return -1
+        return found[0]
+
+    ` ---- writing ----
+
+    Public func write_node(child: self, int(idx), ref str(res)) -> nothing:
+        XmlNode n = self.nodes[idx]
+        res = res + "<" + n.qname
+        for (int k = 0; k < n.attr_names.size(); k++):
+            res = res + " " + n.attr_names[k] + "=" + xml_quoteattr(n.attr_values[k])
+        bool empty_child = n.first < 0 and n.text.size() == 0
+        if empty_child:
+            res = res + "/>"
+        else:
+            res = res + ">"
+            res = res + xml_escape(n.text)
+            int c = n.first
+            while c >= 0:
+                self.write_node(c, res)
+                c = self.nodes[c].next
+            res = res + "</" + n.qname + ">"
+        res = res + xml_escape(n.tail)
+
+    Public func to_str(child: self) -> str:
+        str r = ""
+        if self.root >= 0:
+            self.write_node(self.root, r)
+        return r

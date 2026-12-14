@@ -23,5 +23,61 @@ func main() -> int:
     if traceback_format_list(none) != "": return 9
     if traceback_format_stack(fs) != traceback_format_list(fs): return 10
 
+    ` ---- extended formatting ----
+    str src = "alpha\nbeta\ngamma"
+    if traceback_source_line(src, 2) != "beta": return 11
+    if traceback_source_line(src, 9) != "": return 12
+    if traceback_source_line("", 1) != "": return 13
+
+    TraceFrame f2
+    f2.filename = "conf.ijr"
+    f2.lineno = 2
+    f2.name = "run"
+    str with_src = traceback_format_frame_source(f2, src)
+    if with_src.find("beta", 0) == -1: return 14
+    if with_src.find("conf.ijr", 0) == -1: return 15
+
+    if traceback_format_short("ValueError", "bad") != "ValueError: bad": return 16
+    if traceback_format_short("KeyError", "") != "KeyError": return 17
+
+    TraceSummary sum
+    sum.frames.push_back(f2)
+    sum.frames.push_back(f)
+    if sum.size() != 2: return 18
+    if sum.format() != traceback_format_list(sum.frames): return 19
+    TraceSummary only_app = sum.filter_file("app.ijr")
+    if only_app.size() != 1 or only_app.frames[0].lineno != 12: return 20
+    array[str] sources = [src, "x\ny\nz"]
+    array[str] files = ["conf.ijr", "other.ijr"]
+    if sum.format_with_source(sources, files).find("beta", 0) == -1: return 21
+
+    if traceback_cause_marker().find("direct cause", 0) == -1: return 22
+    if traceback_context_marker().find("During handling", 0) == -1: return 23
+
+    str chain = traceback_format_chain("KeyError", "missing", fs, "ValueError", "bad", fs)
+    if chain.find("KeyError: missing", 0) == -1: return 24
+    if chain.find("ValueError: bad", 0) == -1: return 25
+    if chain.find("direct cause", 0) == -1: return 26
+    str ctx = traceback_format_chain("KeyError", "missing", fs, "ValueError", "bad", fs, false)
+    if ctx.find("During handling", 0) == -1: return 27
+    if ctx.find("direct cause", 0) != -1: return 28
+
+    ` parse a rendered traceback back into frames
+    str rendered = "  File \"app.ijr\", line 3, in run\n    x = 1 / 0\n  File \"lib.ijr\", line 9, in helper\n    y = 2\n"
+    array[TraceFrame] parsed = traceback_frames_from_text(rendered)
+    if parsed.size() != 2: return 29
+    if parsed[0].filename != "app.ijr" or parsed[0].lineno != 3 or parsed[0].name != "run": return 30
+    if parsed[0].line != "x = 1 / 0": return 31
+    if parsed[1].filename != "lib.ijr" or parsed[1].lineno != 9 or parsed[1].name != "helper": return 32
+    if parsed[1].line != "y = 2": return 33
+    ` a frame line without a following source line
+    array[TraceFrame] plain = traceback_frames_from_text("  File \"a.ijr\", line 1, in f\n")
+    if plain.size() != 1 or plain[0].line != "": return 34
+
+    ` print helpers run without failing
+    traceback_print_stack(fs)
+    traceback_print_tb(fs)
+    traceback_print_exc("ValueError", "bad", fs)
+
     printl("traceback ok")
     return 0

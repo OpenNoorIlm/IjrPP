@@ -71,5 +71,43 @@ func main() -> int:
     if not re_compile("a|", 0).match("").ok: return 53
     ` pathological pattern is cut off by the step limit instead of hanging
     if re_compile("(a*)*b", 0).match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").ok: return 54
+    ` ---- lookaround ----
+    if not re_search("foo(?=bar)", "foobar").ok: return 55
+    if re_search("foo(?=bar)", "foobaz").ok: return 56
+    if not re_search("foo(?!bar)", "foobaz").ok: return 57
+    if re_search("foo(?!bar)", "foobar").ok: return 58
+    if not re_search("(?<=foo)bar", "foobar").ok: return 59
+    if re_search("(?<=foo)bar", "bazbar").ok: return 60
+    if not re_search("(?<!foo)bar", "bazbar").ok: return 61
+    if re_search("(?<!foo)bar", "foobar").ok: return 62
+    ` fixed-width alternation inside a lookbehind
+    if not re_search("(?<=a|b)c", "bc").ok: return 63
+    ` captures inside a positive lookahead are kept
+    ReMatch la = re_search("(?=(\\d+))\\w+", "abc 123")
+    if not la.ok or la.groups[1] != "123": return 64
+    ` ---- backreferences ----
+    if not re_search("(\\w+)\\s+\\1", "hi hi").ok: return 65
+    if re_search("(\\w+)\\s+\\1", "hi ho").ok: return 66
+    ReMatch br = re_search("(ab)(cd)\\2\\1", "xxabcdcdab")
+    if not br.ok or br.groups[0] != "abcdcdab": return 67
+    if not re_compile("(ab)\\1", Re::IGNORECASE).match("abAB").ok: return 68
+    ` ---- named groups ----
+    ReMatch nm = re_search("(?P<year>\\d{4})-(?P<mon>\\d{2})", "on 2026-12!")
+    if not nm.ok: return 69
+    if nm.group_by_name("year") != "2026" or nm.group_by_name("mon") != "12": return 70
+    if nm.group_by_name("nope") != "": return 71
+    if nm.groups[1] != "2026": return 72
+    Regex nrx = re_compile("(?P<a>x)(y)")
+    if nrx.group_index("a") != 1 or nrx.group_index("y") != -1: return 73
+    if re_sub("(?P<w>\\w+)", "<\\g<w>>", "hi") != "<hi>": return 74
+    if re_sub("(\\d+)", "[\\g<1>]", "x7") != "x[7]": return 75
+    ` nested lookaround
+    if not re_search("(?=a(?=bc))abc", "abc").ok: return 76
+    if re_search("(?=a(?=xy))abc", "abc").ok: return 77
+    ` bad group references and unterminated lookaround are errors
+    if re_compile("\\2", 0).ok: return 78
+    if re_compile("(?=a", 0).ok: return 79
+    if re_compile("(?P<n>a", 0).ok: return 80
+    if re_compile("(a)\\2", 0).ok: return 81
     printl("re ok")
     return 0

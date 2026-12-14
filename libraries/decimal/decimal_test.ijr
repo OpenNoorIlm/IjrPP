@@ -90,4 +90,65 @@ func main() -> int:
     xs.push_back(decimal_parse("2.25"))
     xs.push_back(decimal_parse("-0.75"))
     if decimal_sum(xs).to_str() != "3.00": return 56
+
+    ` ---- square root ----
+    if decimal_parse("4").sqrt() != decimal_parse("2"): return 57
+    if (decimal_parse("2.25").sqrt() - decimal_parse("1.5")).abs() > decimal_parse("0.000000000000000000000001"): return 58
+    if decimal_parse("0").sqrt().to_str() != "0": return 59
+    if not decimal_parse("-1").sqrt().invalid: return 60
+    if decimal_parse("-1").sqrt().error.size() == 0: return 61
+    Decimal root2 = decimal_parse("2").sqrt()
+    if root2.to_str().substr(0, 20) != "1.414213562373095048": return 62
+    ` sqrt(x)^2 is close to x
+    Decimal square = root2 * root2
+    if (square - decimal_parse("2")).abs() > decimal_parse("0.000000000000000001"): return 63
+    if decimal_sqrt(decimal_parse("9")) != decimal_parse("3"): return 64
+
+    ` ---- context ----
+    Context ctx
+    if ctx.prec != 28: return 65
+    if ctx.rounding != decimal_round_half_even(): return 66
+    if decimal_round_name(ctx.rounding) != "ROUND_HALF_EVEN": return 67
+    if decimal_round_name(decimal_round_floor()) != "ROUND_FLOOR": return 68
+    if ctx.to_str() != "Context(prec=28, rounding=ROUND_HALF_EVEN)": return 69
+    if ctx.digits_of(decimal_parse("123.45")) != 5: return 70
+    if ctx.digits_of(decimal_parse("0.001")) != 1: return 71
+
+    ctx.prec = 3
+    if ctx.apply(decimal_parse("1.2345")).to_str() != "1.23": return 72
+    if ctx.apply(decimal_parse("1.2355")).to_str() != "1.24": return 73
+    ` half-even: 1.245 -> 1.24 (4 is even), 1.235 -> 1.24 (3 is odd)
+    if ctx.apply(decimal_parse("1.245")).to_str() != "1.24": return 74
+    if ctx.apply(decimal_parse("1.235")).to_str() != "1.24": return 75
+    ctx.rounding = decimal_round_half_up()
+    if ctx.apply(decimal_parse("1.245")).to_str() != "1.25": return 76
+    ctx.rounding = decimal_round_half_down()
+    if ctx.apply(decimal_parse("1.245")).to_str() != "1.24": return 77
+    ctx.rounding = decimal_round_down()
+    if ctx.apply(decimal_parse("1.239")).to_str() != "1.23": return 78
+    if ctx.apply(decimal_parse("-1.239")).to_str() != "-1.23": return 79
+    ctx.rounding = decimal_round_up()
+    if ctx.apply(decimal_parse("1.231")).to_str() != "1.24": return 80
+    ctx.rounding = decimal_round_floor()
+    if ctx.apply(decimal_parse("-1.231")).to_str() != "-1.24": return 81
+    ctx.rounding = decimal_round_ceiling()
+    if ctx.apply(decimal_parse("-1.239")).to_str() != "-1.23": return 82
+    if ctx.apply(decimal_parse("-1.231")).to_str() != "-1.23": return 83
+
+    ` context arithmetic
+    Context c5
+    c5.prec = 5
+    if c5.add(decimal_parse("1.2345"), decimal_parse("2.3456")).to_str() != "3.5801": return 84
+    if c5.sub(decimal_parse("1.2345"), decimal_parse("2.3456")).to_str() != "-1.1111": return 85
+    if c5.mul(decimal_parse("1.2345"), decimal_parse("2.3456")).to_str() != "2.8956": return 86
+    if c5.div(decimal_int(1), decimal_int(3)).to_str() != "0.33333": return 87
+    if c5.div(decimal_int(1), decimal_int(0)).invalid == false: return 88
+    if c5.power(decimal_parse("2"), 10).to_str() != "1024": return 89
+    if c5.power(decimal_parse("2"), -1) != decimal_parse("0.5"): return 90
+    if c5.plus(decimal_parse("1.234567")).to_str() != "1.2346": return 91
+    if c5.minus(decimal_parse("1.234567")).to_str() != "-1.2346": return 92
+    if c5.quantize(decimal_parse("1.2345"), -2).to_str() != "1.23": return 93
+    Context c20
+    c20.prec = 20
+    if c20.sqrt(decimal_parse("2")).to_str() != "1.4142135623730950488": return 94
     return 0

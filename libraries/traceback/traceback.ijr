@@ -61,3 +61,122 @@ func traceback_format_exc(str(type_name), str(msg), array[TraceFrame](frames)) -
 
 func traceback_print_exception(str(type_name), str(msg), array[TraceFrame](frames)) -> nothing:
     print(traceback_format_exception(type_name, msg, frames))
+
+` The source line at 1-based lineno of a text ("" when out of range).
+func traceback_source_line(str(source), int(lineno)) -> str:
+    int line = 1
+    int start = 0
+    while start <= source.size():
+        int nl = source.find("\n", start)
+        if nl < 0: nl = source.size()
+        if line == lineno:
+            return source.substr(start, nl - start)
+        if nl >= source.size(): break
+        start = nl + 1
+        line = line + 1
+    return ""
+
+` A frame formatted with its source line looked up from the file text.
+func traceback_format_frame_source(TraceFrame(f), str(source)) -> str:
+    TraceFrame g = f
+    if g.line.size() == 0:
+        g.line = traceback_source_line(source, g.lineno)
+    return traceback_format_frame(g)
+
+` The "Type: message" text without a trailing newline.
+func traceback_format_short(str(type_name), str(msg)) -> str:
+    if msg.size() == 0: return type_name
+    return type_name + ": " + msg
+
+` A summary of frames: format them, filter by file, look up source lines.
+Public class TraceSummary():
+    Public array[TraceFrame] frames
+
+    Public func format(child: self) -> str:
+        return traceback_format_list(self.frames)
+
+    ` Only the frames from one file.
+    Public func filter_file(child: self, str(filename)) -> TraceSummary:
+        TraceSummary r
+        for f in self.frames:
+            if f.filename == filename:
+                r.frames.push_back(f)
+        return r
+
+    ` Format with lines looked up in the source text per file.
+    Public func format_with_source(child: self, array[str](sources), array[str](filenames)) -> str:
+        str r = ""
+        for f in self.frames:
+            str src = ""
+            for (int k = 0; k < sources.size() and k < filenames.size(); k++):
+                if filenames[k] == f.filename:
+                    src = sources[k]
+            r = r + traceback_format_frame_source(f, src)
+        return r
+
+    Public func size(child: self) -> int:
+        return self.frames.size()
+
+` Marker line between a cause/context exception and the next one.
+func traceback_cause_marker() -> str:
+    return "The above exception was the direct cause of the following exception:\n"
+
+func traceback_context_marker() -> str:
+    return "During handling of the above exception, another exception occurred:\n"
+
+` A chained report: cause block, marker, final block.
+func traceback_format_chain(str(cause_type), str(cause_msg), array[TraceFrame](cause_frames), str(final_type), str(final_msg), array[TraceFrame](final_frames), bool(is_cause = true)) -> str:
+    str r = traceback_format_exception(cause_type, cause_msg, cause_frames)
+    r = r + "\n"
+    r = r + (is_cause ? traceback_cause_marker() : traceback_context_marker())
+    r = r + "\n"
+    r = r + traceback_format_exception(final_type, final_msg, final_frames)
+    return r
+
+` Print helpers (the Python functions that write to stderr write to stdout).
+func traceback_print_stack(array[TraceFrame](frames)) -> nothing:
+    print(traceback_format_list(frames))
+
+func traceback_print_tb(array[TraceFrame](frames)) -> nothing:
+    traceback_print_stack(frames)
+
+func traceback_print_exc(str(type_name), str(msg), array[TraceFrame](frames)) -> nothing:
+    traceback_print_exception(type_name, msg, frames)
+
+` Parse "  File "x", line 3, in f" lines back into frames (line text kept
+` when the next line is indented further).
+func traceback_frames_from_text(str(text)) -> array[TraceFrame]:
+    array[TraceFrame] r
+    int start = 0
+    while start <= text.size():
+        int nl = text.find("\n", start)
+        if nl < 0: nl = text.size()
+        str line = text.substr(start, nl - start)
+        if line.find("  File \"", 0) == 0:
+            TraceFrame f
+            int q1 = line.find("\"", 0)
+            int q2 = line.find("\"", q1 + 1)
+            if q2 > q1: f.filename = line.substr(q1 + 1, q2 - q1 - 1)
+            int ln = line.find("line ", q2)
+            int in = line.find(", in ", q2)
+            if ln >= 0:
+                str num = ""
+                int p = ln + 5
+                while p < line.size() and line.substr(p, 1) >= "0" and line.substr(p, 1) <= "9":
+                    num = num + line.substr(p, 1)
+                    p = p + 1
+                f.lineno = std::stoi(num)
+            if in >= 0: f.name = line.substr(in + 5)
+            ` the next line, when indented, is the source text
+            if nl < text.size():
+                int nstart = nl + 1
+                int nnl = text.find("\n", nstart)
+                if nnl < 0: nnl = text.size()
+                str next = text.substr(nstart, nnl - nstart)
+                if next.size() > 4 and next.substr(0, 4) == "    ":
+                    f.line = next.substr(4)
+                    start = nnl
+            r.push_back(f)
+        if nl >= text.size(): break
+        start = nl + 1
+    return r

@@ -42,5 +42,91 @@ func main() -> int:
     ex.message = "nope"
     if ex.str() != "DomException(8): nope": return 26
 
+    ` ---- namespaces ----
+    array[str] qp = xml_split_qname("p:tag")
+    if qp[0] != "p" or qp[1] != "tag": return 27
+    array[str] qp2 = xml_split_qname("plain")
+    if qp2[0] != "" or qp2[1] != "plain": return 28
+    if xml_join_qname("p", "tag") != "p:tag" or xml_join_qname("", "x") != "x": return 29
+    XmlNamespaces nsm
+    nsm.add("", "urn:def")
+    nsm.add("p", "urn:p")
+    if nsm.resolve("") != "urn:def" or nsm.resolve("p") != "urn:p": return 30
+    if nsm.resolve("q") != "": return 31
+    if nsm.uri_of("p:x") != "urn:p" or nsm.local_of("p:x") != "x": return 32
+    if nsm.size() != 2: return 33
+    nsm.truncate(1)
+    if nsm.size() != 1 or nsm.resolve("p") != "": return 34
+    if xml_unescape_full("&amp;&#65;&#x42;&quot;") != "&AB\"": return 35
+
+    ` ---- element tree + XPath ----
+    str doc = "<root xmlns=\"urn:def\" xmlns:p=\"urn:p\">\n  <item id=\"a\">one</item>\n  <item id=\"b\">two</item>\n  <p:thing p:kind=\"k\">three</p:thing>\n  <wrap><p:thing>deep</p:thing></wrap>\n</root>"
+    XmlTree t
+    if not t.parse(doc): return 36
+    if t.error.size() != 0: return 37
+    if t.root != 0: return 38
+    if t.local(t.root) != "root" or t.ns_of(t.root) != "urn:def": return 39
+    if t.document_ns.resolve("p") != "urn:p": return 40
+    if t.document_ns.resolve("") != "urn:def": return 41
+
+    array[int] items = t.select(-1, "/root/item")
+    if items.size() != 2: return 42
+    if t.text(items[0]) != "one" or t.text(items[1]) != "two": return 43
+    if t.attr(items[1], "id") != "b": return 44
+    if t.has_attr(items[0], "id") == false or t.has_attr(items[0], "zzz"): return 45
+
+    array[int] all_items = t.select(-1, "//item")
+    if all_items.size() != 2: return 46
+    array[int] second = t.select(-1, "/root/item[2]")
+    if second.size() != 1 or second[0] != items[1]: return 47
+    array[int] by_attr = t.select(-1, "//item[@id='b']")
+    if by_attr.size() != 1 or by_attr[0] != items[1]: return 48
+    array[int] by_presence = t.select(-1, "//item[@id]")
+    if by_presence.size() != 2: return 49
+
+    array[int] things = t.select(-1, "//p:thing")
+    if things.size() != 2: return 50
+    if t.local(things[0]) != "thing" or t.ns_of(things[0]) != "urn:p": return 51
+    if t.qname(things[0]) != "p:thing": return 52
+    if t.attr(things[0], "p:kind") != "k": return 53
+
+    array[int] kids = t.select(-1, "/root/*")
+    if kids.size() != 4: return 54
+    array[int] parents = t.select(-1, "//wrap/..")
+    if parents.size() != 1 or parents[0] != t.root: return 55
+    array[int] self_sel = t.select(-1, "//wrap/.")
+    if self_sel.size() != 1: return 56
+    if t.parent(self_sel[0]) != t.root: return 57
+
+    ` [text()=...] and [not(...)]
+    array[int] by_text = t.select(-1, "//item[text()='two']")
+    if by_text.size() != 1 or by_text[0] != items[1]: return 58
+    array[int] not_attr = t.select(-1, "//*[not(@id)]")
+    if not_attr.size() != 3: return 59
+
+    ` to_str round trips
+    XmlTree t2
+    if not t2.parse(t.to_str()): return 60
+    if t2.local(t2.root) != "root": return 61
+    if t2.select(-1, "//p:thing").size() != 2: return 62
+    if t2.select(-1, "/root/item").size() != 2: return 63
+
+    ` the tail of an element holds the text after it
+    if t.tail(items[0]).find("\n", 0) == -1: return 64
+    ` children and descendants
+    if t.children(t.root).size() != 4: return 65
+    if t.descendants(t.root).size() != 5: return 66
+
+    ` errors
+    XmlTree bad
+    if bad.parse("<a><b></a>"): return 67
+    if bad.error.size() == 0: return 68
+    XmlTree bad2
+    if bad2.parse("<a"): return 69
+    XmlTree bad3
+    if bad3.parse("no markup"): return 70
+    XmlTree none
+    if none.parse(""): return 71
+
     printl("xml ok")
     return 0

@@ -2,10 +2,16 @@
 ` 3.14's datetime).  Plain value classes: Date (y/m/d), Time (h/m/s/us),
 ` DateTime (both) and Timedelta (days/seconds/microseconds, normalized).
 ` Calendar math uses the civil-days algorithm, so arithmetic and weekdays are
-` exact for the whole 1..9999 range.  No time zone database and no "now"
-` (Ijr++ pure libraries have no clock): build values from text or numbers.
+` exact for the whole 1..9999 range.
+` The clock comes from C's time()/localtime()/gmtime(): datetime_now() is
+` local naive time, datetime_utcnow() is UTC naive time, and Timezone gives
+` fixed offsets for aware values (datetime_now_tz, DateTime.astimezone).
+` Timestamps are epoch seconds in a 32-bit int (1970..2038).  No time-zone
+` database (DST rules) - only fixed offsets.
 ` Names carry no extra prefix beyond the Date*/Time* class names because
 ` imported modules share one namespace.
+
+include <ctime>
 
 ` Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
 func datetime_days_from_civil(int(y), int(m), int(d)) -> int:
@@ -336,11 +342,58 @@ class Time():
         if self.second != o.second: return self.second < o.second
         return self.micros < o.micros
 
+` ---- Timezone (fixed offset) ----
+
+` A fixed UTC offset in seconds east of UTC, e.g. +02:00 = 7200.
+class Timezone():
+    Public int offset = 0
+    Public str name = ""
+
+    ` "+02:00", "-05:30" or "Z" for UTC.
+    Public func offset_str(child: self) -> str:
+        if self.offset == 0: return "Z"
+        str sign = self.offset < 0 ? "-" : "+"
+        int a = self.offset < 0 ? -self.offset : self.offset
+        return sign + datetime_two(a / 3600) + ":" + datetime_two((a % 3600) / 60)
+
+    ` "UTC+02:00" / "UTC"
+    Public func to_str(child: self) -> str:
+        if self.offset == 0: return "UTC"
+        return "UTC" + self.offset_str()
+
+    Public func ==(child: self, Timezone(o)) -> bool:
+        return self.offset == o.offset
+
+` UTC (offset 0).
+func timezone_utc() -> Timezone:
+    Timezone t
+    return t
+
+` An offset of hours[:minutes], e.g. timezone_hours(-5, 30) = -05:30.
+func timezone_hours(int(hours), int(minutes = 0)) -> Timezone:
+    Timezone t
+    int m = minutes < 0 ? -minutes : minutes
+    t.offset = hours * 3600
+    if t.offset < 0:
+        t.offset = t.offset - m * 60
+    else:
+        t.offset = t.offset + m * 60
+    return t
+
+` An offset given directly in seconds east of UTC.
+func timezone_seconds(int(seconds)) -> Timezone:
+    Timezone t
+    t.offset = seconds
+    return t
+
 ` ---- DateTime ----
 
 class DateTime():
     Public Date date
     Public Time time
+    ` Set for aware values (see astimezone / now_tz)
+    Public Timezone tz
+    Public bool aware = false
 
     ` "YYYY-MM-DD[ T]HH:MM[:SS[.ffffff]]"
     Public func from_str(child: self, str(s)) -> bool:
@@ -359,6 +412,42 @@ class DateTime():
 
     Public func isoformat(child: self) -> str:
         return self.date.to_str() + "T" + self.time.to_str()
+
+    ` The UTC offset as a Timedelta (0 for naive values).
+    Public func utcoffset(child: self) -> Timedelta:
+        if not self.aware:
+            Timedelta zero
+            return zero
+        return timedelta_seconds(float(self.tz.offset))
+
+    ` This instant in UTC (naive), interpreting naive values as UTC.
+    Public func to_utc(child: self) -> DateTime:
+        DateTime r = self
+        if self.aware:
+            r = self - timedelta_seconds(float(self.tz.offset))
+        r.aware = false
+        r.tz = Timezone()
+        return r
+
+    ` Convert to another fixed offset, keeping the instant.
+    Public func astimezone(child: self, Timezone(tz)) -> DateTime:
+        DateTime utc = self.to_utc()
+        DateTime r = utc + timedelta_seconds(float(tz.offset))
+        r.tz = tz
+        r.aware = true
+        return r
+
+    ` ISO text with the offset when aware ("2026-01-02T03:04:05+02:00").
+    Public func isoformat_tz(child: self) -> str:
+        str r = self.date.to_str() + "T" + self.time.to_str()
+        if self.aware:
+            r = r + self.tz.offset_str()
+        return r
+
+    ` Epoch seconds (aware values use their offset).
+    Public func timestamp(child: self) -> int:
+        DateTime u = self.to_utc()
+        return u.date.ordinal() * 86400 + u.time.seconds_of_day()
 
     ` Days since the epoch including the fraction of the day.
     Public func ordinal(child: self) -> int:
@@ -461,3 +550,59 @@ func datetime_max() -> DateTime:
     d.time.second = 59
     d.time.micros = 999999
     return d
+
+` ---- clock (C time()) ----
+
+func datetime_make(int(y), int(mo), int(d), int(h), int(mi), int(s)) -> DateTime:
+    DateTime r
+    r.date.year = y
+    r.date.month = mo
+    r.date.day = d
+    r.time.hour = h
+    r.time.minute = mi
+    r.time.second = s
+    return r
+
+` Epoch seconds, like time.time() truncated (32-bit int).
+func datetime_time() -> int:
+    time_t t = std::time(null)
+    return int(t)
+
+` Local naive now (microseconds stay 0: time() has second resolution).
+func datetime_now() -> DateTime:
+    time_t t = std::time(null)
+    std::tm* lt = std::localtime(&t)
+    return datetime_make(lt->tm_year + 1900, lt->tm_mon + 1, lt->tm_mday, lt->tm_hour, lt->tm_min, lt->tm_sec)
+
+` UTC naive now.
+func datetime_utcnow() -> DateTime:
+    time_t t = std::time(null)
+    std::tm* gt = std::gmtime(&t)
+    return datetime_make(gt->tm_year + 1900, gt->tm_mon + 1, gt->tm_mday, gt->tm_hour, gt->tm_min, gt->tm_sec)
+
+` Local date today.
+func datetime_today() -> Date:
+    return datetime_now().date
+
+` Aware now in a fixed offset.
+func datetime_now_tz(Timezone(tz)) -> DateTime:
+    DateTime u = datetime_utcnow()
+    return u.astimezone(tz)
+
+` UTC DateTime from epoch seconds (negative values work).
+func datetime_from_timestamp(int(ts)) -> DateTime:
+    int days = ts / 86400
+    int rem = ts % 86400
+    if rem < 0:
+        rem = rem + 86400
+        days = days - 1
+    DateTime r
+    r.date.from_ordinal(days)
+    r.time.hour = rem / 3600
+    r.time.minute = (rem % 3600) / 60
+    r.time.second = rem % 60
+    return r
+
+` Aware DateTime from epoch seconds in a fixed offset.
+func datetime_from_timestamp_tz(int(ts), Timezone(tz)) -> DateTime:
+    return datetime_from_timestamp(ts).astimezone(tz)

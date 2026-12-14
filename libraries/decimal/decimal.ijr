@@ -8,6 +8,8 @@
 ` Names carry a decimal_ prefix (class Decimal) because imported modules
 ` share one namespace.
 
+include <cmath>
+
 ` Zero as an IjrBig.
 func decimal_zero() -> IjrBig:
     IjrBig z = 0 b'IDK
@@ -27,6 +29,11 @@ func decimal_is_digit(int(c)) -> bool:
 func decimal_abs(IjrBig(x)) -> IjrBig:
     if x < 0: return decimal_zero() - x
     return x
+
+` Number of decimal digits of an IjrBig (at least 1).
+func decimal_digit_count(IjrBig(d)) -> int:
+    if d == 0: return 1
+    return str(decimal_abs(d)).size()
 
 class Decimal():
     Public IjrBig digits
@@ -166,14 +173,14 @@ class Decimal():
         r.exp = self.exp + o.exp
         return r
 
-    ` Division with 28 fractional digits (truncated toward zero).
+    ` Division keeping 30 significant digits (truncated toward zero).
     Public func /(child: self, Decimal(o)) -> Decimal:
         Decimal r
         if o.digits == 0:
             r.invalid = true
             r.error = "division by zero"
             return r
-        int shift = 28 + o.exp - self.exp
+        int shift = 28 + decimal_digit_count(o.digits) - decimal_digit_count(self.digits)
         if shift < 0: shift = 0
         IjrBig sn = self.digits * decimal_ten_pow(shift)
         r.digits = sn / o.digits
@@ -283,6 +290,29 @@ class Decimal():
     Public func to_double(child: self) -> double:
         return std::stod(self.to_str())
 
+    ` Square root by Newton's method (invalid for negative input).
+    Public func sqrt(child: self) -> Decimal:
+        Decimal r
+        if self.digits < 0:
+            r.invalid = true
+            r.error = "square root of a negative number"
+            return r
+        if self.digits == 0:
+            return self
+        double x0 = std::sqrt(self.to_double())
+        Decimal guess
+        if x0 == 0.0:
+            guess.from_int(1)
+        else:
+            guess.from_str(str(x0))
+        Decimal two
+        two.from_int(2)
+        for (int k = 0; k < 8; k++):
+            if guess.digits == 0: break
+            guess = (guess + self / guess) / two
+        guess.normalize()
+        return guess
+
 ` Convenience: a Decimal from text (invalid flag set on bad input).
 func decimal_parse(str(s)) -> Decimal:
     Decimal d
@@ -301,3 +331,147 @@ func decimal_sum(array[Decimal](xs)) -> Decimal:
     for x in xs:
         r = r + x
     return r
+
+` ---- square root ----
+
+` Square root of a Decimal (see Decimal.sqrt).
+func decimal_sqrt(Decimal(d)) -> Decimal:
+    return d.sqrt()
+
+` ---- context ----
+
+` Rounding modes (Python's decimal module values).
+func decimal_round_down() -> int: return 0    ` toward zero
+func decimal_round_up() -> int: return 1      ` away from zero
+func decimal_round_floor() -> int: return 2
+func decimal_round_ceiling() -> int: return 3
+func decimal_round_half_up() -> int: return 4
+func decimal_round_half_down() -> int: return 5
+func decimal_round_half_even() -> int: return 6
+func decimal_round_default() -> int: return 6
+
+func decimal_round_name(int(mode)) -> str:
+    if mode == 0: return "ROUND_DOWN"
+    if mode == 1: return "ROUND_UP"
+    if mode == 2: return "ROUND_FLOOR"
+    if mode == 3: return "ROUND_CEILING"
+    if mode == 4: return "ROUND_HALF_UP"
+    if mode == 5: return "ROUND_HALF_DOWN"
+    return "ROUND_HALF_EVEN"
+
+` A precision/rounding context: apply() rounds a value to prec significant
+` digits with the chosen rounding mode; the arithmetic methods apply it to
+` their results.
+class Context():
+    Public int prec = 28
+    Public int rounding = 6
+    Public int emin = -999999
+    Public int emax = 999999
+    Public bool traps = true
+
+    ` Significant digits of d (at least 1).
+    Public func digits_of(child: self, Decimal(d)) -> int:
+        if d.digits == 0: return 1
+        str t = str(decimal_abs(d.digits))
+        return t.size()
+
+    ` Round d to 10^target with this context's rounding mode.
+    Public func round_to(child: self, Decimal(d), int(target)) -> Decimal:
+        Decimal r = d
+        if d.exp >= target:
+            r.digits = d.digits * decimal_ten_pow(d.exp - target)
+            r.exp = target
+            return r
+        IjrBig p = decimal_ten_pow(target - d.exp)
+        IjrBig q = d.digits / p
+        IjrBig rem = d.digits % p
+        IjrBig ar = decimal_abs(rem)
+        bool bump = false
+        int mode = self.rounding
+        if ar == 0:
+            bump = false
+        else if mode == 0:
+            bump = false
+        else if mode == 1:
+            bump = true
+        else if mode == 2:
+            bump = d.digits < 0
+        else if mode == 3:
+            bump = d.digits > 0
+        else if mode == 4:
+            bump = ar * 2 >= p
+        else if mode == 5:
+            bump = ar * 2 > p
+        else:
+            IjrBig twice = ar * 2
+            if twice > p:
+                bump = true
+            else if twice == p:
+                bump = (q % 2) != 0
+        if bump:
+            if d.digits < 0:
+                q = q - 1
+            else:
+                q = q + 1
+        r.digits = q
+        r.exp = target
+        return r
+
+    ` Round d to prec significant digits.
+    Public func apply(child: self, Decimal(d)) -> Decimal:
+        if self.prec <= 0: return d
+        int nd = self.digits_of(d)
+        if nd <= self.prec: return d
+        return self.round_to(d, d.exp + nd - self.prec)
+
+    Public func plus(child: self, Decimal(a)) -> Decimal:
+        return self.apply(a)
+
+    Public func minus(child: self, Decimal(a)) -> Decimal:
+        Decimal r = a
+        r.digits = decimal_zero() - r.digits
+        return self.apply(r)
+
+    Public func add(child: self, Decimal(a), Decimal(b)) -> Decimal:
+        return self.apply(a + b)
+
+    Public func sub(child: self, Decimal(a), Decimal(b)) -> Decimal:
+        return self.apply(a - b)
+
+    Public func mul(child: self, Decimal(a), Decimal(b)) -> Decimal:
+        return self.apply(a * b)
+
+    ` Division rounded to prec significant digits.
+    Public func div(child: self, Decimal(a), Decimal(b)) -> Decimal:
+        Decimal q
+        if b.digits == 0:
+            q.invalid = true
+            q.error = "division by zero"
+            return q
+        int shift = self.prec + 2 + self.digits_of(b) - self.digits_of(a)
+        if shift < 0: shift = 0
+        IjrBig sn = a.digits * decimal_ten_pow(shift)
+        q.digits = sn / b.digits
+        q.exp = a.exp - b.exp - shift
+        return self.apply(q)
+
+    Public func sqrt(child: self, Decimal(d)) -> Decimal:
+        return self.apply(decimal_sqrt(d))
+
+    ` Quantize to 10^target with this context's rounding.
+    Public func quantize(child: self, Decimal(d), int(target)) -> Decimal:
+        return self.round_to(d, target)
+
+    ` Integer power by repeated multiplication (negative exp uses 1/x^|exp|).
+    Public func power(child: self, Decimal(a), int(exp)) -> Decimal:
+        if exp == 0: return decimal_int(1)
+        int e = exp < 0 ? -exp : exp
+        Decimal acc = decimal_int(1)
+        for (int k = 0; k < e; k++):
+            acc = acc * a
+        if exp < 0:
+            return self.div(decimal_int(1), acc)
+        return self.apply(acc)
+
+    Public func to_str(child: self) -> str:
+        return "Context(prec=" + str(self.prec) + ", rounding=" + decimal_round_name(self.rounding) + ")"

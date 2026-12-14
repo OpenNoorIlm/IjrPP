@@ -113,4 +113,66 @@ func main() -> int:
     if timedelta_new(2) - timedelta_new(1) != timedelta_new(1): return 63
     if timedelta_new(1, 3600).to_str() != "1 day, 01:00:00": return 64
     if timedelta_new(2).to_str() != "2 days, 00:00:00": return 65
+
+    ` ---- timezone offsets ----
+    Timezone utc = timezone_utc()
+    if utc.offset != 0 or utc.to_str() != "UTC" or utc.offset_str() != "Z": return 66
+    Timezone plus2 = timezone_hours(2)
+    if plus2.offset != 7200: return 67
+    if plus2.to_str() != "UTC+02:00" or plus2.offset_str() != "+02:00": return 68
+    Timezone negtz = timezone_hours(-5, 30)
+    if negtz.offset != -19800: return 69
+    if negtz.offset_str() != "-05:30": return 70
+    Timezone plus_min = timezone_hours(2, 15)
+    if plus_min.offset != 8100: return 71
+    if not (timezone_seconds(7200) == plus2): return 72
+    if timezone_seconds(0) == plus2: return 73
+
+    ` ---- timestamps ----
+    DateTime epoch = datetime_from_timestamp(0)
+    if epoch.date.year != 1970 or epoch.date.month != 1 or epoch.date.day != 1: return 74
+    if epoch.time.hour != 0 or epoch.time.minute != 0 or epoch.time.second != 0: return 75
+    DateTime ts2 = datetime_from_timestamp(86400 + 3661)
+    if ts2.date.day != 2: return 76
+    if ts2.time.hour != 1 or ts2.time.minute != 1 or ts2.time.second != 1: return 77
+    DateTime tneg = datetime_from_timestamp(-1)
+    if tneg.date.year != 1969 or tneg.date.month != 12 or tneg.date.day != 31: return 78
+    if tneg.time.hour != 23 or tneg.time.minute != 59 or tneg.time.second != 59: return 79
+    DateTime t1000 = datetime_from_timestamp(1000000000)
+    if t1000.date.year != 2001 or t1000.date.month != 9 or t1000.date.day != 9: return 80
+    if t1000.timestamp() != 1000000000: return 81
+    DateTime t500 = datetime_from_timestamp(500000000)
+    if t500.timestamp() != 500000000: return 82
+
+    ` ---- aware conversion ----
+    DateTime base = datetime_from_timestamp(3600)   ` 1970-01-01 01:00 UTC
+    DateTime aware = base.astimezone(plus2)
+    if not aware.aware: return 83
+    if aware.time.hour != 3: return 84
+    if aware.tz.offset != 7200: return 85
+    if aware.utcoffset().seconds != 7200: return 86
+    if aware.timestamp() != 3600: return 87
+    if aware.isoformat_tz() != "1970-01-01T03:00+02:00": return 88
+    DateTime utcback = aware.astimezone(utc)
+    if utcback.time.hour != 1 or utcback.tz.offset != 0: return 89
+    if utcback.aware == false: return 90
+    Timedelta naive_off = base.utcoffset()
+    if naive_off.days != 0 or naive_off.seconds != 0: return 91
+    DateTime negz = base.astimezone(negtz)
+    if negz.time.hour != 19 or negz.date.day != 31 or negz.date.month != 12: return 92
+    if negz.date.year != 1969: return 93
+    DateTime tzts = datetime_from_timestamp_tz(7200, plus2)
+    if tzts.time.hour != 4 or not tzts.aware: return 94
+
+    ` ---- the clock ----
+    if datetime_time() < 1000000000: return 95
+    DateTime now = datetime_now()
+    if now.date.year < 2024 or now.date.year > 3000: return 96
+    DateTime utcnow = datetime_utcnow()
+    if utcnow.date.year < 2024 or utcnow.date.year > 3000: return 97
+    if datetime_today().year < 2024: return 98
+    DateTime tznow = datetime_now_tz(plus2)
+    if not tznow.aware or tznow.date.year < 2024: return 99
+    ` from_timestamp(now.timestamp()) is the same second
+    if datetime_from_timestamp(datetime_time()).date.year < 2024: return 100
     return 0
