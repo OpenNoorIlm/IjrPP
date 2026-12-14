@@ -767,33 +767,56 @@ struct InterpImpl {
     }
 
     // ---- classes ----
-    std::shared_ptr<Object> newObject(const std::string& cls) {
+    std::shared_ptr<Object> newObject(const std::string& cls, const std::vector<Value>& args = {},
+                                      std::shared_ptr<Env> callEnv = nullptr) {
         auto o = std::make_shared<Object>();
         o->cls = cls;
         auto ci = classes.find(cls);
         if (ci != classes.end()) {
             o->decl = ci->second;
-            // fields declared in the class
+            // C++ initialization order: base subobjects first, then members
+            // in declaration order - params (declared first in the generated
+            // struct) before fields, which may use them in their initializers.
+            for (auto& base : ci->second->inherits) inheritFields(o, base);
+            auto e = std::make_shared<Env>();
+            e->parent = callEnv;
+            size_t ai = 0;
+            for (auto& p : ci->second->params) {
+                if (p.kind == ParamKind::Self) continue;
+                if (p.kind == ParamKind::Grouped) {
+                    for (auto& g : p.group) {
+                        Cell c = o->field(g);
+                        if (ai < args.size()) {
+                            Value av = args[ai++];
+                            if (p.type.pointer) { av.ptr = true; *c = av; }
+                            else *c = cloneValue(av);
+                        } else if (p.default_value) *c = eval(*p.default_value, e);
+                        else *c = defaultForType(p.type);
+                        e->vars[g] = c;
+                    }
+                } else {
+                    Cell c = o->field(p.name);
+                    if (ai < args.size()) {
+                        Value av = args[ai++];
+                        if (p.type.pointer) { av.ptr = true; *c = av; }
+                        else *c = cloneValue(av);
+                    } else if (p.default_value) *c = eval(*p.default_value, e);
+                    else *c = defaultForType(p.type);
+                    e->vars[p.name] = c;
+                }
+            }
+            for (auto& kv : o->fields) e->vars.emplace(kv.first, kv.second);
             for (auto& f : ci->second->fields) {
                 auto c = std::make_shared<Value>();
                 if (f->init) {
-                    auto e = std::make_shared<Env>();
                     Value iv = eval(*f->init, e);
                     if (f->type.pointer) { iv.ptr = true; *c = iv; }
                     else *c = cloneValue(iv);
                 }
                 else *c = defaultForType(f->type);
                 o->fields[f->name] = c;
+                e->vars[f->name] = c;
             }
-            // params become fields
-            for (auto& p : ci->second->params) {
-                if (p.kind == ParamKind::Self) continue;
-                if (p.kind == ParamKind::Grouped) {
-                    for (auto& g : p.group) o->field(g);
-                } else o->field(p.name);
-            }
-            // inherited fields
-            for (auto& base : ci->second->inherits) inheritFields(o, base);
         }
         return o;
     }
@@ -801,24 +824,33 @@ struct InterpImpl {
     void inheritFields(std::shared_ptr<Object> o, const std::string& base) {
         auto bi = classes.find(base);
         if (bi == classes.end()) return;
+        for (auto& b : bi->second->inherits) inheritFields(o, b);   // base first
         // The base subobject is built like a new base(): its params exist
         // first (with their defaults), then its field initializers run.
         auto e = std::make_shared<Env>();
+        for (auto& kv : o->fields) e->vars[kv.first] = kv.second;
         for (auto& p : bi->second->params) {
             if (p.kind == ParamKind::Self) continue;
             if (p.kind == ParamKind::Grouped) {
                 for (auto& g : p.group) {
+                    bool existed = o->fields.count(g) != 0;
                     Cell c = o->field(g);
-                    if (c->k == VK::Null && p.default_value) *c = eval(*p.default_value, e);
+                    if (!existed) {
+                        if (p.default_value) *c = eval(*p.default_value, e);
+                        else *c = defaultForType(p.type);
+                    }
                     e->vars[g] = c;
                 }
             } else {
+                bool existed = o->fields.count(p.name) != 0;
                 Cell c = o->field(p.name);
-                if (c->k == VK::Null && p.default_value) *c = eval(*p.default_value, e);
+                if (!existed) {
+                    if (p.default_value) *c = eval(*p.default_value, e);
+                    else *c = defaultForType(p.type);
+                }
                 e->vars[p.name] = c;
             }
         }
-        for (auto& kv : o->fields) e->vars.emplace(kv.first, kv.second);
         for (auto& f : bi->second->fields) {
             if (o->fields.count(f->name)) continue;
             auto c = std::make_shared<Value>();
@@ -832,7 +864,6 @@ struct InterpImpl {
             o->fields[f->name] = c;
             e->vars[f->name] = c;
         }
-        for (auto& b : bi->second->inherits) inheritFields(o, b);
     }
 
     // Type arguments spelled at an instantiation site: Box[Shape] -> Shape.
@@ -851,7 +882,7 @@ struct InterpImpl {
 
     Value instantiate(const std::string& cls, std::vector<Value> args, std::shared_ptr<Env> env,
                       int line = 0, const std::vector<std::string>& targs = {}) {
-        auto o = newObject(cls);
+        auto o = newObject(cls, args, env);
         Value ov; ov.k = VK::Object; ov.obj = o;
         auto ci = classes.find(cls);
         if (ci == classes.end()) return ov;
@@ -863,26 +894,6 @@ struct InterpImpl {
             if (!targs[i].empty()) bindings[ci->second->template_params[i].name] = targs[i];
         checkConstraints(ci->second->constraints, ci->second->template_params,
                          ci->second->params, args, &bindings);
-        // bind params: positional args fill the class params in order
-        size_t ai = 0;
-        for (auto& p : ci->second->params) {
-            if (p.kind == ParamKind::Self) continue;
-            if (p.kind == ParamKind::Grouped) {
-                for (auto& g : p.group) {
-                    if (ai < args.size()) {
-                        Value av = args[ai++];
-                        if (p.type.pointer) { av.ptr = true; *o->field(g) = av; }
-                        else *o->field(g) = cloneValue(av);
-                    } else if (p.default_value) *o->field(g) = eval(*p.default_value, env);
-                }
-            } else {
-                if (ai < args.size()) {
-                    Value av = args[ai++];
-                    if (p.type.pointer) { av.ptr = true; *o->field(p.name) = av; }
-                    else *o->field(p.name) = cloneValue(av);
-                } else if (p.default_value) *o->field(p.name) = eval(*p.default_value, env);
-            }
-        }
         // constructor
         for (auto& f : ci->second->funcs)
             if (f->is_constructor || f->name == "InMySelf") {
@@ -1357,9 +1368,48 @@ struct InterpImpl {
         return applyBinary(b.op, l, r);
     }
 
+    // The operator method name for a binary op, if Ijr lets a class overload
+    // it (func ==(child: self, T(o)) -> bool becomes C++ operator==).
+    static const char* overloadName(BinOp op) {
+        switch (op) {
+            case BinOp::Add: return "+";
+            case BinOp::Sub: return "-";
+            case BinOp::Mul: return "*";
+            case BinOp::Div: return "/";
+            case BinOp::IntDiv: return "//";
+            case BinOp::Eq: return "==";
+            case BinOp::Ne: return "!=";
+            case BinOp::Lt: return "<";
+            case BinOp::Gt: return ">";
+            case BinOp::Le: return "<=";
+            case BinOp::Ge: return ">=";
+            default: return nullptr;
+        }
+    }
+
+    // Call a user-defined operator method on the left operand, like C++
+    // operator overloading. Pointers are excluded: comparing them must stay
+    // address comparison, not call the pointee's operator.
+    bool tryOperator(const Value& a, const Value& b, const std::string& op, Value& out) {
+        if (a.k != VK::Object || !a.obj || a.ptr) return false;
+        FuncDecl* fn = findMethod(a.obj->cls, op);
+        if (!fn) return false;
+        FuncVal fv;
+        fv.fn = fn;
+        fv.closure = globals;
+        fv.self = std::make_shared<Value>(a);
+        out = callFunc(fv, {b}, {}, curLine);
+        return true;
+    }
+
     // The arithmetic itself, shared by binary expressions and compound
     // assignment (x += e computes x + e with the same rules).
     Value applyBinary(BinOp op, const Value& l, const Value& r) {
+        // A class operator method wins over the built-in meaning.
+        if (const char* name = overloadName(op)) {
+            Value out;
+            if (tryOperator(l, r, name, out)) return out;
+        }
         switch (op) {
             case BinOp::Add:
                 if (l.k == VK::Str || r.k == VK::Str) return mkStr(toStr(l) + toStr(r));
@@ -1411,8 +1461,13 @@ struct InterpImpl {
             case VK::Str: return a.s == b.s;
             case VK::Error: return a.s == b.s;
             // Pointers compare by identity (the address), not by what they
-            // point at; non-pointer objects have no value equality.
-            case VK::Object: return a.ptr && b.ptr && a.obj == b.obj;
+            // point at. A value object may define its own operator==.
+            case VK::Object: {
+                if (a.ptr || b.ptr) return a.ptr && b.ptr && a.obj == b.obj;
+                Value out;
+                if (tryOperator(a, b, "==", out)) return truthy(out);
+                return false;
+            }
             case VK::Array: {
                 // array[T] is a std::vector: value arrays compare element-wise
                 // (C++ operator==), pointer arrays compare addresses.
@@ -1455,6 +1510,11 @@ struct InterpImpl {
         const void* pa = ptrAddress(a, ap);
         const void* pb = ptrAddress(b, bp);
         if (ap && bp) return std::less<const void*>()(pa, pb);
+        // A value object may define its own operator<.
+        if (a.k == VK::Object && b.k == VK::Object && !a.ptr && !b.ptr) {
+            Value out;
+            if (tryOperator(a, b, "<", out)) return truthy(out);
+        }
         // Value arrays order lexicographically like std::vector.
         if (a.k == VK::Array && b.k == VK::Array && !a.ptr && !b.ptr && a.arr && b.arr) {
             size_t n = std::min(a.arr->size(), b.arr->size());

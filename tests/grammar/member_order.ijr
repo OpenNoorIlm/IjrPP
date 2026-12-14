@@ -1,0 +1,20 @@
+` class parameters are declared before fields: a field initializer may use
+` them (C++ initializes members in declaration order).
+class Shape(int(sides = 4)):
+    Public int corners = sides
+    Public int doubled = sides * 2
+
+class Nested(int(n = 2)):
+    Public int base = n + 1
+    Public Shape shape = Shape()
+
+func main() -> int:
+    Shape s
+    if s.sides != 4: return 1
+    if s.corners != 4: return 2
+    if s.doubled != 8: return 3
+    Nested t
+    if t.base != 3: return 4
+    if t.shape.sides != 4: return 5
+    if t.shape.corners != 4: return 6
+    return 0

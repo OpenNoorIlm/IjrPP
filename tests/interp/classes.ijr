@@ -16,6 +16,10 @@ class Base:
 class Derived(inherits: Base):
     Public int own = 1
 
+class Sized(int(sides = 4)):
+    Public int corners = sides
+    Public int doubled = sides * 2
+
 class Temp(int(c)):
     property f: int get: return self.c * 9 / 5 + 32 set(v): self.c = (v - 32) * 5 / 9
 
@@ -42,4 +46,8 @@ func main() -> int:
     Derived dv
     if dv.base != 7: return 6
     if dv.own != 1: return 7
+    Sized sz
+    if sz.sides != 4: return 8
+    if sz.corners != 4: return 9
+    if sz.doubled != 8: return 10
     return 0

@@ -1,0 +1,39 @@
+` interpreter test: a class operator method (func ==(child: self, ...))
+` dispatches like C++ operator overloading, for comparisons and arithmetic.
+class Num(int(v)):
+    Public func ==(child: self, Num(o)) -> bool:
+        return self.v == o.v
+    Public func !=(child: self, Num(o)) -> bool:
+        return self.v != o.v
+    Public func <(child: self, Num(o)) -> bool:
+        return self.v < o.v
+    Public func >(child: self, Num(o)) -> bool:
+        return self.v > o.v
+    Public func <=(child: self, Num(o)) -> bool:
+        return self.v <= o.v
+    Public func >=(child: self, Num(o)) -> bool:
+        return self.v >= o.v
+    Public func +(child: self, Num(o)) -> Num:
+        Num r
+        r.v = self.v + o.v
+        return r
+
+func main() -> int:
+    Num a = Num()
+    a.v = 2
+    Num b = Num()
+    b.v = 3
+    if a == b: return 1
+    if not (a != b): return 2
+    if not (a < b): return 3
+    if a > b: return 4
+    if not (a <= b): return 5
+    if a >= b: return 6
+    Num c = a + b
+    if c.v != 5: return 7
+    Num d = Num()
+    d.v = 2
+    if a != d: return 8
+    if not (a == d): return 9
+    printl("operators ok")
+    return 0

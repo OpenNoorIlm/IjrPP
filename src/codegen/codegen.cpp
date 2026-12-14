@@ -461,6 +461,19 @@ void CodeGen::emit_class(ClassDecl& c) {
     // where T: Base on the class - a static_assert member is checked when the
     // class template is instantiated (C++17 allows it at class scope).
     emit_constraint_asserts(c.constraints, c.template_params);
+    // members from params: declared (and initialized) before fields, because
+    // a field initializer may use them and C++ initializes members in
+    // declaration order.
+    for (auto& p : c.params) {
+        if (p.kind == ParamKind::Self) continue;
+        std::string init = p.default_value ? " = " + expr_str(*p.default_value, true) : "{}";
+        if (p.kind == ParamKind::Grouped) {
+            for (auto& g : p.group)
+                line(type_to_str(p.type) + " " + g + init + ";");
+        } else {
+            line(type_to_str(p.type) + " " + p.name + init + ";");
+        }
+    }
     std::vector<std::pair<std::string, std::string>> bitfields;
     for (auto& f : c.fields) {
         if (f->is_signal) {
@@ -502,15 +515,6 @@ void CodeGen::emit_class(ClassDecl& c) {
         indent--;
         line("};");
         line(nm + "_prop_t " + nm + ";");
-    }
-    // members from params (so methods can reference self.<param>).
-    for (auto& p : c.params) {
-        if (p.kind == ParamKind::Grouped) {
-            for (auto& g : p.group)
-                line(type_to_str(p.type) + " " + g + ";");
-        } else if (p.kind != ParamKind::Self) {
-            line(type_to_str(p.type) + " " + p.name + ";");
-        }
     }
     for (auto& m : c.funcs) emit_func(*m, c.name);
     // $move : emit C++ move constructor + move assignment (avoid copies).
