@@ -37,3 +37,4 @@ jit_*.cpp
 /memory.md
 .venv/
 __pycache__/
+host_test.ijr
