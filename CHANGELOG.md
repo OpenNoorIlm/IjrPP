@@ -3,6 +3,28 @@
 All notable changes to Ijr++ are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+- `await`/coroutines: `AwaitExpr`, stackful-fiber suspension in the
+  interpreter, and the emitted `ijr::Awaitable`/`AwaitSource` runtime
+  (with `after`, `after_fn` and host-injectable awaitables).
+- Generic constraints `where T: Base` on functions and classes.
+- C type words: `const unsigned char*`, `unsigned long long`, `char**`.
+- Compound assignment (`+= -= ...`) and multi-argument template calls.
+- Header interop: real C/C++ headers callable (`free(p)` as a call,
+  `using @std`, `p->member`, quoted includes, `ext::` bindings).
+- A runtime ABI (`docs/runtime_abi.md`, version 4) and a C embedding API
+  (`src/embed/ijr_embed.h`).
+- The interpreter matches the compiled backend's semantics (32-bit
+  `int`, C++ chars, value copies for arrays and objects, pointer
+  identity, operator overloads).
+- Libraries: a large Python 3.14 stdlib port (json, re, hashlib,
+  struct, web, http, urllib, email, pickle, and many more - see
+  `libraries/catalog.txt`), plus a full HTTP/1.1 + HTTP/2 + WebSocket
+  + TLS server (`web`), and a Jupyter-style notebook (main/normal/
+  markdown cells, a kernel, .ipynb import/export).
+
 ## [0.9.0] - 2026-12-13
 
 ### Added
