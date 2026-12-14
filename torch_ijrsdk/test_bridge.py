@@ -53,6 +53,9 @@ def main():
     if check("softmax64", ti.softmax64((D * 2)(0.0, 0.0), 2), [0.5, 0.5], 0.000000000001) != 0: return 25
     if abs(ti.dot64(ad, ad, 4) - 30.0) > 0.000000000001: return 26
     if abs(ti.tsum64(ad, 4) - 10.0) > 0.000000000001: return 27
+    if check("abs64", ti.abs64((D * 3)(-1.5, 0.0, 2.5), 3), [1.5, 0.0, 2.5], 0.000000000001) != 0: return 28
+    if check("max64", ti.max64(ad, (D * 4)(2.0, 1.0, 4.0, 3.0), 4), [2.0, 2.0, 4.0, 4.0], 0.000000000001) != 0: return 29
+    if check("min64", ti.min64(ad, (D * 4)(2.0, 1.0, 4.0, 3.0), 4), [1.0, 1.0, 3.0, 3.0], 0.000000000001) != 0: return 30
     # the AMD GPU backend, when this machine has the device
     if ti.set_backend(1) == 0:
         try:

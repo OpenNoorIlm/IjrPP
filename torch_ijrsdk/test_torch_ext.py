@@ -192,6 +192,18 @@ def main():
     torch.ops.torch_ijrsdk.relu(r64g).sum().backward()
     if not torch.equal(r64g.grad,
                        torch.tensor([1.0, 0.0, 1.0], dtype=torch.float64)): return 67
+    ab64 = torch.tensor([-1.5, 0.0, 2.5], dtype=torch.float64)
+    if close("abs f64", torch.ops.torch_ijrsdk.abs(ab64), torch.abs(ab64), T, T) != 0: return 68
+    mx1_64 = torch.tensor([1.0, 5.0, -2.0], dtype=torch.float64)
+    mx2_64 = torch.tensor([3.0, 2.0, 4.0], dtype=torch.float64)
+    if close("max f64", torch.ops.torch_ijrsdk.max(mx1_64, mx2_64),
+             torch.maximum(mx1_64, mx2_64), T, T) != 0: return 69
+    if close("min f64", torch.ops.torch_ijrsdk.min(mx1_64, mx2_64),
+             torch.minimum(mx1_64, mx2_64), T, T) != 0: return 70
+    ab64g = torch.tensor([-1.5, 0.0, 2.5], dtype=torch.float64, requires_grad=True)
+    torch.ops.torch_ijrsdk.abs(ab64g).sum().backward()
+    if not torch.equal(ab64g.grad,
+                       torch.tensor([-1.0, 0.0, 1.0], dtype=torch.float64)): return 71
 
     # autograd in double precision
     x64 = a.double().requires_grad_(True)
@@ -211,7 +223,7 @@ def main():
         pass
     # ... and an op without an f64 kernel still refuses float64
     try:
-        torch.ops.torch_ijrsdk.abs(torch.ones(3, dtype=torch.float64))
+        torch.ops.torch_ijrsdk.tanh(torch.ones(3, dtype=torch.float64))
         return 31
     except TypeError:
         pass

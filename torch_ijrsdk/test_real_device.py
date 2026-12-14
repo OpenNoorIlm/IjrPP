@@ -319,6 +319,40 @@ def test_float64():
     close("f64 softmax value", got.cpu(), torch.softmax(l64.cpu(), 0),
           tol=1e-12)
 
+    # abs / max / min (ABI 4)
+    v64 = torch.tensor([-1.5, 0.0, 2.5], dtype=torch.float64).to("ijrsdk")
+    rd.ROUTE_LOG = []
+    got = v64.abs()
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 abs routed, got %r" % (routes,), "abs" in routes)
+    close("f64 abs value", got.cpu(), v64.cpu().abs(), tol=1e-12)
+
+    o64 = torch.tensor([2.0, 1.0, 4.0], dtype=torch.float64).to("ijrsdk")
+    rd.ROUTE_LOG = []
+    got = torch.maximum(v64, o64)
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 max routed, got %r" % (routes,), "max" in routes)
+    close("f64 max value", got.cpu(), torch.maximum(v64.cpu(), o64.cpu()),
+          tol=1e-12)
+
+    rd.ROUTE_LOG = []
+    got = torch.minimum(v64, o64)
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 min routed, got %r" % (routes,), "min" in routes)
+    close("f64 min value", got.cpu(), torch.minimum(v64.cpu(), o64.cpu()),
+          tol=1e-12)
+
+    # scale is the aten mul.Scalar spelling
+    rd.ROUTE_LOG = []
+    got = torch.ops.aten.mul.Scalar(v64, 3.0)
+    routes = list(rd.ROUTE_LOG)
+    rd.ROUTE_LOG = None
+    check("f64 scale routed, got %r" % (routes,), "scale" in routes)
+    close("f64 scale value", got.cpu(), v64.cpu() * 3.0, tol=1e-12)
+
     # autograd in double precision
     xd = a.detach().clone().to("ijrsdk").requires_grad_(True)
     (xd @ xd.t()).sum().backward()
@@ -327,11 +361,27 @@ def test_float64():
     close("f64 autograd", xd.grad.cpu(), xc.grad, tol=1e-10)
 
 
+def test_aten_coverage():
+    from torch_ijrsdk import torch_ext
+    torch_ext.register()
+    exported = set(torch_ext.OPS)
+    check("the extension exports ops", len(exported) >= 15)
+    missing = sorted(exported - set(rd.IJRSDK_ATEN_COVERAGE))
+    check("every exported op is mapped to an aten kernel, missing %r"
+          % (missing,), not missing)
+    from torch._C import DispatchKey
+    for op, kernels in sorted(rd.IJRSDK_ATEN_COVERAGE.items()):
+        for name in kernels:
+            check("%s (%s) has a PrivateUse1 kernel" % (name, op),
+                  torch._C._dispatch_has_kernel_for_dispatch_key(
+                      "aten::" + name, DispatchKey.PrivateUse1))
+
+
 def main():
     tests = [test_creation, test_fill, test_ijrsdk_matmul, test_ijrsdk_add,
              test_autograd, test_cpu_roundtrip, test_views,
              test_fallback_views, test_copy_from_and_resize, test_resize,
-             test_device_rng, test_float64]
+             test_device_rng, test_float64, test_aten_coverage]
     for test in tests:
         test()
         print("ok  %s" % test.__name__)

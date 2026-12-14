@@ -264,9 +264,10 @@ def _fallback(op, *args, **kwargs):
 
 # The bridge exports f64 entry points for these ops (ABI 2); the rest are
 # float32 only and fall back to the generic path for double tensors.
-_F64_BINARY = {"ijrsdk_vecadd", "ijrsdk_mul", "ijrsdk_sub", "ijrsdk_div"}
+_F64_BINARY = {"ijrsdk_vecadd", "ijrsdk_mul", "ijrsdk_sub", "ijrsdk_div",
+               "ijrsdk_max", "ijrsdk_min"}
 _F64_UNARY = {"ijrsdk_sqrt", "ijrsdk_exp", "ijrsdk_neg", "ijrsdk_log",
-              "ijrsdk_relu"}
+              "ijrsdk_relu", "ijrsdk_abs"}
 
 
 def _same_float_dtype(*ts):
@@ -415,6 +416,40 @@ def _relu(a):
     return _unary("relu", "ijrsdk_relu", torch.ops.aten.relu.default)(a)
 
 
+def _abs(a):
+    return _unary("abs", "ijrsdk_abs", torch.ops.aten.abs.default)(a)
+
+
+def _tanh(a):
+    return _unary("tanh", "ijrsdk_tanh", torch.ops.aten.tanh.default)(a)
+
+
+def _sigmoid(a):
+    return _unary("sigmoid", "ijrsdk_sigmoid", torch.ops.aten.sigmoid.default)(a)
+
+
+def _maximum(a, b):
+    return _binary("max", "ijrsdk_max", torch.ops.aten.maximum.default)(a, b)
+
+
+def _minimum(a, b):
+    return _binary("min", "ijrsdk_min", torch.ops.aten.minimum.default)(a, b)
+
+
+def _mul_scalar(a, other):
+    """aten::mul.Scalar - the aten spelling of torch_ijrsdk.scale."""
+    if (isinstance(a, torch.Tensor) and isinstance(other, (int, float))
+            and not isinstance(other, bool) and _same_float_dtype(a)):
+        a = a.contiguous()
+        out = torch.empty_like(a)
+        func = "ijrsdk_scale_f64" if a.dtype == torch.float64 else "ijrsdk_scale"
+        _status(getattr(_ijr().lib, func)(_ptr(a), _ptr(out), a.numel(),
+                                         float(other)), "scale")
+        _log("scale")
+        return out
+    return _generic(torch.ops.aten.mul.Scalar, (a, other), {})
+
+
 _RANDOM_DTYPES = (torch.float32, torch.float64, torch.float16, torch.bfloat16)
 
 
@@ -471,6 +506,33 @@ def _copy_from_and_resize(self, dst):
 
 # ---------------------------------------------------------------- register
 
+# Every op the extension exports (torch_ext.register) and the aten kernels
+# that route it to IjrSDK on this device.  `matmul` and `softmax` are
+# CompositeImplicitAutograd, so they are covered through their primitives.
+# test_real_device.py checks this table against the extension and the
+# dispatcher.
+IJRSDK_ATEN_COVERAGE = {
+    "matmul": ("mm", "mv"),
+    "vecadd": ("add.Tensor",),
+    "softmax": ("_softmax",),
+    "relu": ("relu",),
+    "mul": ("mul.Tensor", "mul.Scalar"),
+    "exp": ("exp",),
+    "div": ("div.Tensor",),
+    "neg": ("neg",),
+    "sub": ("sub.Tensor",),
+    "sqrt": ("sqrt",),
+    "log": ("log",),
+    "scale": ("mul.Scalar",),
+    "abs": ("abs",),
+    "max": ("maximum",),
+    "min": ("minimum",),
+    "tanh": ("tanh",),
+    "sigmoid": ("sigmoid",),
+    "dot": ("dot",),
+    "sum": ("sum",),
+}
+
 _KERNELS = {
     "mm": _mm,
     "mv": _mv,
@@ -478,11 +540,17 @@ _KERNELS = {
     "sub.Tensor": _sub,
     "div.Tensor": _div,
     "mul.Tensor": _mul,
+    "mul.Scalar": _mul_scalar,
     "neg": _unary("neg", "ijrsdk_neg", torch.ops.aten.neg.default),
     "exp": _unary("exp", "ijrsdk_exp", torch.ops.aten.exp.default),
     "sqrt": _unary("sqrt", "ijrsdk_sqrt", torch.ops.aten.sqrt.default),
     "log": _unary("log", "ijrsdk_log", torch.ops.aten.log.default),
     "relu": _relu,
+    "abs": _abs,
+    "tanh": _tanh,
+    "sigmoid": _sigmoid,
+    "maximum": _maximum,
+    "minimum": _minimum,
     "sum": _sum,
     "_softmax": _softmax,
     "dot": _dot,

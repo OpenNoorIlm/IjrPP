@@ -282,10 +282,14 @@ class IjrAbs(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a):
-        _f32(a)
+        dt = _dtype(a)
         import torch_ijrsdk as ti
         ctx.save_for_backward(a)
-        return _flat(ti.abs(a.contiguous(), a.numel()), a.shape)
+        if dt == torch.float64:
+            c = ti.abs64(a.contiguous(), a.numel())
+        else:
+            c = ti.abs(a.contiguous(), a.numel())
+        return _flat(c, a.shape, dt)
 
     @staticmethod
     def backward(ctx, g):
@@ -298,20 +302,24 @@ class IjrMax(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
-        _f32(a, b)
+        dt = _dtype(a, b)
         import torch_ijrsdk as ti
         a2, b2 = torch.broadcast_tensors(a, b)
         a2, b2 = a2.contiguous(), b2.contiguous()
         ctx.shapes = (a.shape, b.shape)
         ctx.save_for_backward(a2, b2)
-        return _flat(ti.max(a2, b2, a2.numel()), a2.shape)
+        if dt == torch.float64:
+            c = ti.max64(a2, b2, a2.numel())
+        else:
+            c = ti.max(a2, b2, a2.numel())
+        return _flat(c, a2.shape, dt)
 
     @staticmethod
     def backward(ctx, g):
         a, b = ctx.saved_tensors
-        half = (a == b).float() * 0.5
-        da = g * ((a > b).float() + half)
-        db = g * ((b > a).float() + half)
+        half = (a == b).to(a.dtype) * 0.5
+        da = g * ((a > b).to(a.dtype) + half)
+        db = g * ((b > a).to(b.dtype) + half)
         return _unbcast(da, ctx.shapes[0]), _unbcast(db, ctx.shapes[1])
 
 
@@ -320,20 +328,24 @@ class IjrMin(torch.autograd.Function):
 
     @staticmethod
     def forward(ctx, a, b):
-        _f32(a, b)
+        dt = _dtype(a, b)
         import torch_ijrsdk as ti
         a2, b2 = torch.broadcast_tensors(a, b)
         a2, b2 = a2.contiguous(), b2.contiguous()
         ctx.shapes = (a.shape, b.shape)
         ctx.save_for_backward(a2, b2)
-        return _flat(ti.min(a2, b2, a2.numel()), a2.shape)
+        if dt == torch.float64:
+            c = ti.min64(a2, b2, a2.numel())
+        else:
+            c = ti.min(a2, b2, a2.numel())
+        return _flat(c, a2.shape, dt)
 
     @staticmethod
     def backward(ctx, g):
         a, b = ctx.saved_tensors
-        half = (a == b).float() * 0.5
-        da = g * ((a < b).float() + half)
-        db = g * ((b < a).float() + half)
+        half = (a == b).to(a.dtype) * 0.5
+        da = g * ((a < b).to(a.dtype) + half)
+        db = g * ((b < a).to(b.dtype) + half)
         return _unbcast(da, ctx.shapes[0]), _unbcast(db, ctx.shapes[1])
 
 
@@ -454,6 +466,32 @@ class IjrSum(torch.autograd.Function):
 
 _registered = None
 
+# The ops the extension exports: name -> (schema, autograd implementation).
+# This is the single source of truth used by register() and by the device
+# coverage test (torch_ijrsdk.real_device.IJRSDK_ATEN_COVERAGE maps each one to
+# the aten kernel that routes it to IjrSDK).
+OPS = {
+    "matmul": ("matmul(Tensor a, Tensor b) -> Tensor", IjrMatmul),
+    "vecadd": ("vecadd(Tensor a, Tensor b) -> Tensor", IjrVecadd),
+    "softmax": ("softmax(Tensor a) -> Tensor", IjrSoftmax),
+    "relu": ("relu(Tensor a) -> Tensor", IjrRelu),
+    "mul": ("mul(Tensor a, Tensor b) -> Tensor", IjrMul),
+    "exp": ("exp(Tensor a) -> Tensor", IjrExp),
+    "div": ("div(Tensor a, Tensor b) -> Tensor", IjrDiv),
+    "neg": ("neg(Tensor a) -> Tensor", IjrNeg),
+    "sub": ("sub(Tensor a, Tensor b) -> Tensor", IjrSub),
+    "sqrt": ("sqrt(Tensor a) -> Tensor", IjrSqrt),
+    "log": ("log(Tensor a) -> Tensor", IjrLog),
+    "scale": ("scale(Tensor a, float s) -> Tensor", IjrScale),
+    "abs": ("abs(Tensor a) -> Tensor", IjrAbs),
+    "max": ("max(Tensor a, Tensor b) -> Tensor", IjrMax),
+    "min": ("min(Tensor a, Tensor b) -> Tensor", IjrMin),
+    "tanh": ("tanh(Tensor a) -> Tensor", IjrTanh),
+    "sigmoid": ("sigmoid(Tensor a) -> Tensor", IjrSigmoid),
+    "dot": ("dot(Tensor a, Tensor b) -> Tensor", IjrDot),
+    "sum": ("sum(Tensor a) -> Tensor", IjrSum),
+}
+
 
 def register():
     """Idempotently register the ops in the torch_ijrsdk namespace."""
@@ -461,43 +499,9 @@ def register():
     if _registered is not None:
         return _registered
     lib = torch.library.Library("torch_ijrsdk", "FRAGMENT")
-    lib.define("matmul(Tensor a, Tensor b) -> Tensor")
-    lib.define("vecadd(Tensor a, Tensor b) -> Tensor")
-    lib.define("softmax(Tensor a) -> Tensor")
-    lib.define("relu(Tensor a) -> Tensor")
-    lib.define("mul(Tensor a, Tensor b) -> Tensor")
-    lib.define("exp(Tensor a) -> Tensor")
-    lib.define("div(Tensor a, Tensor b) -> Tensor")
-    lib.define("neg(Tensor a) -> Tensor")
-    lib.define("sub(Tensor a, Tensor b) -> Tensor")
-    lib.define("sqrt(Tensor a) -> Tensor")
-    lib.define("log(Tensor a) -> Tensor")
-    lib.define("scale(Tensor a, float s) -> Tensor")
-    lib.define("abs(Tensor a) -> Tensor")
-    lib.define("max(Tensor a, Tensor b) -> Tensor")
-    lib.define("min(Tensor a, Tensor b) -> Tensor")
-    lib.define("tanh(Tensor a) -> Tensor")
-    lib.define("sigmoid(Tensor a) -> Tensor")
-    lib.define("dot(Tensor a, Tensor b) -> Tensor")
-    lib.define("sum(Tensor a) -> Tensor")
-    lib.impl("matmul", IjrMatmul.apply)
-    lib.impl("vecadd", IjrVecadd.apply)
-    lib.impl("softmax", IjrSoftmax.apply)
-    lib.impl("relu", IjrRelu.apply)
-    lib.impl("mul", IjrMul.apply)
-    lib.impl("exp", IjrExp.apply)
-    lib.impl("div", IjrDiv.apply)
-    lib.impl("neg", IjrNeg.apply)
-    lib.impl("sub", IjrSub.apply)
-    lib.impl("sqrt", IjrSqrt.apply)
-    lib.impl("log", IjrLog.apply)
-    lib.impl("scale", IjrScale.apply)
-    lib.impl("abs", IjrAbs.apply)
-    lib.impl("max", IjrMax.apply)
-    lib.impl("min", IjrMin.apply)
-    lib.impl("tanh", IjrTanh.apply)
-    lib.impl("sigmoid", IjrSigmoid.apply)
-    lib.impl("dot", IjrDot.apply)
-    lib.impl("sum", IjrSum.apply)
+    for schema, _ in OPS.values():
+        lib.define(schema)
+    for name, (_, impl) in OPS.items():
+        lib.impl(name, impl.apply)
     _registered = lib
     return lib

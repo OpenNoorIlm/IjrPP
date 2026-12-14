@@ -13,6 +13,7 @@ that layer, plus a Python module that wires it up.
 | `csrc/ijr_device.cpp` | PyTorch C++ extension: `c10::Allocator`, `DeviceGuardImplInterface`, `PrivateUse1HooksInterface`, `GeneratorImpl`, `empty.memory_format`, `empty_strided`, `as_strided`, `_copy_from`, `resize_` |
 | `real_device.py` | loads the extension (`torch.utils.cpp_extension.load`), renames PrivateUse1 to `ijrsdk`, registers `torch.ijrsdk`, registers the IjrSDK-backed aten kernels and a generic fallback |
 | `test_real_device.py` | the test (`make torch-real-device-test`) |
+| `bench_real_device.py` | device vs cpu timings (`python -m torch_ijrsdk.bench_real_device`) |
 
 ## What the C++ layer registers
 
@@ -62,17 +63,27 @@ for the ops of `torch_ext.py`:
 | `sum` | `sum` | `ijrsdk_sum` / `ijrsdk_sum_f64` |
 | `softmax` | `_softmax` | `ijrsdk_softmax` / `ijrsdk_softmax_f64` |
 | `dot` | `dot` | `ijrsdk_dot` / `ijrsdk_dot_f64` |
+| `abs` | `abs` | `ijrsdk_abs` / `ijrsdk_abs_f64` |
+| `max` | `maximum` | `ijrsdk_max` / `ijrsdk_max_f64` |
+| `min` | `minimum` | `ijrsdk_min` / `ijrsdk_min_f64` |
+| `scale` | `mul.Scalar` | `ijrsdk_scale` / `ijrsdk_scale_f64` |
+| `tanh` | `tanh` | `ijrsdk_tanh` (f32 only) |
+| `sigmoid` | `sigmoid` | `ijrsdk_sigmoid` (f32 only) |
 
-`scale` has no aten equivalent and stays a `torch.ops.torch_ijrsdk` op.
+The op -> aten mapping is `real_device.IJRSDK_ATEN_COVERAGE`, and
+`test_aten_coverage` checks it against `torch_ext.OPS` (every exported op is
+mapped) and against the dispatcher (every mapped aten kernel has a
+PrivateUse1 implementation).
+
 `matmul` and `softmax.int` are CompositeImplicitAutograd and are deliberately
 not overridden: their decomposition *is* their autograd formula, so the
 IjrSDK routing lives on their primitives (`mm`, `mv`, `_softmax`).
 
-The bridge exports f64 entry points for every op above (`*_f64`, ABI 3), so
-float64 tensors are routed through IjrSDK exactly like float32 ones.  The
-remaining bridge ops (`abs`, `max`, `min`, `tanh`, `sigmoid`) have no f64
-export yet and stay float32-only; float64 tensors still work for them through
-the generic fallback.
+The bridge exports f64 entry points for every op above except `tanh` and
+`sigmoid` (`*_f64`, ABI 4), so float64 tensors are routed through IjrSDK
+exactly like float32 ones.  `Device64` has no f64 tanh/sigmoid kernels, so
+those two stay float32-only in the bridge; float64 tensors still work for them
+through the generic fallback.
 
 The kernels write straight into the device tensor's memory (the pointers go to
 `libijrsdk.so`), and autograd is the normal PyTorch autograd above them - the
@@ -106,12 +117,37 @@ ok  test_device_rng      # device generator: seed, state round-trip, independenc
                          #   from CPU RNG, explicit torch.Generator(device="ijrsdk")
 ok  test_float64         # every bridge op with an f64 export routed to *_f64
                          #   (ROUTE_LOG), correct values, f64 autograd
+ok  test_aten_coverage   # every op the extension exports is mapped to an aten
+                         #   kernel that has a PrivateUse1 implementation
 ```
 
 Beyond the test: `nn.Linear` forward/backward, SGD and Adam updates match the
 CPU bit for bit (same seed), `max`/`min`/`sort`, `cat`, `view`/`reshape`/
 slicing, `torch.arange`, `.to(dtype)`, and `torch.tensor(..., device="ijrsdk")`
 all work.
+
+## Performance (honest numbers)
+
+`python -m torch_ijrsdk.bench_real_device`, best of 10 after warmup, on this
+machine (AMD Ryzen laptop, torch 2.15 CPU build):
+
+| op | cpu | device | device / cpu |
+| --- | --- | --- | --- |
+| matmul f32 128x128 | 0.051 ms | 5.661 ms | 111x |
+| matmul f64 128x128 | 0.106 ms | 5.686 ms | 53x |
+| add f32 64k | 0.023 ms | 0.454 ms | 20x |
+| mul f32 64k | 0.020 ms | 0.423 ms | 21x |
+| relu f32 64k | 0.017 ms | 0.323 ms | 19x |
+| exp f32 64k | 0.054 ms | 6.372 ms | 118x |
+| add f64 64k | 0.031 ms | 4.181 ms | 133x |
+
+The device path is 20-130x slower than ATen's vectorized CPU kernels. That is
+inherent to the current stack, not a bug: every routed op crosses a Python
+kernel + the ctypes bridge, which copies elements one by one into Ijr `Tensor`
+objects, and the Ijr CPU kernels are scalar loops (`exp` and the f64 ops are
+the most expensive per element). The numbers are about honesty, not speed -
+the point of the device is that the dispatch/autograd machinery is real, and
+the compute path can be replaced underneath it.
 
 ## Fallback view aliasing - exact behaviour
 
@@ -146,9 +182,9 @@ runs the CPU kernel.  When converting results back:
   fallback (correct values, but it copies).
 * **f64 acceleration.**  The bridge's `*_f64` entry points run on the CPU
   `Device64` kernels (IjrSDK's AMD backend for f64 is being brought up
-  separately), so double tensors are correct but not GPU-accelerated.  Every
-  Device64 op has an f64 export now; `abs`, `max`, `min`, `tanh` and `sigmoid`
-  are the bridge ops without one and use the generic fallback in f64.
+  separately), so double tensors are correct but not GPU-accelerated.
+  `tanh`/`sigmoid` have no f64 SDK kernel at all and use the generic fallback
+  in f64.
 * **`torch.manual_seed` does not seed the device** (use
   `torch.ijrsdk.manual_seed_all`); the device RNG engine is host-side.
 * **Non-contiguous random fills** (`uniform_`/`normal_` on a non-contiguous

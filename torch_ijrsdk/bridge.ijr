@@ -298,9 +298,31 @@ $export func ijrsdk_dot_f64(double*(a), double*(b), int(n)) -> double:
 $export func ijrsdk_sum_f64(double*(a), int(n)) -> double:
     return Device64::open().sum(BridgeIn64(a, n))
 
+` c = |a|, n doubles.
+$export func ijrsdk_abs_f64(double*(a), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().abs(BridgeIn64(a, n), r)
+    return BridgeOut64(r, c, n)
+
+` c = max(a, b), n doubles.
+$export func ijrsdk_max_f64(double*(a), double*(b), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().max(BridgeIn64(a, n), BridgeIn64(b, n), r)
+    return BridgeOut64(r, c, n)
+
+` c = min(a, b), n doubles.
+$export func ijrsdk_min_f64(double*(a), double*(b), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    Tensor64 r
+    Device64::open().min(BridgeIn64(a, n), BridgeIn64(b, n), r)
+    return BridgeOut64(r, c, n)
+
 ` ABI version: bump when the exported signatures change.
 ` 2 added the *_f64 entry points (double buffers) next to the f32 ones.
 ` 3 added the remaining *_f64 entry points (neg, log, relu, softmax, scale,
 `   dot, sum).
+` 4 added abs, max and min in f64.
 $export func ijrsdk_abi_version() -> int:
-    return 3
+    return 4

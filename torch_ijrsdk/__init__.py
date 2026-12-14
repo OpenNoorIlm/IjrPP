@@ -89,6 +89,12 @@ lib.ijrsdk_dot_f64.argtypes = [PD, PD, ctypes.c_int]
 lib.ijrsdk_dot_f64.restype = ctypes.c_double
 lib.ijrsdk_sum_f64.argtypes = [PD, ctypes.c_int]
 lib.ijrsdk_sum_f64.restype = ctypes.c_double
+lib.ijrsdk_abs_f64.argtypes = [PD, PD, ctypes.c_int]
+lib.ijrsdk_abs_f64.restype = ctypes.c_int
+lib.ijrsdk_max_f64.argtypes = [PD, PD, PD, ctypes.c_int]
+lib.ijrsdk_max_f64.restype = ctypes.c_int
+lib.ijrsdk_min_f64.argtypes = [PD, PD, PD, ctypes.c_int]
+lib.ijrsdk_min_f64.restype = ctypes.c_int
 lib.ijrsdk_set_backend.argtypes = [ctypes.c_int]
 lib.ijrsdk_set_backend.restype = ctypes.c_int
 lib.ijrsdk_backend.restype = ctypes.c_int
@@ -369,6 +375,30 @@ def dot64(a, b, n):
 
 def tsum64(a, n):
     return lib.ijrsdk_sum_f64(_dptr(a), n)
+
+
+def abs64(a, n):
+    c = (D * n)()
+    st = lib.ijrsdk_abs_f64(_dptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_abs_f64 failed: %d" % st)
+    return c
+
+
+def max64(a, b, n):
+    c = (D * n)()
+    st = lib.ijrsdk_max_f64(_dptr(a), _dptr(b), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_max_f64 failed: %d" % st)
+    return c
+
+
+def min64(a, b, n):
+    c = (D * n)()
+    st = lib.ijrsdk_min_f64(_dptr(a), _dptr(b), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_min_f64 failed: %d" % st)
+    return c
 
 
 # ---- the Torch extension (registered when torch is importable) ----
