@@ -205,7 +205,7 @@ jip-test: jip $(OUT)
 # Compile and run every package's *_test.ijr in the Ijr++ standard library catalog.
 libraries-test: ijr-compile
 	@set -e; \
-	for f in libraries/*/*_test.ijr; do \
+	for f in libraries/*/*_test.ijr libraries/web/web_fuzz.ijr; do \
 	  echo "=== $$f"; \
 	  extra=""; \
 	  case "$$f" in libraries/web/*|libraries/integration/*) extra="--link -lssl --link -lcrypto";; esac; \

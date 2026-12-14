@@ -419,6 +419,7 @@ func web_upper(str(s)) -> str:
     return r
 
 ` Parse a decimal integer; stops at the first non-digit (0 when none).
+` Saturates at 2147483647 instead of overflowing (huge Content-Lengths).
 func web_to_int(str(s)) -> int:
     str t = web_trim(s)
     int v = 0
@@ -430,7 +431,12 @@ func web_to_int(str(s)) -> int:
     while i < t.size():
         int d = web_find("0123456789", t.substr(i, 1))
         if d < 0: break
-        v = v * 10 + d
+        if v > 214748364:
+            v = 2147483647
+        else if v == 214748364 and d > 7:
+            v = 2147483647
+        else:
+            v = v * 10 + d
         i = i + 1
     if neg: return -v
     return v
@@ -439,14 +445,18 @@ func web_to_int(str(s)) -> int:
 func web_hex_value(str(c)) -> int:
     return web_find("0123456789abcdef", web_lower(c))
 
-` Parse a hexadecimal integer, or -1 when s is empty/invalid.
+` Parse a hexadecimal integer, or -1 when s is empty/invalid. Saturates at
+` 2147483647 instead of overflowing (huge chunk sizes).
 func web_hex_to_int(str(s)) -> int:
     int v = 0
     int count = 0
     for (int i = 0; i < s.size(); i++):
         int d = web_hex_value(s.substr(i, 1))
         if d < 0: return -1
-        v = v * 16 + d
+        if v > 134217727:
+            v = 2147483647
+        else:
+            v = v * 16 + d
         count = count + 1
     if count == 0: return -1
     return v
@@ -630,6 +640,11 @@ func web_huffman_decode(str(s), ref bool(ok)) -> str:
     for (int i = 0; i < s.size(); i++):
         int b = web_byte_at(s, i)
         for (int k = 7; k >= 0; k--):
+            ` the longest HPACK code is 30 bits: a 31st bit is invalid, and
+            ` shifting past 31 would overflow
+            if nbits >= 30:
+                ok = false
+                return ""
             cur = (cur << 1) | ((b >> k) & 1)
             nbits = nbits + 1
             int sym = -1
@@ -637,7 +652,7 @@ func web_huffman_decode(str(s), ref bool(ok)) -> str:
                 if lens[j] == nbits and codes[j] == cur:
                     sym = j
                     break
-            if sym == 256 or nbits > 30:
+            if sym == 256:
                 ok = false
                 return ""
             if sym >= 0:
@@ -804,7 +819,8 @@ func web_chunked_scan(str(s)) -> int:
                 if te < 0: return -1
                 if te == i: return i + 2
                 i = te + 2
-        if s.size() < i + size + 2: return -1
+        int avail = s.size() - i
+        if size > avail or avail - size < 2: return -1
         i = i + size + 2
 
 ` Decode a chunked body (chunk extensions are ignored).
@@ -824,8 +840,9 @@ func web_dechunk(str(s)) -> str:
         int size = web_hex_to_int(web_trim(line))
         if size <= 0: break
         i = eol + eol_len
-        if i + size > s.size():
-            r = r + s.substr(i, s.size() - i)
+        int avail = s.size() - i
+        if size > avail:
+            r = r + s.substr(i, avail)
             break
         r = r + s.substr(i, size)
         i = i + size
@@ -1193,23 +1210,42 @@ func web_ws_mask(str(payload), str(key)) -> str:
         r = r + web_byte_str(web_byte_at(payload, i) ^ web_byte_at(key, i % 4))
     return r
 
-` Length of the first complete frame in raw, or -1 when more is needed.
-func web_ws_frame_len(str(raw)) -> int:
-    if raw.size() < 2: return -1
+` Payload length encoded in the first frame header (raw has >= 2 bytes), or
+` -1 for an encoding we cannot handle. 64-bit lengths are only accepted when
+` the high word is zero and the low word fits a positive int, so nothing can
+` overflow.
+func web_ws_payload_len(str(raw)) -> int:
     int b1 = web_byte_at(raw, 1)
     int len = b1 & 0x7F
-    int off = 2
     if len == 126:
         if raw.size() < 4: return -1
         len = web_byte_at(raw, 2) * 256 + web_byte_at(raw, 3)
-        off = 4
     else if len == 127:
         if raw.size() < 10: return -1
-        ` 64-bit length: the high word must be 0 for us
+        if web_byte_at(raw, 2) != 0 or web_byte_at(raw, 3) != 0 or web_byte_at(raw, 4) != 0 or web_byte_at(raw, 5) != 0: return -1
+        if (web_byte_at(raw, 6) & 128) != 0: return -1
         len = web_byte_at(raw, 6) * 16777216 + web_byte_at(raw, 7) * 65536 + web_byte_at(raw, 8) * 256 + web_byte_at(raw, 9)
+    return len
+
+` Header length of the first frame (before the payload).
+func web_ws_header_len(str(raw)) -> int:
+    int b1 = web_byte_at(raw, 1)
+    int off = 2
+    if (b1 & 0x7F) == 126:
+        off = 4
+    else if (b1 & 0x7F) == 127:
         off = 10
     if (b1 & 0x80) != 0: off = off + 4
-    if raw.size() < off + len: return -1
+    return off
+
+` Length of the first complete frame in raw, or -1 when more is needed.
+func web_ws_frame_len(str(raw)) -> int:
+    if raw.size() < 2: return -1
+    int len = web_ws_payload_len(raw)
+    if len < 0: return -1
+    int off = web_ws_header_len(raw)
+    if raw.size() < off: return -1
+    if len > raw.size() - off: return -1
     return off + len
 
 ` Build a server (unmasked) frame.
@@ -1252,13 +1288,11 @@ func web_ws_parse(str(raw)) -> WebSocketFrame:
     f.fin = (b0 & 0x80) != 0
     f.opcode = b0 & 0x0F
     f.masked = (b1 & 0x80) != 0
-    int len = b1 & 0x7F
+    int len = web_ws_payload_len(raw)
     int off = 2
-    if len == 126:
-        len = web_byte_at(raw, 2) * 256 + web_byte_at(raw, 3)
+    if (b1 & 0x7F) == 126:
         off = 4
-    else if len == 127:
-        len = web_byte_at(raw, 6) * 16777216 + web_byte_at(raw, 7) * 65536 + web_byte_at(raw, 8) * 256 + web_byte_at(raw, 9)
+    else if (b1 & 0x7F) == 127:
         off = 10
     str mask = ""
     if f.masked:
@@ -1483,7 +1517,8 @@ func web_hpack_static_value(int(idx)) -> str:
     if idx == 14: return "500"
     return ""
 
-` HPACK integer with an n-bit prefix at pos (pos advances).
+` HPACK integer with an n-bit prefix at pos (pos advances). Returns -1 on a
+` truncated or oversized integer instead of overflowing.
 func web_hpack_int(str(s), int(n), ref int(pos)) -> int:
     if pos >= s.size(): return -1
     int mask = (1 << n) - 1
@@ -1494,10 +1529,12 @@ func web_hpack_int(str(s), int(n), ref int(pos)) -> int:
     while pos < s.size():
         int b = web_byte_at(s, pos)
         pos = pos + 1
+        ` m <= 21 keeps the shift and the sum far from the int limit
+        if m > 21: return -1
         v = v + ((b & 127) << m)
         m = m + 7
-        if (b & 128) == 0: break
-    return v
+        if (b & 128) == 0: return v
+    return -1
 
 ` HPACK string literal at pos. Huffman-coded strings are decoded; ok is
 ` false on a malformed code or padding.
@@ -1507,7 +1544,7 @@ func web_hpack_str(str(s), ref int(pos), ref bool(ok)) -> str:
         return ""
     bool huff = (web_byte_at(s, pos) & 128) != 0
     int len = web_hpack_int(s, 7, pos)
-    if len < 0 or pos + len > s.size():
+    if len < 0 or pos > s.size() or len > s.size() - pos:
         ok = false
         return ""
     str raw = s.substr(pos, len)
@@ -1606,6 +1643,7 @@ func web_hpack_fields_ctx(str(block), ref HpackContext(ctx), ref array[str](name
                 values.push_back(web_hpack_ctx_value(ctx, idx))
         else if (b & 64) != 0:
             int idx = web_hpack_int(block, 6, pos)
+            if idx < 0: ok = false
             str name = web_hpack_ctx_name(ctx, idx)
             if idx == 0: name = web_hpack_str(block, pos, ok)
             str value = web_hpack_str(block, pos, ok)
@@ -1619,6 +1657,7 @@ func web_hpack_fields_ctx(str(block), ref HpackContext(ctx), ref array[str](name
             if not web_hpack_resize(ctx, sz): ok = false
         else:
             int idx = web_hpack_int(block, 4, pos)
+            if idx < 0: ok = false
             str name = web_hpack_ctx_name(ctx, idx)
             if idx == 0: name = web_hpack_str(block, pos, ok)
             str value = web_hpack_str(block, pos, ok)

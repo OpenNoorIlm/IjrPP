@@ -1,0 +1,206 @@
+` web_fuzz.ijr - deterministic robustness fuzzing for the web parsers.
+` Random mutations of valid HTTP/1.1 requests, HTTP/2 frames, HPACK blocks,
+` WebSocket frames and chunked bodies are fed to web_parse_request,
+` web_h2_parse, web_hpack_decode, web_ws_parse and web_dechunk. Every call
+` must return a sane result (ok or an error): no crash, no out-of-range read,
+` no exception escaping. Run it under --internal-error for ASan+UBSan:
+`   ./ijr-compile libraries/web/web_fuzz.ijr --module-path libraries \
+`       -o /tmp/web_fuzz --link -lssl --link -lcrypto --internal-error
+import ijr::web
+
+` PRNG and counters (a class keeps the static state, like Http2Frame does).
+class Fuzz():
+    Public static int state = 1
+    Public static int errors = 0
+    Public static int calls = 0
+
+` Seed the deterministic LCG.
+func fz_seed(int(seed)) -> nothing:
+    Fuzz::state = seed & 0x7fffffff
+    if Fuzz::state == 0: Fuzz::state = 1
+
+` Next pseudo-random value in [0, 2^31). The multiply runs in 64-bit and is
+` masked back, so it never overflows.
+func fz_next() -> int:
+    long x = Fuzz::state
+    x = (x * 1103515245 + 12345) & 0x7fffffff
+    Fuzz::state = int(x)
+    return Fuzz::state
+
+` Uniform value in [0, n) (0 for n <= 0).
+func fz_range(int(n)) -> int:
+    if n <= 0: return 0
+    return fz_next() % n
+
+` s repeated n times.
+func fz_repeat(str(s), int(n)) -> str:
+    str r = ""
+    for (int i = 0; i < n; i++):
+        r = r + s
+    return r
+
+` A short hex preview of a mutated input (first 48 bytes).
+func fz_hex(str(s)) -> str:
+    str hex = "0123456789abcdef"
+    str r = ""
+    int n = s.size()
+    if n > 48: n = 48
+    for (int i = 0; i < n; i++):
+        int v = web_byte_at(s, i)
+        r = r + hex.substr(v / 16, 1) + hex.substr(v % 16, 1)
+    return r
+
+` Record a failed invariant (the process itself keeps running).
+func fz_fail(str(what), str(input)) -> nothing:
+    Fuzz::errors = Fuzz::errors + 1
+    printl("fuzz FAIL: ", what, " len=", input.size(), " hex=", fz_hex(input))
+
+` Random mutations of a valid seed: byte flips, truncation, insertion,
+` duplicated slices and nasty tokens (huge lengths, chunk sizes, 0xff runs).
+func fz_mutate(str(seed)) -> str:
+    str s = seed
+    int ops = 1 + fz_range(4)
+    for (int i = 0; i < ops; i++):
+        int op = fz_range(5)
+        if op == 0 and s.size() > 0:
+            int p = fz_range(s.size())
+            s = s.substr(0, p) + web_byte_str(fz_next() & 255) + s.substr(p + 1, s.size() - p - 1)
+        else if op == 1 and s.size() > 0:
+            s = s.substr(0, fz_range(s.size()))
+        else if op == 2:
+            int p = 0
+            if s.size() > 0: p = fz_range(s.size() + 1)
+            s = s.substr(0, p) + web_byte_str(fz_next() & 255) + web_byte_str(fz_next() & 255) + s.substr(p, s.size() - p)
+        else if op == 3 and s.size() > 0:
+            int a = fz_range(s.size())
+            int b = a + fz_range(s.size() - a)
+            int p = fz_range(s.size() + 1)
+            s = s.substr(0, p) + s.substr(a, b - a) + s.substr(p, s.size() - p)
+        else:
+            array[str] nasty
+            nasty.push_back("\r\n\r\n")
+            nasty.push_back("\n\n")
+            nasty.push_back("ffffffff")
+            nasty.push_back("999999999999999999999999")
+            nasty.push_back(web_byte_str(255) + web_byte_str(255) + web_byte_str(255) + web_byte_str(255))
+            nasty.push_back(web_byte_str(127) + web_byte_str(255) + web_byte_str(255) + web_byte_str(255) + web_byte_str(255) + web_byte_str(255))
+            nasty.push_back("Content-Length: 2147483647\r\n\r\n")
+            nasty.push_back("Transfer-Encoding: chunked\r\n\r\n")
+            s = s + nasty[fz_range(nasty.size())]
+    return s
+
+` ---- the five parser checks ----
+
+func fz_check_request(str(s)) -> nothing:
+    Fuzz::calls = Fuzz::calls + 1
+    HttpRequest req = web_parse_request(s)
+    if req.header_names.size() != req.header_values.size(): fz_fail("request header arrays", s)
+    if req.param_names.size() != req.param_values.size(): fz_fail("request param arrays", s)
+    if req.ok:
+        if req.body.size() > s.size(): fz_fail("request body larger than input", s)
+        if req.path.size() > s.size() + 1: fz_fail("request path larger than input", s)
+        if req.method.size() == 0: fz_fail("ok request without method", s)
+    int cl = web_content_length(req)
+    if cl < 0: fz_fail("negative content length", s)
+    int end = web_request_end(s)
+    if end >= 0 and end > s.size(): fz_fail("request end past the input", s)
+
+func fz_check_h2(str(s)) -> nothing:
+    Fuzz::calls = Fuzz::calls + 1
+    Http2Frame f = web_h2_parse(s)
+    int total = web_h2_frame_len(s)
+    if f.type < 0:
+        if total >= 0: fz_fail("h2 frame_len ok but parse failed", s)
+        return
+    if total < 0 or total > s.size(): fz_fail("h2 parsed frame past the input", s)
+    if f.payload.size() != total - 9: fz_fail("h2 payload length mismatch", s)
+    if f.type > 255 or f.flags < 0 or f.flags > 255: fz_fail("h2 type/flags out of range", s)
+    if f.stream < 0: fz_fail("h2 negative stream", s)
+    str block = web_h2_header_block(f)
+    if block.size() > s.size(): fz_fail("h2 header block larger than input", s)
+
+func fz_check_hpack(str(s)) -> nothing:
+    Fuzz::calls = Fuzz::calls + 1
+    HttpRequest req
+    web_hpack_decode(s, req)
+    if req.header_names.size() != req.header_values.size(): fz_fail("hpack header arrays", s)
+    for (int i = 0; i < req.header_names.size(); i++):
+        if req.header_names[i].size() == 0: fz_fail("hpack request header without name", s)
+    array[str] names
+    array[str] values
+    HpackContext ctx
+    web_hpack_fields_ctx(s, ctx, names, values)
+    if names.size() != values.size(): fz_fail("hpack field arrays", s)
+    for (int i = 0; i < names.size(); i++):
+        if names[i].size() == 0: fz_fail("hpack field without name", s)
+
+func fz_check_ws(str(s)) -> nothing:
+    Fuzz::calls = Fuzz::calls + 1
+    int len = web_ws_frame_len(s)
+    WebSocketFrame f = web_ws_parse(s)
+    if len >= 0:
+        if len > s.size(): fz_fail("ws frame length past the input", s)
+        if f.opcode < 0: fz_fail("ws frame_len ok but parse failed", s)
+    else if f.opcode >= 0:
+        fz_fail("ws parsed an incomplete frame", s)
+    if f.opcode >= 0:
+        if f.opcode > 15: fz_fail("ws opcode out of range", s)
+        if f.payload.size() > s.size(): fz_fail("ws payload larger than input", s)
+
+func fz_check_chunked(str(s)) -> nothing:
+    Fuzz::calls = Fuzz::calls + 1
+    str d = web_dechunk(s)
+    if d.size() > s.size(): fz_fail("dechunk larger than input", s)
+    int scan = web_chunked_scan(s)
+    if scan >= 0 and scan > s.size(): fz_fail("chunked scan past the input (" + str(scan) + ")", s)
+
+` ---- seeds and the loop ----
+
+func fz_run(int(rounds)) -> nothing:
+    array[str] req_seeds
+    req_seeds.push_back("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    req_seeds.push_back("POST /echo HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello")
+    req_seeds.push_back("POST /u?q=1 HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwiki\r\n5\r\npedia\r\n0\r\n\r\n")
+    req_seeds.push_back("GET /a%20b HTTP/1.0\r\nConnection: keep-alive\r\nX: y\r\n\r\n")
+    array[str] h2_seeds
+    h2_seeds.push_back(web_h2_frame(1, 5, 1, web_hpack_indexed(2) + web_hpack_indexed(4) + web_hpack_indexed(6)))
+    h2_seeds.push_back(web_h2_frame(0, 1, 1, "hello"))
+    h2_seeds.push_back(web_h2_frame(4, 0, 0, web_byte_str(0) + web_byte_str(4) + web_h2_window(65535)))
+    h2_seeds.push_back(web_h2_frame(2, 0, 3, web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(15)))
+    h2_seeds.push_back(web_h2_frame(5, 4, 1, web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(2) + web_hpack_indexed(2)))
+    array[str] hp_seeds
+    hp_seeds.push_back(web_hpack_indexed(2))
+    hp_seeds.push_back(web_hpack_literal(4, "/x"))
+    hp_seeds.push_back(web_hpack_literal_inc_name("x-test", "value"))
+    hp_seeds.push_back(web_hpack_string_best("www.example.com"))
+    hp_seeds.push_back(web_hpack_size_update(0))
+    hp_seeds.push_back(web_byte_str(0x82) + web_byte_str(0x86) + web_byte_str(0x84))
+    array[str] ws_seeds
+    ws_seeds.push_back(web_ws_frame(WebSocketFrame::OP_TEXT, "hello"))
+    ws_seeds.push_back(web_ws_client_frame(WebSocketFrame::OP_TEXT, "hello", "abcd"))
+    ws_seeds.push_back(web_ws_frame(WebSocketFrame::OP_TEXT, "abc", false) + web_ws_frame(WebSocketFrame::OP_CONT, "def", true))
+    ws_seeds.push_back(web_byte_str(0x89) + web_byte_str(2) + "hi")
+    ` 64-bit length with a nonzero high word / the top bit set: must be rejected
+    ws_seeds.push_back(web_byte_str(0x81) + web_byte_str(127) + fz_repeat(web_byte_str(255), 8))
+    ws_seeds.push_back(web_byte_str(0x81) + web_byte_str(127) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + fz_repeat(web_byte_str(255), 4))
+    array[str] ck_seeds
+    ck_seeds.push_back("4\r\nwiki\r\n5\r\npedia\r\n0\r\n\r\n")
+    ck_seeds.push_back("0\r\n\r\n")
+    ck_seeds.push_back("a\r\n0123456789\r\n0\r\n\r\n")
+    ck_seeds.push_back("ffffffff\r\nx\r\n")
+    ck_seeds.push_back("99999999999999999999\r\n")
+    for (int i = 0; i < rounds; i++):
+        fz_check_request(fz_mutate(req_seeds[fz_range(req_seeds.size())]))
+        fz_check_h2(fz_mutate(h2_seeds[fz_range(h2_seeds.size())]))
+        fz_check_hpack(fz_mutate(hp_seeds[fz_range(hp_seeds.size())]))
+        fz_check_ws(fz_mutate(ws_seeds[fz_range(ws_seeds.size())]))
+        fz_check_chunked(fz_mutate(ck_seeds[fz_range(ck_seeds.size())]))
+
+func main() -> int:
+    fz_seed(0x5eed)
+    fz_run(500)
+    if Fuzz::errors != 0:
+        printl("web fuzz FAILED: ", Fuzz::errors, " invariant(s) over ", Fuzz::calls, " parser calls")
+        return 1
+    printl("web fuzz ok (", Fuzz::calls, " parser calls)")
+    return 0
