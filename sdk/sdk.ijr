@@ -856,6 +856,10 @@ class Device64():
     Public func(Tensor64) -> Tensor64 gpuRelu = null
     Public func(Tensor64, double) -> Tensor64 gpuScale = null
     Public func(Tensor64) -> Tensor64 gpuNeg = null
+    Public func(Tensor64) -> Tensor64 gpuAbs = null
+    Public func(Tensor64, Tensor64) -> Tensor64 gpuMax = null
+    Public func(Tensor64, Tensor64) -> Tensor64 gpuMin = null
+    Public func(Tensor64, Tensor64, int, int, int) -> Tensor64 gpuMatmul = null
     Public func(Tensor64) -> double gpuSum = null
     Public func(Tensor64, Tensor64) -> double gpuDot = null
 
@@ -938,12 +942,30 @@ class Device64():
         Cpu64Neg(a, c)
 
     Public func abs(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuAbs != null:
+                c.copy_from(self.gpuAbs(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Abs(a, c)
 
     Public func max(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuMax != null:
+                c.copy_from(self.gpuMax(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Max(a, b, c)
 
     Public func min(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuMin != null:
+                c.copy_from(self.gpuMin(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Min(a, b, c)
 
     Public func exp(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
@@ -987,6 +1009,11 @@ class Device64():
         return Cpu64Dot(a, b)
 
     Public func matmul(child: self, Tensor64(a), Tensor64(b), int(rows), int(inner), int(cols)) -> Tensor64:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuMatmul != null:
+                return self.gpuMatmul(a, b, rows, inner, cols)
+            if self.backend == "gpu":
+                NoGpu("gpu")
         return Cpu64Matmul(a, b, rows, inner, cols)
 
     Public func softmax(child: self, Tensor64(a)) -> Tensor64:

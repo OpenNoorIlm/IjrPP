@@ -1998,6 +1998,25 @@ bool matchKernel64(FuncDecl& f, GpuPlan& plan) {
             plan.op = GpuOp::Sqrt;
             return true;
         }
+        // abs64(a[i]) - clears the sign bit (no v_abs_f64)
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "abs64")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Abs;
+            return true;
+        }
+        // max64(a[i], b[i]) / min64(a[i], b[i]) - v_max_f64 / v_min_f64
+        if (cl->args.size() == 2 && sameIdent(cl->callee.get(), "max64")) {
+            if (!arrIndex(cl->args[0].get(), x) || !arrIndex(cl->args[1].get(), y)) return false;
+            plan.op = GpuOp::Max;
+            plan.usesB = true;
+            return true;
+        }
+        if (cl->args.size() == 2 && sameIdent(cl->callee.get(), "min64")) {
+            if (!arrIndex(cl->args[0].get(), x) || !arrIndex(cl->args[1].get(), y)) return false;
+            plan.op = GpuOp::Min;
+            plan.usesB = true;
+            return true;
+        }
         return false;
     }
     if (auto* ter = dynamic_cast<TernaryExpr*>(as->value.get())) {
@@ -2031,6 +2050,66 @@ bool matchMatmul(FuncDecl& f) {
     std::vector<std::string> ar, in;
     for (auto& p : f.params) {
         if (isFloatArray(p.type)) ar.push_back(pname(p));
+        else if (isInt(p.type)) in.push_back(pname(p));
+        else return false;
+    }
+    if (ar.size() != 3 || in.size() != 4) return false;
+    const std::string& A = ar[0], B = ar[1], C = ar[2];
+    const std::string& inner = in[0], cols = in[1], rows = in[2], i = in[3];
+    if (f.body.size() != 1) return false;
+
+    auto* rf = dynamic_cast<ForStmt*>(f.body[0].get());
+    if (!rf || !rf->init || rf->init->name != "r" || rf->inc_op != IncOp::Inc) return false;
+    if (!rf->init->init || !dynamic_cast<const IntLit*>(rf->init->init.get())) return false;
+    auto* rcond = asBin(rf->cond.get(), BinOp::Lt);
+    if (!rcond || !sameIdent(rcond->l.get(), "r") || !sameIdent(rcond->r.get(), rows)) return false;
+    if (rf->body.size() != 3) return false;
+
+    auto* acc = dynamic_cast<VarDecl*>(rf->body[0].get());
+    if (!acc || acc->name != "acc" || !acc->init) return false;
+    auto* zero = dynamic_cast<const FloatLit*>(acc->init.get());
+    if (!zero || zero->value != 0.0) return false;
+
+    auto* fs = dynamic_cast<ForStmt*>(rf->body[1].get());
+    if (!fs || !fs->init || fs->init->name != "k" || fs->inc_op != IncOp::Inc) return false;
+    if (!fs->init->init || !dynamic_cast<const IntLit*>(fs->init->init.get())) return false;
+    auto* cond = asBin(fs->cond.get(), BinOp::Lt);
+    if (!cond || !sameIdent(cond->l.get(), "k") || !sameIdent(cond->r.get(), inner)) return false;
+    if (fs->body.size() != 1) return false;
+    auto* es = dynamic_cast<ExprStmt*>(fs->body[0].get());
+    if (!es || !es->expr) return false;
+    auto* as = dynamic_cast<AssignExpr*>(es->expr.get());
+    if (!as || !sameIdent(as->target.get(), "acc")) return false;
+    auto* add = asBin(as->value.get(), BinOp::Add);
+    if (!add || !sameIdent(add->l.get(), "acc")) return false;
+    auto* mul = asBin(add->r.get(), BinOp::Mul);
+    if (!mul) return false;
+    auto* ia = asIndex(mul->l.get(), A);
+    if (!ia) return false;
+    auto* iaIdx = asBin(index_of(ia), BinOp::Add);
+    if (!iaIdx || !isMulIdents(iaIdx->l.get(), "r", inner) || !sameIdent(iaIdx->r.get(), "k")) return false;
+    auto* ib = asIndex(mul->r.get(), B);
+    if (!ib) return false;
+    auto* ibIdx = asBin(index_of(ib), BinOp::Add);
+    if (!ibIdx || !isMulIdents(ibIdx->l.get(), "k", cols) || !sameIdent(ibIdx->r.get(), i)) return false;
+
+    auto* es3 = dynamic_cast<ExprStmt*>(rf->body[2].get());
+    if (!es3 || !es3->expr) return false;
+    auto* as3 = dynamic_cast<AssignExpr*>(es3->expr.get());
+    if (!as3 || !sameIdent(as3->value.get(), "acc")) return false;
+    auto* ic = asIndex(as3->target.get(), C);
+    if (!ic) return false;
+    auto* icIdx = asBin(index_of(ic), BinOp::Add);
+    if (!icIdx || !isMulIdents(icIdx->l.get(), "r", cols) || !sameIdent(icIdx->r.get(), i)) return false;
+    return true;
+}
+
+// The f64 twin of matchMatmul: array[double] operands and a double accumulator.
+bool matchMatmul64(FuncDecl& f) {
+    if (f.params.size() != 7) return false;
+    std::vector<std::string> ar, in;
+    for (auto& p : f.params) {
+        if (isDoubleArray(p.type)) ar.push_back(pname(p));
         else if (isInt(p.type)) in.push_back(pname(p));
         else return false;
     }
@@ -2533,6 +2612,15 @@ void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
     } else if (plan.op == GpuOp::MulScalar) {
         g.emit(0xD2810001, "v_mul_f64 v[1:2], v[1:2], s[6:7]");
         g.emit(0x00000D01);
+    } else if (plan.op == GpuOp::Abs) {
+        g.emit(0x260404FF, "v_and_b32 v2, 0x7fffffff, v2");   // clear the sign bit (high dword)
+        g.emit(0x7FFFFFFF);
+    } else if (plan.op == GpuOp::Max) {
+        g.emit(0xD2830001, "v_max_f64 v[1:2], v[1:2], v[3:4]");
+        g.emit(0x00020701);
+    } else if (plan.op == GpuOp::Min) {
+        g.emit(0xD2820001, "v_min_f64 v[1:2], v[1:2], v[3:4]");
+        g.emit(0x00020701);
     }
     g.emit(0xDC748000, "global_store_dwordx2 v0, v[1:2], s[4:5]");
     g.emit(0x00040100);
@@ -2592,6 +2680,71 @@ void buildMatmul(GpuAsm& g) {
     g.emit(0x24060682, "v_lshlrev_b32 v3, 2, v3");
     g.emit(0x68060700, "v_add_u32 v3, v0, v3");
     g.emit(0xDC708000, "global_store_dword v3, v1, s[4:5]");
+    g.emit(0x00040103);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0x80098109, "s_add_u32 s9, s9, 1");
+    g.emit(0xBF0A0809, "s_cmp_lt_u32 s9, s8");
+    g.branch(0xBF850000, "s_cbranch_scc1 rowloop", "rowloop");
+    g.emit(0xBF810000, "s_endpgm");
+    g.resolve();
+}
+
+// f64 matmul: the same row/column structure as buildMatmul with VGPR pairs
+// and v_fma_f64; offsets are in bytes of doubles (lane*8, cols*8, stride 8).
+// Uses v0..v10, so the caller raises PGM_RSRC1 to 12 VGPRs.
+void buildMatmul64(GpuAsm& g) {
+    // s[0:1]=a, s[2:3]=b, s[4:5]=c, s6=inner, s7=cols, s8=rows, s9=row counter.
+    // v0 = lane*8, v1:2 = acc, v3 = a offset, v4 = b offset, v5:6 / v7:8 =
+    // loaded pairs, v9 = cols*8, v10 = k left.
+    for (int s = 0; s < 9; ++s) {
+        static const char* notes[9] = {
+            "s_mov_b32 s0, a_lo", "s_mov_b32 s1, a_hi", "s_mov_b32 s2, b_lo",
+            "s_mov_b32 s3, b_hi", "s_mov_b32 s4, c_lo", "s_mov_b32 s5, c_hi",
+            "s_mov_b32 s6, inner", "s_mov_b32 s7, cols", "s_mov_b32 s8, rows",
+        };
+        static const char* ops[9] = {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "x0", "x1", "x2"};
+        g.emit(0xBE8000FFu | (unsigned(s) << 16), notes[s]);
+        g.mark(ops[s]);
+        g.emit(0);
+    }
+    g.emit(0xD28C0000, "v_mbcnt_lo_u32_b32 v0, -1, 0");
+    g.emit(0x000100C1);
+    g.emit(0xD28D0000, "v_mbcnt_hi_u32_b32 v0, -1, v0");
+    g.emit(0x000200C1);
+    g.emit(0x24000083, "v_lshlrev_b32 v0, 3, v0");     // lane*8
+    g.emit(0x7E120207, "v_mov_b32 v9, s7");
+    g.emit(0x24121283, "v_lshlrev_b32 v9, 3, v9");     // cols*8
+    g.emit(0xBE890080, "s_mov_b32 s9, 0");             // r = 0
+    g.label("rowloop");
+    g.emit(0x7E020280, "v_mov_b32 v1, 0");             // acc lo
+    g.emit(0x7E040280, "v_mov_b32 v2, 0");             // acc hi
+    g.emit(0x7E140206, "v_mov_b32 v10, s6");           // k left = inner
+    g.emit(0x7E0A0209, "v_mov_b32 v5, s9");
+    g.emit(0x10060A06, "v_mul_u32_u24 v3, s6, v5");    // r*inner
+    g.emit(0x24060683, "v_lshlrev_b32 v3, 3, v3");     // a offset bytes (doubles)
+    g.emit(0x7E080300, "v_mov_b32 v4, v0");            // b offset = lane*8
+    g.emit(0xBF068006, "s_cmp_eq_u32 s6, 0");
+    g.branch(0xBF850000, "s_cbranch_scc1 kdone", "kdone");
+    g.label("kloop");
+    g.emit(0xDC548000, "global_load_dwordx2 v[5:6], v3, s[0:1]");
+    g.emit(0x05000003);
+    g.emit(0xDC548000, "global_load_dwordx2 v[7:8], v4, s[2:3]");
+    g.emit(0x07020004);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xD1CC0001, "v_fma_f64 v[1:2], v[5:6], v[7:8], v[1:2]");
+    g.emit(0x04060F05);
+    g.emit(0x68060688, "v_add_u32 v3, 8, v3");
+    g.emit(0x68080909, "v_add_u32 v4, v9, v4");
+    g.emit(0xD135000A, "v_sub_u32 v10, v10, 1");
+    g.emit(0x0001030A);
+    g.emit(0x7D9A1480, "v_cmp_ne_u32 vcc, 0, v10");
+    g.branch(0xBF870000, "s_cbranch_vccnz kloop", "kloop");
+    g.label("kdone");
+    g.emit(0x7E0A0209, "v_mov_b32 v5, s9");
+    g.emit(0x10060A07, "v_mul_u32_u24 v3, s7, v5");    // r*cols
+    g.emit(0x24060683, "v_lshlrev_b32 v3, 3, v3");
+    g.emit(0x68060700, "v_add_u32 v3, v0, v3");
+    g.emit(0xDC748000, "global_store_dwordx2 v3, v[1:2], s[4:5]");
     g.emit(0x00040103);
     g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
     g.emit(0x80098109, "s_add_u32 s9, s9, 1");
@@ -2799,6 +2952,9 @@ std::string emit_gpu_kernels(Program& prog) {
             emitFunc(f->name, g);
         } else if (matchMatmul(*f)) {
             buildMatmul(g);
+            emitFunc(f->name, g);
+        } else if (matchMatmul64(*f)) {
+            buildMatmul64(g);
             emitFunc(f->name, g);
         } else if (SoftmaxPlan sp; matchSoftmax(*f, sp)) {
             buildSoftmax(g);

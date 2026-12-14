@@ -159,6 +159,34 @@ $kernel func dot64(array[double](a), array[double](b), ref array[double](c), int
         s = s + a[k] * b[k]
     c[0] = s
 
+` f64 abs / max / min: CPU helpers the compiler matches by name (there is no
+` v_abs_f64; abs clears the sign bit, max/min are v_max_f64 / v_min_f64).
+func abs64(double(x)) -> double:
+    return x < 0.0 ? -x : x
+
+func max64(double(a), double(b)) -> double:
+    return a > b ? a : b
+
+func min64(double(a), double(b)) -> double:
+    return a < b ? a : b
+
+$kernel func absk64(array[double](a), ref array[double](c), int(i)) -> nothing:
+    c[i] = abs64(a[i])
+
+$kernel func maxk64(array[double](a), array[double](b), ref array[double](c), int(i)) -> nothing:
+    c[i] = max64(a[i], b[i])
+
+$kernel func mink64(array[double](a), array[double](b), ref array[double](c), int(i)) -> nothing:
+    c[i] = min64(a[i], b[i])
+
+` f64 matmul: same shape as matmul, one lane per column, v_fma_f64 inner loop.
+$kernel func matmul64(array[double](a), array[double](b), ref array[double](c), int(inner), int(cols), int(rows), int(i)) -> nothing:
+    for (int r = 0; r < rows; r++):
+        double acc = 0.0
+        for (int k = 0; k < inner; k++):
+            acc = acc + a[r * inner + k] * b[k * cols + i]
+        c[r * cols + i] = acc
+
 ` $lane in arithmetic: the lane id as a float term (i % 64 on the CPU).
 $kernel func addlane(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] + float($lane)
@@ -332,4 +360,22 @@ func main() -> int:
     if dout[0] != 3.0: return 37
     dot64(dv, dv, dout, 3)
     if dout[0] != 9.5: return 38
+    ` abs / max / min / matmul on the CPU
+    array[double] dneg = [-1.5, 2.5]
+    for (int i = 0; i < 2; i++):
+        absk64(dneg, dc, i)
+    if dc[0] != 1.5 or dc[1] != 2.5: return 39
+    for (int i = 0; i < 2; i++):
+        maxk64(da, db, dc, i)
+    if dc[0] != 1.5 or dc[1] != 4.0: return 40
+    for (int i = 0; i < 2; i++):
+        mink64(da, db, dc, i)
+    if dc[0] != 0.5 or dc[1] != -2.25: return 41
+    array[double] dm = [1.0, 0.0, 0.0, 1.0]
+    array[double] dn = [1.0, 2.0, 3.0, 4.0]
+    array[double] dmres
+    dmres.resize(4)
+    for (int i = 0; i < 2; i++):
+        matmul64(dm, dn, dmres, 2, 2, 2, i)
+    if dmres[0] != 1.0 or dmres[1] != 2.0 or dmres[2] != 3.0 or dmres[3] != 4.0: return 42
     return 0
