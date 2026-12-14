@@ -1,0 +1,14 @@
+` C header interop: string.h functions.
+import c::string <h>
+import c::stdlib <h>
+
+func main() -> int:
+    char* s = strdup("ijr")
+    if strlen(s) != 3: return 1
+    if strcmp(s, "ijr") != 0: return 2
+    char* buf = malloc(8)
+    strcpy(buf, "ok")
+    if buf[0] != 111: return 3          ` 'o'
+    free(buf)
+    free(s)
+    return 0

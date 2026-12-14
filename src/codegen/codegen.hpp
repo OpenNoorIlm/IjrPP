@@ -21,6 +21,9 @@ public:
     // (used for cpp:: imports). Each entry is e.g. "vector".
     void set_preamble_includes(const std::vector<std::string>& includes);
 
+    // Add extra #include "..." lines (used for ext:: bindings, .ijrh files).
+    void set_preamble_quoted_includes(const std::vector<std::string>& includes);
+
     // Set the SIMD SDK target (amd, intel, riscv, arm, none)
     void set_simd_sdk(const std::string& simd_sdk);
 
@@ -31,6 +34,7 @@ private:
     std::string simd_sdk;  // --simd-sdk target (amd, intel, riscv, arm, none)
     int indent = 0;
     std::vector<std::string> preamble_includes;
+    std::vector<std::string> preamble_quoted_includes;
     std::set<std::string> singletons_; // classes with $balloc / $alloc
     // Variadic functions: callee name -> (fixed param count, variadic param).
     std::map<std::string, std::pair<size_t, const ParamNode*>> variadic_params_;

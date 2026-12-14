@@ -593,6 +593,7 @@ func main() -> int:
 - `new T(args)` allocates and constructs
 - `delete p` frees
 - `p->&member` accesses a member through a pointer, `*p` dereferences
+  (`p->member` is accepted too; `&` is optional)
 - `null` is the null pointer
 
 ---
@@ -603,7 +604,9 @@ func main() -> int:
 import ijr::math                 ` Ijr++ module (merged into the program)
 import cpp::vector               ` C++ header: #include <vector>
 import c::stdio <h>             ` C header: #include <stdio.h>
-using @std                      ` namespace shortcut
+import c::sys::socket <h>       ` nested C header: #include <sys/socket.h>
+include <sys/utsname.h>          ` any header, passed straight through
+using @std                      ` namespace shortcut: using namespace std;
 ```
 
 - `ijr::` modules are searched in `stdlib/`, `libs/ijr/`, the source
@@ -613,17 +616,38 @@ using @std                      ` namespace shortcut
   `import ijr::X` each root tries `<dir>/X` and `<dir>/X/X`. This is how a
   project in another directory imports a module, e.g.
   `ijr-compile torch/torch_test.ijr --module-path .`.
-- `cpp::` / `c::` imports become C++ includes.
-- `ext::` is also a root (external includes).
+- `cpp::` / `c::` imports become C++ includes. The path is joined with `/`,
+  and `<h>` appends `.h`: `import c::sys::socket <h>` is
+  `#include <sys/socket.h>`, while `import cpp::sys::socket` is
+  `#include <sys/socket>` (a C++-style header). Use `c::... <h>` for C
+  headers in subdirectories.
+- `ext::` is a root for external bindings: `import ext::Qt` finds
+  `bindings/Qt.ijrh` (or `Qt.ijrh`) next to the source and includes it as a
+  quoted C++ header in the generated program.
 - `include <header>` / `include "header"` at top level passes the include
   straight through to the generated C++ - use it to reach the standard
   library, Qt, and so on:
   
       include <QApplication>
       include <cstdio>
+- `using @std` emits `using namespace std;`, so after
+  `import cpp::vector` you can write `vector[int]` instead of
+  `std::vector[int]`.
+- Header functions are ordinary calls (`printf(...)`, `std::sort(...)`).
+  `free(p)` / `delete(p)` with parentheses call the C/C++ function; without
+  parentheses `free p` / `delete p` is the Ijr deallocation statement.
+  A pointer declaration casts its initializer to the declared pointer type,
+  so `int* p = malloc(8)` works even though C++ has no implicit
+  `void*` -> `T*` conversion.
+- A header whose symbols live in a separate library needs the linker flag:
+  `ijr-compile prog.ijr --link -lz` for `<zlib.h>`, `--link -lpthread` for
+  threads, and so on. `-Xcc <flag>` passes a compiler flag through.
+- A namespaced C++ template call takes one explicit type argument in
+  brackets: `std::make_unique[int](7)` becomes `std::make_unique<int>(7)`.
+  Multi-argument forms (`f[A, B](x)`) do not parse yet - name the type
+  first instead: `std::unique_ptr[int] p` then `p.reset(new int(7))`.
 
 ---
-
 ## 15. SIMD
 
 ```ijr

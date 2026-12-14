@@ -1,0 +1,9 @@
+` ext:: bindings: import ext::Qt resolves bindings/Qt.ijrh and the
+` generated C++ includes it, so the bound types are usable.
+import ext::Qt
+
+func main() -> int:
+    QWidget w
+    w.id = 3
+    if w.id != 3: return 1
+    return 0

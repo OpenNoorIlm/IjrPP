@@ -1,0 +1,10 @@
+` C++ header interop: std::string.
+import cpp::string
+
+func main() -> int:
+    std::string s = std::string("hello")
+    s.append(" world")
+    if s.size() != 11: return 1
+    if s.find("world") == std::string::npos: return 2
+    if s.substr(0, 5) != "hello": return 3
+    return 0

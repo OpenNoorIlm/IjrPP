@@ -1,0 +1,9 @@
+` Top-level include of a system header from /usr/include (nested path).
+include <sys/utsname.h>
+
+func main() -> int:
+    utsname* u = new utsname()
+    if uname(u) != 0: return 1
+    printl(u->sysname)
+    delete u
+    return 0

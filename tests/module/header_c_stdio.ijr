@@ -1,0 +1,8 @@
+` C header interop: import c::stdio <h> -> #include <stdio.h>
+import c::stdio <h>
+
+func main() -> int:
+    printf("c_stdio %d\n", 42)
+    int n = puts("c_stdio puts")
+    if n < 0: return 1
+    return 0

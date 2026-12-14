@@ -1,0 +1,11 @@
+` C++ header interop: std::map.
+import cpp::map
+
+func main() -> int:
+    std::map[str, int] m
+    m["a"] = 1
+    m["b"] = 2
+    if m.size() != 2: return 1
+    if m["a"] + m["b"] != 3: return 2
+    if m.count("c") != 0: return 3
+    return 0

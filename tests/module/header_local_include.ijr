@@ -1,0 +1,7 @@
+` include "header" resolves relative to the .ijr source file, not the
+` directory of the generated C++ in the build cache.
+include "header_local.h"
+
+func main() -> int:
+    if ijr_double(21) != 42: return 1
+    return 0

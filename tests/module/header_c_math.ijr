@@ -1,0 +1,11 @@
+` C header interop: math.h functions.
+import c::math <h>
+
+func main() -> int:
+    double s = sin(0.5)
+    double c = cos(0.5)
+    if s * s + c * c < 0.999: return 1
+    if sqrt(16.0) != 4.0: return 2
+    if pow(2.0, 10.0) != 1024.0: return 3
+    if fabs(-2.5) != 2.5: return 4
+    return 0

@@ -1,0 +1,16 @@
+` C header interop: malloc/free and friends from stdlib.h.
+` A pointer declaration casts its initializer, so void* -> int* works.
+import c::stdlib <h>
+import c::string <h>
+
+func main() -> int:
+    int* p = malloc(16)
+    if p == null: return 1
+    memset(p, 0, 16)
+    p[0] = 11
+    int v = p[0]
+    free(p)
+    if v != 11: return 2
+    if atoi("42") != 42: return 3
+    if abs(-7) != 7: return 4
+    return 0

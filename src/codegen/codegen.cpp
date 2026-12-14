@@ -12,6 +12,10 @@ void CodeGen::set_preamble_includes(const std::vector<std::string>& includes) {
     preamble_includes = includes;
 }
 
+void CodeGen::set_preamble_quoted_includes(const std::vector<std::string>& includes) {
+    preamble_quoted_includes = includes;
+}
+
 void CodeGen::set_simd_sdk(const std::string& sdk) {
     simd_sdk = sdk;
 }
@@ -165,10 +169,16 @@ static inline long __ijr_syscall(long n, long a1 = 0, long a2 = 0, long a3 = 0, 
     if (has_prop) out << "#include <cstddef>\n";
     for (auto& inc : preamble_includes)
         out << "#include <" << inc << ">\n";
+    for (auto& inc : preamble_quoted_includes)
+        out << "#include \"" << inc << "\"\n";
     // include <...> / include "..." declarations from the source
     for (auto& inc : prog.includes)
         out << "#include " << (inc->system ? "<" : "\"") << inc->path
             << (inc->system ? ">" : "\"") << "\n";
+    // using @std brings the C++ std namespace into scope, so headers can be
+    // used with unqualified names (vector[int], string, ...).
+    for (auto& us : prog.usings)
+        if (us.ns == "std") out << "using namespace std;\n";
     out << "// auto-generated from Ijr++\n\n";
     // Built-in Ijr++ print/printl (emit to stdout) - variadic.
     out << "template<class... Ts> void print(const Ts&... vs) { ((std::cout << vs), ...); }\n";
@@ -803,6 +813,12 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
             }
             if (v->is_simd && !has_type && v->init)
                 init = "ijr::SIMD(" + init + ")";   // broadcast scalar / keep vector
+            // A pointer declaration casts its initializer to the declared
+            // pointer type. C allocation functions return void*, and C++
+            // has no implicit void* -> T* conversion; this keeps
+            // `int* p = malloc(8)` working across header interop.
+            if (v->init && has_type && v->type.pointer && !v->inferred && !autoVec)
+                init = "static_cast<" + base + ">(" + init + ")";
             if (plain && !v->init && !v->inferred && v->bit_width == 0 && has_type && singletons_.count(tn)) {
                 // $balloc / $alloc type: bind to the shared singleton instance.
                 out << tn << "& " << v->name << " = " << tn << "_get();\n";
@@ -1000,9 +1016,11 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
             }
         }
         // Template function with explicit args: f[int](x) -> f<int>(x).
+        // Also for namespaced C++ names: std::make_unique[int](x).
         if (auto* ix = dynamic_cast<IndexExpr*>(c->callee.get()))
             if (auto* id = dynamic_cast<IdentExpr*>(ix->obj.get()))
-                if (template_funcs_.count(id->name))
+                if (template_funcs_.count(id->name) ||
+                    id->name.find("::") != std::string::npos)
                     return id->name + "<" + expr_str(*ix->index, false) + ">(" + exprs_csv(c->args) + ")";
         std::string callee = expr_str(*c->callee, false);
         // Variadic call: pack the tail args into a std::vector<T>.

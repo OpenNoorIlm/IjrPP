@@ -1,0 +1,13 @@
+` C++ header interop: std::unique_ptr from <memory>.
+import cpp::memory
+
+func main() -> int:
+    std::unique_ptr[int] p
+    p.reset(new int(5))
+    if *p != 5: return 1
+    std::unique_ptr[int] q
+    q = std::move(p)
+    if *q != 5: return 2
+    std::unique_ptr[int] m = std::make_unique[int](9)
+    if *m != 9: return 3
+    return 0

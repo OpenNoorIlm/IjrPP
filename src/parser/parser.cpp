@@ -995,7 +995,11 @@ StmtPtr Parser::parse_statement() {
         declare(v->name);
         return v;
     }
-    if (match(TokenKind::DELETE_KW) || match(TokenKind::FREE_KW)) {
+    // `delete x` / `free x` is the Ijr statement; `free(p)` / `delete(p)` is
+    // an ordinary call to the C/C++ function of that name (header interop).
+    if ((check(TokenKind::DELETE_KW) || check(TokenKind::FREE_KW)) &&
+        !check(TokenKind::LPAREN, 1)) {
+        advance();
         auto s = std::make_unique<DeleteStmt>();
         s->operand = parse_expr();
         return s;
@@ -1271,9 +1275,18 @@ ExprPtr Parser::parse_postfix() {
             m->member = expect_ident("member name").text;
             e = std::move(m);
         } else if (match(TokenKind::ARROW)) {
-            auto d = std::make_unique<DerefExpr>();
-            d->operand = std::move(e);
-            e = std::move(d);
+            // p->field: member access through a pointer (C style). With no
+            // member name it stays a plain dereference: p-> = (*p).
+            if (check(TokenKind::IDENT)) {
+                auto m = std::make_unique<MemberExpr>();
+                m->obj = std::move(e); m->through_pointer = true;
+                m->member = advance().text;
+                e = std::move(m);
+            } else {
+                auto d = std::make_unique<DerefExpr>();
+                d->operand = std::move(e);
+                e = std::move(d);
+            }
         } else if (check(TokenKind::LPAREN)) {
             auto c = std::make_unique<CallExpr>();
             c->callee = std::move(e);
@@ -1405,6 +1418,14 @@ ExprPtr Parser::parse_primary() {
     if (match(TokenKind::HASH_ERROR)) { return std::make_unique<ErrorLit>(); }
     if (match(TokenKind::SELF_KW)) { return std::make_unique<SelfExpr>(); }
     if (match(TokenKind::SUPER_KW)) { auto e = std::make_unique<IdentExpr>(); e->name = "super"; return e; }
+    // `free(p)` / `delete(p)` in expression position: the C/C++ functions,
+    // not the Ijr delete statement (see parse_statement).
+    if ((check(TokenKind::FREE_KW) || check(TokenKind::DELETE_KW)) &&
+        check(TokenKind::LPAREN, 1)) {
+        auto e = std::make_unique<IdentExpr>();
+        e->name = advance().text;
+        return e;
+    }
     if (check(TokenKind::IDENT)) {
         auto e = std::make_unique<IdentExpr>();
         e->name = advance().text;

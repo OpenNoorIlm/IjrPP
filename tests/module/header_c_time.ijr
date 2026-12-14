@@ -1,0 +1,13 @@
+` C header interop: time.h types and functions.
+import c::time <h>
+
+func main() -> int:
+    long t = time(null)
+    if t <= 0: return 1
+    clock_t c = clock()
+    if c < 0: return 2
+    tm* tmv = localtime(&t)
+    if tmv == null: return 3
+    int year = tmv->&tm_year
+    if year < 100: return 4
+    return 0

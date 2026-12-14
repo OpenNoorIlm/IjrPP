@@ -76,7 +76,8 @@ std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const st
     Ijr::ModuleResolver mr;
     mr.resolve(prog, source_dir, module_paths);
     std::vector<std::string> includes;
-    for (auto& r : mr.resolved())
+    std::vector<std::string> quoted_includes;
+    for (auto& r : mr.resolved()) {
         if (r.is_include) {
             // r.target is "#include <...>"; keep exactly what the resolver chose
             // (so extensions like <h> -> stdio.h are preserved).
@@ -84,9 +85,18 @@ std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const st
             size_t b = r.target.find('>');
             if (a != std::string::npos && b != std::string::npos && b > a)
                 includes.push_back(r.target.substr(a + 1, b - a - 1));
+        } else if (r.root == Ijr::ImportRoot::Ext) {
+            // ext:: binding: a .ijrh C++ header included with quotes. Make it
+            // relative to the source dir so -iquote <source_dir> finds it.
+            std::string p = r.target;
+            if (!source_dir.empty() && p.rfind(source_dir + "/", 0) == 0)
+                p = p.substr(source_dir.size() + 1);
+            quoted_includes.push_back(p);
         }
+    }
     Ijr::CodeGen cg;
     cg.set_preamble_includes(includes);
+    cg.set_preamble_quoted_includes(quoted_includes);
     cg.set_simd_sdk(simd_sdk);
     cg.set_qml_bridge(qml_bridge);
     return cg.emit(prog);
@@ -107,6 +117,7 @@ int run_sanitized(Ijr::Program& prog, const std::string& tag, const std::string&
                      "-fsanitize=address,undefined,leak "
                      "-fno-sanitize-recover=all -fno-omit-frame-pointer "
                      "-D_GLIBCXX_ASSERTIONS -D_GLIBCXX_DEBUG -fstack-protector-all "
+                     + (source_dir.empty() ? std::string() : "-iquote " + shell_quote(source_dir) + " ")
                      + shell_quote(src) + " -o " + shell_quote(bin);
     if (std::system(cc.c_str()) != 0) {
         std::cerr << "[" << tag << "-error] compile failed\n";
@@ -213,6 +224,10 @@ int do_compile(const std::string& fname, const std::string& source_dir,
     // -fwrapv: int overflow wraps two's-complement, as the language promises
     // (LANG.md) and the interpreter implements - not C++ UB.
     std::string flags = "g++ -std=c++17 -pipe -fwrapv";
+    // Quoted includes are written relative to the .ijr source, but the
+    // generated C++ is compiled from the cache directory: search the source
+    // directory for include "..." (and only for quoted includes).
+    if (!source_dir.empty()) flags += " -iquote " + shell_quote(source_dir);
     if (o.debug) flags += " -O0 -g";
     else         flags += " -O" + std::to_string(o.opt) + " -DNDEBUG";
     if (o.native) flags += " -march=native";

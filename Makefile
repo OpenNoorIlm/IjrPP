@@ -72,6 +72,16 @@ module: $(OUT)
 	./$(OUT) --resolve tests/module/imports.ijr
 	./$(OUT) --check tests/module/cycle_a.ijr
 	./$(OUT) --module-path tests/module/pkg --check tests/module/usepkg.ijr
+	@set -e; for f in tests/module/header_*.ijr; do \
+	  b=$$(basename "$$f" .ijr); \
+	  echo "--- $$f"; \
+	  link=""; \
+	  case $$b in \
+	    *zlib*) if [ ! -f /usr/include/zlib.h ]; then echo "skipped (no zlib.h)"; continue; fi; link="--link -lz";; \
+	  esac; \
+	  ./$(OUT) --compile "$$f" -o /tmp/$$b $$link >/dev/null; \
+	  /tmp/$$b; \
+	done
 	@echo "MODULE RESOLUTION OK"
 
 importmerge: $(OUT)

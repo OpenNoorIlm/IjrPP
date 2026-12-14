@@ -1,0 +1,12 @@
+` System header whose symbols live in an external library: run with
+` --link -lz (see LANG.md section 14).
+include <zlib.h>
+
+func main() -> int:
+    str v = zlibVersion()
+    if v.size() == 0: return 1
+    uLong n = compressBound(100)
+    if n == 0: return 2
+    uLong c = crc32(0, null, 0)
+    if c != 0: return 3
+    return 0
