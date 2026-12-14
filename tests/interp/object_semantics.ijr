@@ -1,0 +1,123 @@
+` object_semantics.ijr - class objects are value types like the compiled
+` backend (C++): storing one copies it. A method still mutates its receiver,
+` a & reference still aliases the original cell and pointer fields alias.
+class Inner:
+    Public int v = 1
+
+class Outer:
+    Public Inner inner = Inner()
+    Public int extra = 0
+
+class Counter:
+    Public int n = 0
+    Public func bump(child: self) -> int:
+        self.n = self.n + 1
+        return self.n
+
+class Holder:
+    Public Counter stored = Counter()
+    Public func get(child: self) -> Counter:
+        return self.stored
+
+class Node:
+    Public int value = 0
+    Public Node* next = null
+
+func takeByValue(Counter(c)) -> int:
+    c.bump()
+    return c.n
+
+func takeByRef(ref Counter(c)) -> int:
+    c.bump()
+    return c.n
+
+func main() -> int:
+    ` 1-2: plain assignment copies
+    Counter a
+    a.n = 5
+    Counter b = a
+    b.n = 9
+    if a.n != 5: return 1
+    a.n = 7
+    if b.n != 9: return 2
+
+    ` 3-5: nested object fields copy recursively
+    Outer o1
+    o1.inner.v = 11
+    Outer o2 = o1
+    o2.inner.v = 42
+    o2.extra = 1
+    if o1.inner.v != 11: return 3
+    if o1.extra != 0: return 4
+    if o2.inner.v != 42: return 5
+
+    ` 6-7: a method mutates its receiver (self is the live object)
+    Counter c
+    if c.bump() != 1: return 6
+    if c.n != 1: return 7
+
+    ` 8-11: arguments are stored by value; ref params alias
+    Counter d
+    if takeByValue(d) != 1: return 8
+    if d.n != 0: return 9
+    if takeByRef(d) != 1: return 10
+    if d.n != 1: return 11
+
+    ` 12-13: a & reference still points at the original cell
+    Counter e
+    ref Counter r = e
+    r.bump()
+    if e.n != 1: return 12
+    if r.n != 1: return 13
+
+    ` 14-16: return values are copies, not aliases of the source
+    Holder h
+    h.stored.n = 4
+    h.get().bump()
+    if h.stored.n != 4: return 14
+    Counter got = h.get()
+    got.bump()
+    if h.stored.n != 4: return 15
+    if got.n != 5: return 16
+
+    ` 17-19: container stores copy
+    array[Counter] cs
+    Counter f
+    cs.push_back(f)
+    f.n = 3
+    if cs[0].n != 0: return 17
+    cs[0].bump()
+    if cs[0].n != 1: return 18
+    if f.n != 3: return 19
+
+    ` 20: field assignment copies
+    Outer p1
+    p1.inner.v = 5
+    Outer p2
+    p2.inner = p1.inner
+    p1.inner.v = 6
+    if p2.inner.v != 5: return 20
+
+    ` 21-22: pointer fields still alias their pointee
+    Node* n1 = new Node()
+    n1->&value = 7
+    Node n2
+    n2.next = n1
+    Node n3 = n2
+    n3.next->&value = 8
+    if n1->&value != 8: return 21
+    if n2.next->&value != 8: return 22
+
+    ` 23: a method on a field mutates the field object
+    Holder h2
+    h2.stored.n = 2
+    h2.stored.bump()
+    if h2.stored.n != 3: return 23
+
+    ` 24: reading an element into a variable copies it
+    Counter fromArr = cs[0]
+    fromArr.n = 50
+    if cs[0].n != 1: return 24
+
+    printl("object semantics ok")
+    return 0

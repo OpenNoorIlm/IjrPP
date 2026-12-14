@@ -206,15 +206,6 @@ double asFloat(const Value& v) {
 
 bool isNum(const Value& v) { return v.k == VK::Int || v.k == VK::Float || v.k == VK::Char; }
 
-Value cloneValue(const Value& v) {
-    if (v.k == VK::Array && v.arr) {
-        Value c = mkArray();
-        for (auto& e : *v.arr) c.arr->push_back(cloneValue(e));
-        return c;
-    }
-    return v;
-}
-
 // Default value for a declared type (mirrors C++ default-init).
 Value defaultForType(const TypeNode& t) {
     const std::string& n = t.names.empty() ? std::string() : t.names[0];
@@ -256,6 +247,72 @@ struct InterpImpl {
 
     [[noreturn]] void fail(const std::string& msg) {
         throw RuntimeErr{mkError(msg), curLine};
+    }
+
+    // ---- value copies ----
+    // The compiled backend has C++ value semantics: storing a class object or
+    // an array copies it. The interpreter stores shared_ptr, so every store
+    // goes through cloneValue. A Ref stays a Ref (it names a cell) and a
+    // pointer-typed field keeps aliasing its pointee. `cloning` tracks the
+    // values being copied on the current path, so self-referential fields
+    // terminate instead of recursing forever; entries are erased on the way
+    // out, so two sibling fields holding the same object still get
+    // independent copies (as C++ would).
+    std::unordered_map<const void*, Value> cloning;
+
+    Value cloneValue(const Value& v, int depth = 0) {
+        if (depth > 4096) return v;   // pathological nesting: stop copying
+        if (v.k == VK::Array && v.arr) {
+            auto it = cloning.find(v.arr.get());
+            if (it != cloning.end()) return it->second;
+            Value c = mkArray();
+            cloning[v.arr.get()] = c;
+            for (auto& e : *v.arr) c.arr->push_back(cloneValue(e, depth + 1));
+            cloning.erase(v.arr.get());
+            return c;
+        }
+        if (v.k == VK::Object && v.obj) {
+            auto it = cloning.find(v.obj.get());
+            if (it != cloning.end()) return it->second;
+            auto o = std::make_shared<Object>();
+            o->cls = v.obj->cls;
+            o->decl = v.obj->decl;
+            o->edecl = v.obj->edecl;
+            Value c; c.k = VK::Object; c.obj = o;
+            cloning[v.obj.get()] = c;
+            for (auto& kv : v.obj->fields) {
+                if (fieldIsPointer(*v.obj, kv.first))
+                    o->fields[kv.first] = std::make_shared<Value>(*kv.second);
+                else
+                    o->fields[kv.first] = std::make_shared<Value>(cloneValue(*kv.second, depth + 1));
+            }
+            cloning.erase(v.obj.get());
+            return c;
+        }
+        return v;
+    }
+
+    // Is this field (or class parameter) declared as a pointer? Copying a
+    // pointer copies the address, not the pointee - keep the alias.
+    bool fieldIsPointer(const Object& o, const std::string& name) {
+        const ClassDecl* c = o.decl;
+        for (int depth = 0; c && depth < 64; depth++) {
+            for (auto& f : c->fields)
+                if (f->name == name) return f->type.pointer;
+            for (auto& p : c->params) {
+                if (p.kind == ParamKind::Self) continue;
+                if (p.kind == ParamKind::Grouped) {
+                    for (auto& g : p.group) if (g == name) return p.type.pointer;
+                } else if (p.name == name) return p.type.pointer;
+            }
+            const ClassDecl* next = nullptr;
+            for (auto& b : c->inherits) {
+                auto it = classes.find(b);
+                if (it != classes.end()) { next = it->second; break; }
+            }
+            c = next;
+        }
+        return false;
     }
 
     // ---- environments ----
@@ -331,7 +388,7 @@ struct InterpImpl {
                     env->declare(b->names[i], i < init.arr->size() ? cloneValue((*init.arr)[i]) : mkNull());
             } else {
                 for (size_t i = 0; i < b->names.size(); ++i)
-                    env->declare(b->names[i], i == 0 ? init : mkNull());
+                    env->declare(b->names[i], i == 0 ? cloneValue(init) : mkNull());
             }
             return mkNull();
         }
@@ -451,7 +508,11 @@ struct InterpImpl {
             val = o;
         }
         else val = defaultForType(v.type);
-        env->declare(v.name, v.is_simd ? val : cloneValue(val));
+        // ref declarations alias their target, pointers keep the pointee, and
+        // $SIMD bindings keep their vector layout; everything else is stored
+        // by value like the compiled backend.
+        bool aliases = v.is_simd || v.type.pointer || dynamic_cast<const RefDecl*>(&v) != nullptr;
+        env->declare(v.name, aliases ? val : cloneValue(val));
         return mkNull();
     }
 
@@ -531,7 +592,7 @@ struct InterpImpl {
             for (size_t i = 0; i < fv.lam->params.size(); ++i)
                 env->declare(fv.lam->params[i], i < args.size() ? cloneValue(args[i]) : mkNull());
             try { return execBlock(fv.lam->body, env); }
-            catch (ReturnSig& r) { return r.v; }
+            catch (ReturnSig& r) { return cloneValue(r.v); }
         }
         const FuncDecl& f = *fv.fn;
         checkConstraints(f, args);
@@ -545,13 +606,17 @@ struct InterpImpl {
                     Value v = ai < args.size() ? args[ai] : (p.default_value ? eval(*p.default_value, env) : defaultForType(p.type));
                     if (ai < args.size() || !p.default_value) ai++;
                     if (p.is_ref && v.k == VK::Ref && v.ref) env->vars[g] = v.ref;
+                    else if (p.type.pointer) env->declare(g, v);
                     else env->declare(g, cloneValue(v));
                 }
                 continue;
             }
             if (p.is_variadic) {
                 Value rest = mkArray();
-                while (ai < args.size()) rest.arr->push_back(cloneValue(args[ai++]));
+                while (ai < args.size()) {
+                    rest.arr->push_back(p.type.pointer ? args[ai] : cloneValue(args[ai]));
+                    ai++;
+                }
                 env->declare(p.name, rest);
                 continue;
             }
@@ -561,6 +626,8 @@ struct InterpImpl {
             else v = defaultForType(p.type);
             if (p.is_ref && v.k == VK::Ref && v.ref) {
                 env->vars[p.name] = v.ref;   // alias the caller's variable
+            } else if (p.type.pointer) {
+                env->declare(p.name, v);    // pointer: alias the pointee
             } else {
                 env->declare(p.name, cloneValue(v));
             }
@@ -569,7 +636,7 @@ struct InterpImpl {
         try {
             execBlock(f.body, env);
         } catch (ReturnSig& r) {
-            return r.v;
+            return f.ret.pointer ? r.v : cloneValue(r.v);
         } catch (RuntimeErr& err) {
             // @Risk Try propagates (an `else` arm can catch it);
             // @Risk Except converts it into an error value.
@@ -578,7 +645,10 @@ struct InterpImpl {
         }
         if (!f.named_rets.empty()) {
             Value tup = mkArray();
-            for (auto& nr : f.named_rets) tup.arr->push_back(*env->find(nr.name));
+            for (auto& nr : f.named_rets) {
+                Value rv = *env->find(nr.name);
+                tup.arr->push_back(nr.type.pointer ? rv : cloneValue(rv));
+            }
             return tup;
         }
         return mkNull();
@@ -632,7 +702,11 @@ struct InterpImpl {
             // fields declared in the class
             for (auto& f : ci->second->fields) {
                 auto c = std::make_shared<Value>();
-                if (f->init) { auto e = std::make_shared<Env>(); *c = eval(*f->init, e); }
+                if (f->init) {
+                    auto e = std::make_shared<Env>();
+                    Value iv = eval(*f->init, e);
+                    *c = f->type.pointer ? iv : cloneValue(iv);
+                }
                 else *c = defaultForType(f->type);
                 o->fields[f->name] = c;
             }
@@ -673,12 +747,16 @@ struct InterpImpl {
             if (p.kind == ParamKind::Self) continue;
             if (p.kind == ParamKind::Grouped) {
                 for (auto& g : p.group) {
-                    if (ai < args.size()) *o->field(g) = args[ai++];
-                    else if (p.default_value) *o->field(g) = eval(*p.default_value, env);
+                    if (ai < args.size()) {
+                        Value av = args[ai++];
+                        *o->field(g) = p.type.pointer ? av : cloneValue(av);
+                    } else if (p.default_value) *o->field(g) = eval(*p.default_value, env);
                 }
             } else {
-                if (ai < args.size()) *o->field(p.name) = args[ai++];
-                else if (p.default_value) *o->field(p.name) = eval(*p.default_value, env);
+                if (ai < args.size()) {
+                    Value av = args[ai++];
+                    *o->field(p.name) = p.type.pointer ? av : cloneValue(av);
+                } else if (p.default_value) *o->field(p.name) = eval(*p.default_value, env);
             }
         }
         // constructor
@@ -803,7 +881,7 @@ struct InterpImpl {
             if (name == "back") return a.empty() ? mkNull() : a.back();
             if (name == "at") { long long i = hasArgs ? asInt(args[0]) : 0; if (i < 0 || (size_t)i >= a.size()) fail("array index out of range"); return a[(size_t)i]; }
             if (name == "resize") { if (hasArgs) a.resize((size_t)asInt(args[0])); return mkNull(); }
-            if (name == "insert") { if (args.size() >= 2) { size_t p = (size_t)asInt(args[0]); if (p <= a.size()) a.insert(a.begin() + p, args[1]); } return mkNull(); }
+            if (name == "insert") { if (args.size() >= 2) { size_t p = (size_t)asInt(args[0]); if (p <= a.size()) a.insert(a.begin() + p, cloneValue(args[1])); } return mkNull(); }
             if (name == "erase") { if (hasArgs) { size_t p = (size_t)asInt(args[0]); if (p < a.size()) a.erase(a.begin() + p); } return mkNull(); }
             fail("array has no member '" + name + "'");
         }
@@ -850,12 +928,16 @@ struct InterpImpl {
                 auto env = child(globals);
                 env->declare("self", obj);
                 if (hasArgs) {
-                    env->declare(pr->set_param, args[0]);
+                    env->declare(pr->set_param, pr->type.pointer ? args[0] : cloneValue(args[0]));
                     execBlock(pr->set_body, env);
                     return mkNull();
                 }
-                try { return execBlock(pr->get_body, env); }
-                catch (ReturnSig& r) { return r.v; }
+                try {
+                    Value r = execBlock(pr->get_body, env);
+                    return pr->type.pointer ? r : cloneValue(r);
+                } catch (ReturnSig& r) {
+                    return pr->type.pointer ? r.v : cloneValue(r.v);
+                }
             }
             auto c = obj.obj->field(name);
             return *c;
@@ -1188,7 +1270,7 @@ struct InterpImpl {
                                 return;
                             }
                 }
-                env->declare(id->name, v);
+                env->declare(id->name, cloneValue(v));
                 return;
             }
             *c = cloneValue(v);
@@ -1200,11 +1282,11 @@ struct InterpImpl {
                 if (auto* pr = findProp(obj.obj->cls, m->member)) {
                     auto e = child(globals);
                     e->declare("self", obj);
-                    e->declare(pr->set_param, v);
+                    e->declare(pr->set_param, pr->type.pointer ? v : cloneValue(v));
                     execBlock(pr->set_body, e);
                     return;
                 }
-                *obj.obj->field(m->member) = cloneValue(v);
+                *obj.obj->field(m->member) = fieldIsPointer(*obj.obj, m->member) ? v : cloneValue(v);
                 return;
             }
             fail("cannot assign member on this value");
@@ -1229,7 +1311,7 @@ struct InterpImpl {
         }
         if (auto* d = dynamic_cast<const DerefExpr*>(&target)) {
             Value pv = eval(*d->operand, env);
-            if (pv.k == VK::Ref && pv.ref) { *pv.ref = v; return; }
+            if (pv.k == VK::Ref && pv.ref) { *pv.ref = cloneValue(v); return; }
             assign(*d->operand, v, env);
             return;
         }
