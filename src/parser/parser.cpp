@@ -709,10 +709,13 @@ std::unique_ptr<FuncDecl> Parser::parse_func(Access acc, std::vector<std::string
     parse_constraints(f->constraints);   // where T: Base, U: Other
     expect(TokenKind::COLON, ":");
     skip_newlines();
-    await_scope_.push_back(false);
+    await_scope_.push_back({});
+    if (risk_except) handler_depth_++;
     bool inline_body = !check(TokenKind::INDENT);
     f->body = inline_body ? parse_inline_list() : parse_block();
-    f->has_await = await_scope_.back();
+    if (risk_except) handler_depth_--;
+    f->has_await = await_scope_.back().seen;
+    f->await_unsupported = await_scope_.back().unsupported;
     await_scope_.pop_back();
     bool nonvoid = !f->ret.names.empty() && f->ret.names[0] != "void" && f->ret.names[0] != "nothing";
     if (inline_body && nonvoid && f->body.size() == 1) {
@@ -769,11 +772,13 @@ std::vector<StmtPtr> Parser::parse_error_arm_list() {
 
 void Parser::parse_else_arm(ElseExpr& el) {
     el.els.has = true;
+    handler_depth_++;   // a C++ coroutine cannot co_await inside catch
     if (check(TokenKind::LPAREN)) {
         el.els.stmts = parse_error_arm_list();
     } else {
         el.els.stmts.push_back(parse_statement());
     }
+    handler_depth_--;
 }
 
 StmtPtr Parser::parse_statement() {
@@ -1129,9 +1134,14 @@ void Parser::parse_bit_suffix(VarDecl& v) {
 // ---------------- expressions ----------------
 
 ExprPtr Parser::parse_expr() {
+    int awaits = await_count_;
     auto value = parse_assign();
     if (check(TokenKind::ELSE_KW)) {
         advance();
+        // An await there is lowered inside that try (or a lambda for an
+        // expression else), where co_await is not allowed: blocking path too.
+        if (await_count_ > awaits && !await_scope_.empty())
+            await_scope_.back().unsupported = true;
         auto el = std::make_unique<ElseExpr>();
         el->value = std::move(value);
         parse_else_arm(*el);
@@ -1332,7 +1342,9 @@ ExprPtr Parser::parse_unary() {
         auto aw = std::make_unique<AwaitExpr>();
         aw->value = parse_unary();
         prog->uses_await = true;
-        await_scope_.back() = true;
+        await_scope_.back().seen = true;
+        ++await_count_;
+        if (handler_depth_ > 0) await_scope_.back().unsupported = true;
         return aw;
     }
     if (match(TokenKind::MINUS)) {
@@ -1556,7 +1568,7 @@ ExprPtr Parser::parse_primary() {
             if (!match(TokenKind::COMMA)) break;
         }
         expect(TokenKind::PIPE, "|");
-        await_scope_.push_back(false);
+        await_scope_.push_back({});
         if (match(TokenKind::COLON)) {
             lam->body = parse_block_or_inline();
         } else {
@@ -1564,10 +1576,15 @@ ExprPtr Parser::parse_primary() {
             r->value = parse_expr();
             lam->body.push_back(std::move(r));
         }
-        lam->has_await = await_scope_.back();
+        lam->has_await = await_scope_.back().seen;
         await_scope_.pop_back();
-        // the lambda runs synchronously inside its enclosing function
-        if (lam->has_await && !await_scope_.empty()) await_scope_.back() = true;
+        // The lambda runs synchronously inside its enclosing function, and it
+        // has no declared coroutine return type: the compiled transform can't
+        // rewrite it, so the enclosing function stays on the blocking path.
+        if (lam->has_await && !await_scope_.empty()) {
+            await_scope_.back().seen = true;
+            await_scope_.back().unsupported = true;
+        }
         return lam;
     }
     if (match(TokenKind::LBRACKET)) {

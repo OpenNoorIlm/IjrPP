@@ -117,7 +117,9 @@ int run_sanitized(Ijr::Program& prog, const std::string& tag, const std::string&
     }
     std::string linkflags;
     for (auto& x : link_flags) linkflags += " " + x;
-    std::string cc = "g++ -std=c++17 -g -O1 "
+    // C++20 is only needed for the await coroutine transform; everything
+    // else stays C++17 (the language's target).
+    std::string cc = std::string("g++ ") + (prog.uses_await ? "-std=c++20" : "-std=c++17") + " -g -O1 "
                      "-fsanitize=address,undefined,leak "
                      "-fno-sanitize-recover=all -fno-omit-frame-pointer "
                      "-D_GLIBCXX_ASSERTIONS -D_GLIBCXX_DEBUG -fstack-protector-all "
@@ -177,6 +179,7 @@ int do_compile(const std::string& fname, const std::string& source_dir,
         qo.debug      = o.qt_debug;
         qo.console    = o.qt_console;
         qo.qml        = o.qt_qml;
+        qo.cpp20      = prog.uses_await;
 
         if (o.qt_outbuild) {
             // Emit the project only: C++/headers/CMakeLists for Qt Creator.
@@ -213,7 +216,7 @@ int do_compile(const std::string& fname, const std::string& source_dir,
         { std::ofstream of(dir + "/CMakeLists.txt");
           of << "cmake_minimum_required(VERSION 3.16)\n"
                 "project(" << pname << " LANGUAGES CXX)\n\n"
-                "set(CMAKE_CXX_STANDARD 17)\n"
+                "set(CMAKE_CXX_STANDARD " << (prog.uses_await ? 20 : 17) << ")\n"
                 "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n"
                 "add_compile_options(-fwrapv)\n\n"
                 "add_executable(" << pname << " main.cpp)\n"; }
@@ -227,7 +230,8 @@ int do_compile(const std::string& fname, const std::string& source_dir,
 
     // -fwrapv: int overflow wraps two's-complement, as the language promises
     // (LANG.md) and the interpreter implements - not C++ UB.
-    std::string flags = "g++ -std=c++17 -pipe -fwrapv";
+    std::string flags = std::string("g++ ") +
+        (prog.uses_await ? "-std=c++20" : "-std=c++17") + " -pipe -fwrapv";
     // Quoted includes are written relative to the .ijr source, but the
     // generated C++ is compiled from the cache directory: search the source
     // directory for include "..." (and only for quoted includes).

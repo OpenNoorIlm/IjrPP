@@ -3,6 +3,7 @@
 #include "ast.hpp"
 #include <vector>
 #include <memory>
+#include <utility>
 
 // Recursive-descent parser. One method per production in ijr.ebnf.
 // parse_program() returns the AST or throws on a syntax error.
@@ -19,9 +20,14 @@ private:
     // ---- $kernel context: the int index parameter, for $lane ----
     std::string cur_index_param;
 
-    // ---- await context: one flag per func/lambda body being parsed; a
+    // ---- await context: one entry per func/lambda body being parsed; a
     // lambda containing await makes its enclosing function resumable too.
-    std::vector<bool> await_scope_;
+    // `unsupported` records an await the compiled coroutine transform can't
+    // rewrite (inside a lambda or an else/Except handler).
+    struct AwaitScope { bool seen = false; bool unsupported = false; };
+    std::vector<AwaitScope> await_scope_;
+    int handler_depth_ = 0;
+    int await_count_ = 0;   // awaits parsed so far (scopes a guarded expression)
     // Sub-expressions (f-string {expr}) are parsed standalone; their await
     // belongs to the enclosing body, checked by the caller.
     bool allow_bare_await_ = false;

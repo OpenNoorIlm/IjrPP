@@ -208,7 +208,7 @@ void write_qt_project(const QtProjectOpts& o) {
     std::string cmake;
     cmake += "cmake_minimum_required(VERSION 3.16)\n";
     cmake += "project(" + name + " LANGUAGES CXX)\n\n";
-    cmake += "set(CMAKE_CXX_STANDARD 17)\n";
+    cmake += std::string("set(CMAKE_CXX_STANDARD ") + (o.cpp20 ? "20" : "17") + ")\n";
     cmake += "add_compile_options(-fwrapv)\n";
     cmake += "set(CMAKE_CXX_STANDARD_REQUIRED ON)\n";
     if (o.qml) cmake += "set(CMAKE_AUTOMOC ON)\nset(CMAKE_AUTORCC ON)\n";

@@ -204,6 +204,7 @@ struct FuncDecl {
     std::vector<ParamNode> named_rets;  // -> (int(q), int(r)): named result vars
     std::vector<StmtPtr> body;
     bool has_await = false;         // body contains await: runs on a resumable fiber
+    bool await_unsupported = false; // await only inside a lambda/handler: no coroutine transform
     void dump(int d) const;
 };
 

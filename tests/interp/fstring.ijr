@@ -12,10 +12,10 @@ func main() -> int:
     str s = "ab"
     if f"{s[0]}" != "a": return 6
     if f"n={1 + 2} m={2 * 3}" != "n=3 m=6": return 7
-    ` escape sequences stay text, like the interpreter's string values
+    ` escape sequences decode like C++ in both backends
     str nl = f"a\nb"
-    if nl.size() != 4: return 8
-    if int(nl[1]) != 92: return 9
+    if nl.size() != 3: return 8
+    if int(nl[1]) != 10: return 9
     array[int] xs = [10, 20]
     if f"{xs[1]}" != "20": return 10
     ` a brace that never closes an expression stays literal

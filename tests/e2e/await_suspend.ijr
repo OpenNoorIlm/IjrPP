@@ -1,0 +1,31 @@
+` await (compiled backend, C++20 coroutine path): an async call really
+` suspends - it returns to the caller at its await instead of running to
+` completion. Compiled-only: the interpreter has no Task values, a call to an
+` async function there always runs to completion.
+class G:
+    Public static int called_b = 0
+
+` The closure runs when a()'s await source fires. If a() had blocked, b()
+` would not have run yet and this would see 0.
+func probe() -> int:
+    if G::called_b == 1:
+        return 10
+    return 0
+
+func a() -> int:
+    return await ijr::after_fn(1, probe)
+
+func b() -> int:
+    G::called_b = 1
+    return 1
+
+func outer() -> int:
+    auto ta = a()          ` starts, suspends at the await, returns the task
+    int r = b()            ` runs while a() is suspended
+    int v = await ta       ` resumes a(); probe() now sees called_b == 1
+    return v + r
+
+func main() -> int:
+    if outer() != 11: return 1
+    printl("await suspension ok")
+    return 0

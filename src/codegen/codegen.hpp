@@ -36,6 +36,7 @@ private:
     std::vector<std::string> preamble_includes;
     std::vector<std::string> preamble_quoted_includes;
     std::set<std::string> singletons_; // classes with $balloc / $alloc
+    bool async_func_ = false;       // emitting a coroutine body (co_return/co_await)
     // Variadic functions: callee name -> (fixed param count, variadic param).
     std::map<std::string, std::pair<size_t, const ParamNode*>> variadic_params_;
     std::set<std::string> template_funcs_;   // funcs callable as f[Args...](...)
@@ -55,6 +56,9 @@ private:
     // f"text {expr}" lowering and the standalone parse of an embedded expr.
     std::string fstring_str(const std::string& text);
     ExprPtr parseSubExpr(const std::string& code);
+    // await -> C++20 coroutine transform
+    bool is_async_func(const FuncDecl& f);
+    std::string func_return_type(FuncDecl& f);
     std::string stmts_str(std::vector<StmtPtr>& stmts);
     std::string exprs_csv(std::vector<ExprPtr>& args);
 

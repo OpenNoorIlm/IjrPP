@@ -53,10 +53,11 @@ A binary can therefore report the runtime it was built against with
 
 ## Awaitable runtime (ABI 2)
 
-`await e` in generated C++ becomes `ijr::await_wait(e)`: a blocking wait that
-pumps the registered await sources until the handle completes (true
-non-blocking C++ coroutines would need the user code transformed into a state
-machine, which is documented future work). `ijr::Awaitable<T>` is a one-shot
+`await e` in generated C++ becomes `ijr::await_wait(e)` when the enclosing
+function is not a coroutine: a blocking wait that pumps the registered await
+sources until the handle completes. In an async function it becomes
+`co_await e` instead (a C++20 coroutine, see `ijr::Task` below); programs that
+use `await` are compiled with `-std=c++20`. `ijr::Awaitable<T>` is a one-shot
 handle: `complete(v)` resolves it and fires `on_complete` callbacks, `ready()`
 and `get()` query it. A host integrates by either
 
@@ -71,6 +72,13 @@ and `get()` query it. A host integrates by either
 Handlers registered with `Awaitable<T>::on_complete()` run when the handle
 completes, whether from a source or from `complete()`.
 
+`ijr::Task<T>` is what an async function returns: a C++20 coroutine handle.
+`co_await` on a `Task<T>` suspends the caller until the task finishes and then
+yields its value; `co_await` on an `Awaitable<T>` does the same for the handle.
+A `Task<T>` used as a plain value converts with `operator T()`, which drives
+the scheduler to completion - the blocking fallback that keeps call sites that
+do not await working. Dropping a task runs it to completion the same way.
+
 ## Inventory
 
 The runtime surface:
@@ -83,11 +91,14 @@ The runtime surface:
 - helpers in `namespace ijr`: `print`, `printl`, `barrier` (global), the
   `input_*` readers, `error`/`set_error` (see `docs/runtime.md`), `to_str`,
   `fmt` (f-string interpolation, like printing), `bits`/`bitlen`/`mag`, `cmp`,
+  `await_value` (the value of an else-guarded expression; the await runtime
+  adds a `Task<T>` overload that drives the task inside the guarded region),
   and the operator overloads for the value types.
 
 <!-- runtime-abi:begin -->
 Any
 AwaitSource
+AwaitableAwaiter
 AwaitState
 Awaitable
 AwaitScheduler
@@ -97,8 +108,11 @@ IJR_SIMD_LANES
 IjrBig
 SIMD
 Signal
+Task
+TaskAwaiter
 after
 after_fn
+await_value
 await_wait
 barrier
 bitlen
@@ -119,6 +133,7 @@ operator/
 operator<
 operator<<
 operator<=
+operatorco_await
 operator==
 operator>
 operator>=

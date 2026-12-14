@@ -68,7 +68,8 @@ codegen: $(OUT) runtime-abi-test
 	  b=$$(basename "$$f" .ijr); \
 	  { echo '#include "tests/codegen_stubs.hpp"'; ./$(OUT) --emit-cpp "$$f"; } > /tmp/$$b.cpp; \
 	  echo "--- /tmp/$$b.cpp"; \
-	  g++ -std=c++17 -fsyntax-only -I$(CURDIR) /tmp/$$b.cpp || exit 1; \
+	  std=c++17; if grep -q 'co_await\|co_return' /tmp/$$b.cpp; then std=c++20; fi; \
+	  g++ -std=$$std -fsyntax-only -I$(CURDIR) /tmp/$$b.cpp || exit 1; \
 	done; \
 	echo "CODEGEN SYNTAX OK"
 
@@ -307,7 +308,7 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test host-await-test embed-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs runtime-abi-test amd-userptr
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test host-await-test coop-await-test embed-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs runtime-abi-test amd-userptr
 
 # ijr-interpreter: fast debug runs + REPL, no g++ involved.
 interpreter: ijr-compile
@@ -320,12 +321,26 @@ host-await-test: $(OUT)
 	    src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp src/interp/interp.cpp
 	/tmp/ijr_host_await
 
-interpreter-test: ijr-compile host-await-test
+# Cooperative await: the host drives the suspended program across calls.
+coop-await-test: $(OUT)
+	$(CXX) $(CXXFLAGS) -o /tmp/ijr_coop_await tests/interp/coop_await.cpp \
+	    src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp src/interp/interp.cpp
+	/tmp/ijr_coop_await
+
+interpreter-test: ijr-compile host-await-test coop-await-test
 	@set -e; \
 	for f in tests/interp/*.ijr; do \
 	  echo "=== $$f"; \
 	  ./ijr-interpreter --run "$$f"; \
 	done; \
+	echo "=== compiled backend agrees (dual-backend tests)"; \
+	./ijr-compile tests/interp/string_escapes.ijr -o /tmp/ijr_string_escapes >/dev/null; \
+	/tmp/ijr_string_escapes; \
+	./ijr-compile tests/interp/await.ijr -o /tmp/ijr_await >/dev/null; \
+	/tmp/ijr_await; \
+	echo "=== await really suspends (compiled coroutine path)"; \
+	./ijr-compile tests/e2e/await_suspend.ijr -o /tmp/ijr_await_suspend >/dev/null; \
+	/tmp/ijr_await_suspend; \
 	printf 'int a = 2\na * 21\n\n:quit\n' | ./ijr-interpreter --repl | grep -q 42; \
 	echo "INTERPRETER TESTS PASSED"
 

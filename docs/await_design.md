@@ -1,10 +1,16 @@
 # Non-blocking `await` in the compiled backend - design
 
-Status: **not landed**. The compiled backend still lowers `await e` to
-`ijr::await_wait(e)`, a blocking wait that pumps the await sources. The
-interpreter already suspends and resumes for real (stackful fibers,
-`src/interp/interp.cpp`). This document is the exact transform needed to make
-the compiled backend non-blocking as well.
+Status: **partially landed (stage 1, C++20 coroutine path)**. A function whose
+body awaits directly - not in a lambda or an `else`/`@Risk` handler - and
+returns a scalar type is emitted as a C++20 coroutine returning
+`ijr::Task<T>`: `await e` becomes `co_await e` and `return e` becomes
+`co_return e`. Programs that use `await` are compiled with `-std=c++20`;
+everything else is still C++17. Every other context keeps the blocking
+`ijr::await_wait(e)` fallback, and a `Task<T>` used as a plain value converts
+with `operator T()`, which drives the scheduler to completion. The interpreter
+already suspends and resumes for real (stackful fibers,
+`src/interp/interp.cpp`). The rest of this document is the full transform,
+including the propagation step that is still missing.
 
 ## Why a transform is needed
 
@@ -96,10 +102,11 @@ template<class T> struct Task {
 `AwaitScheduler` sources until the task completes (the same loop as today, but
 the awaiting caller is a state machine too, so nothing blocks).
 
-## C++20 alternative (smaller transform)
+## C++20 alternative (smaller transform) - the path that landed
 
-If await-using programs are compiled with `-std=c++20` (the compiler currently
-uses `-std=c++17`), the compiler generates the state machine:
+Await-using programs are compiled with `-std=c++20` (`ijr-compile` picks it
+when the program uses `await`; the rest of the generated code stays C++17), so
+the compiler generates the state machine:
 
 1. Emit `ijr::Task<T>` with a `promise_type`
    (`get_return_object`, `initial_suspend`, `final_suspend`,
@@ -112,12 +119,13 @@ uses `-std=c++17`), the compiler generates the state machine:
    `await e` -> `co_await e`; nothing else. Propagation (step 1) is identical.
 
 This is the recommended path once the generated code can move to C++20: it
-removes the hand-written state machine (step 2) entirely.
+removes the hand-written state machine (step 2) entirely. It is now the landed
+path for the supported subset (see the status at the top).
 
 ## Constraints found while scoping the C++20 path
 
-These make even the coroutine path larger than it looks, and are the reason
-stage 1 is not landed yet:
+These make even the coroutine path larger than it looks, and shape the subset
+that is landed:
 
 - **Lambdas**: an Ijr lambda has no declared return type. A C++ lambda
   coroutine needs an explicit coroutine return type (`ijr::Task<T>`), so
@@ -138,12 +146,28 @@ stage 1 is not landed yet:
 
 ## What is left after this run
 
-- Step 1 (propagation) is not implemented; no subset of the return-type
-  change is landed, because changing async returns to `Task<T>` changes every
-  call site in both backends at once. The blocking fallback is retained.
-- Compiled `await` still blocks; all `await` tests pass because the blocked
-  thread is the one pumping the sources.
-- The interpreter is already non-blocking (fiber suspension) and supports
-  callback-driven sources (`ijr::after_fn`, `on_complete`, `complete`) and
-  host-completed awaitables (`Interpreter::create_host_awaitable`,
-  `add_host_source`).
+- Step 1 (propagation) is not implemented. Async functions keep working from
+  non-async callers through `Task<T>::operator T()`, which blocks; but a call
+  site that is not a conversion context (member access on the result,
+  template argument deduction, a function reference) does not see through
+  `Task<T>`. Full propagation (every caller becomes async, non-awaited async
+  calls diagnosed) is the remaining work.
+- The coroutine path is disabled per function for `main`, constructors and
+  destructors, `@Risk Except` bodies, lambdas, and kernels; those keep the
+  blocking fallback. `await` in a lambda or handler makes the whole enclosing
+  function fall back. It is also limited to scalar return types: a `Task<T>`
+  for a class/string `T` does not convert in every expression context (e.g.
+  `f() != "x"` or `f().field`), so those functions stay blocking. An
+  else-guarded async call is driven by `ijr::await_value` inside the try, so
+  its exception still reaches the else arm.
+- A dropped `Task` is driven to completion by its destructor (the blocking
+  fallback). A task that cannot finish (a source that never completes) is
+  leaked rather than freed under a pending completion callback.
+- Compiled `await` in `main` still blocks; the interpreter is already
+  non-blocking (fiber suspension) and supports callback-driven sources
+  (`ijr::after_fn`, `on_complete`, `complete`) and host-completed awaitables
+  (`Interpreter::create_host_awaitable`, `add_host_source`). A host that owns
+  its event loop can drive the interpreter instead of blocking it:
+  `Interpreter::runCooperative` starts the program on an interpreter-owned
+  fiber and `stepAwait()` / `resume()` advance it across host calls, so a
+  suspended program survives between them (`tests/interp/coop_await.cpp`).

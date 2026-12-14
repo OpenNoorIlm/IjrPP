@@ -1,0 +1,51 @@
+` string escapes follow C++: the interpreter decodes them exactly like the
+` compiled backend (which hands the literal to the C++ compiler).
+func main() -> int:
+    str s = "a\nb"
+    if s.size() != 3: return 1
+    if int(s[0]) != 97: return 2
+    if int(s[1]) != 10: return 3
+    if int(s[2]) != 98: return 4
+
+    str t = "x\ty"
+    if t.size() != 3: return 5
+    if int(t[1]) != 9: return 6
+
+    str bs = "a\\b"                  ` one backslash
+    if bs.size() != 3: return 7
+    if int(bs[1]) != 92: return 8
+
+    str q = "a\"b"
+    if q.size() != 3: return 9
+    if int(q[1]) != 34: return 10
+
+    str u = "\u0041"
+    if u != "A": return 11
+    str ue = "\u00e9"                ` e-acute: two UTF-8 bytes
+    if ue.size() != 2: return 12
+    if int(ue[0]) != -61: return 13
+    if int(ue[1]) != -87: return 14
+
+    str unk = "\q"                  ` unknown escape keeps the char, like GCC
+    if unk != "q": return 15
+
+    ` a real newline inside the literal (multi-line source string)
+    str ml = "a
+b"
+    if ml.size() != 3: return 18
+    if int(ml[1]) != 10: return 19
+
+    ` a backslash before a real newline stays text (no C++ line splicing)
+    str bn = "a\
+b"
+    if bn.size() != 4: return 20
+    if int(bn[1]) != 92: return 21
+    if int(bn[2]) != 10: return 22
+
+    ` the same escapes inside an f-string literal piece
+    int n = 5
+    str fs = f"a\nb{n}"
+    if fs.size() != 4: return 16
+    if int(fs[1]) != 10: return 17
+    printl("string escapes ok")
+    return 0

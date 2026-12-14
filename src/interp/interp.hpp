@@ -68,6 +68,11 @@ private:
 // is suspended. Complete host awaitables from here.
 using HostSourceFn = std::function<void()>;
 
+// Result of driving a cooperative (host-driven) run: NotReady means the
+// program is suspended on an await - run the host event loop, then call
+// again; Completed means main returned (exitCode() is valid).
+enum class AwaitStep { NotReady, Completed };
+
 class Interpreter {
 public:
     Interpreter();
@@ -79,6 +84,20 @@ public:
     HostAwaitable create_host_awaitable(const std::string& name);
     // Register the host event loop; it runs each turn an await is pending.
     void add_host_source(HostSourceFn poll);
+
+    // ---- cooperative (host-driven) await ----
+    // Start main(args) on a fiber owned by the interpreter and return once it
+    // suspends on an await (or finishes). Unlike run(), a suspended program
+    // survives between calls: the host runs its own event loop (completing
+    // host awaitables from callbacks) and then calls stepAwait() - poll one
+    // await turn, then resume - or resume() - resume without polling. Keep
+    // going until either returns AwaitStep::Completed. exitCode() is then the
+    // process exit code and errorMessage() is set if the program failed.
+    AwaitStep runCooperative(Program& prog, const std::vector<std::string>& args = {});
+    AwaitStep stepAwait();
+    AwaitStep resume();
+    int exitCode() const;
+    const std::string& errorMessage() const;
 
     // Execute `main(args)` from a parsed (and merged) program.
     // Returns the process exit code.

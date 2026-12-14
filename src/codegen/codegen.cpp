@@ -7,6 +7,14 @@
 
 namespace Ijr {
 
+// Restore a bool flag on scope exit (coroutine-body emission is nested).
+struct FlagGuard {
+    bool& flag;
+    bool old;
+    FlagGuard(bool& f, bool v) : flag(f), old(f) { flag = v; }
+    ~FlagGuard() { flag = old; }
+};
+
 // Generated-runtime ABI version. Bump it when the emitted runtime surface in
 // namespace ijr changes incompatibly; docs/runtime_abi.md is the inventory and
 // tests/runtime_abi keeps this, the doc and the embed header in sync.
@@ -268,6 +276,10 @@ inline double input_float(const std::string& prompt = "") {
     out << "namespace ijr {\n";
     out << "inline std::string& error() { static std::string e; return e; }\n";
     out << "inline void set_error(const std::string& s) { error() = s; }\n";
+    // The value of an else-guarded expression. The await runtime adds a Task
+    // overload that drives the task here, inside the guarded region, so its
+    // exception is caught by the else arm.
+    out << "template<class T> inline T await_value(T v) { return v; }\n";
     out << "}\n";
     // Conversions: str(x) -> ijr::to_str(x), x.bits() -> ijr::bits(x).
     out << R"CPP(namespace ijr {
@@ -392,14 +404,14 @@ inline std::string fmt(const T& v) { std::ostringstream os; os << v; return os.s
     // declaration (so every caller sees them); the definition omits them.
     for (auto& f : prog.free_funcs) {
         if (f->name == "main") continue;
-        std::string ret = type_to_str(f->ret);
+        std::string ret = func_return_type(*f);
         if (ret == "auto") continue;  // can't forward-declare with auto return type
         if (!f->template_params.empty())
             out << template_str(f->template_params) << "\n";
         bool exported = false;
         for (auto& d : f->decorators) if (d == "export") exported = true;
         if (exported) out << "extern \"C\" ";
-        out << type_to_str(f->ret) << " " << func_cname(*f)
+        out << ret << " " << func_cname(*f)
             << "(" << param_list(*f, true) << ");\n";
     }
     out << "\n";
@@ -661,6 +673,32 @@ void CodeGen::emit_error_class(ErrorClassDecl& c) {
     out << "};\n\n";
 }
 
+// A function whose await can become a real C++20 coroutine: it has awaits the
+// transform can rewrite, a concrete scalar return type (a Task<T> is consumed
+// by converting to T at non-awaited call sites, which only works for built-in
+// operator contexts), and is not a special member. Everything else keeps the
+// blocking ijr::await_wait fallback.
+bool CodeGen::is_async_func(const FuncDecl& f) {
+    if (!f.has_await || f.await_unsupported) return false;
+    if (f.name == "main" || f.name == "InMySelf" || f.name == "Del" || f.risk_except) return false;
+    if (!f.named_rets.empty()) return false;
+    for (auto& d : f.decorators)
+        if (d == "kernel" || d == "naked" || d == "simd") return false;
+    static const std::set<std::string> scalar = {
+        "int", "float", "double", "bool", "char", "short", "long", "long long",
+        "unsigned", "unsigned int", "unsigned char", "unsigned short",
+        "unsigned long", "unsigned long long", "signed char", "signed int",
+        "signed short", "signed long", "signed long long",
+    };
+    return scalar.count(type_to_str(f.ret)) != 0;
+}
+
+// The C++ return type: a coroutine returns ijr::Task<T>.
+std::string CodeGen::func_return_type(FuncDecl& f) {
+    std::string ret = type_to_str(f.ret);
+    return is_async_func(f) ? "ijr::Task<" + ret + ">" : ret;
+}
+
 std::string CodeGen::func_cname(FuncDecl& f) {
     // operator-overload methods: f.name is "+" etc -> "operator+".
     static const std::string ops[] = {"+","-","*","/","//","==","!=","<",">","<=",">=","[]"};
@@ -743,6 +781,11 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
         }
     }
     if (ret == "void" && f.name == "InMySelf") ret = "void";
+
+    // Await in this function becomes a real coroutine (co_await/co_return).
+    bool async = is_async_func(f);
+    FlagGuard async_guard(async_func_, async);
+    if (async) ret = "ijr::Task<" + ret + ">";
 
     // CLI entry point: `func main(args : array[str]) -> int` becomes
     // int main(int argc, char** argv) with args built from argv[1..].
@@ -847,14 +890,15 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
     for (auto& s : stmts) {
         pad();
         if (auto* r = dynamic_cast<ReturnStmt*>(s.get())) {
+            std::string rk = async_func_ ? "co_return" : "return";
             if (r->els.has) {
                 // return X else (...) -> try { return X; } catch (...) { arm... }
-                out << "try { return " << expr_str(*r->value, true) << "; } catch (const std::exception& __e) { ijr::set_error(__e.what()); ";
+                out << "try { " << rk << " " << expr_str(*r->value, true) << "; } catch (const std::exception& __e) { ijr::set_error(__e.what()); ";
                 for (auto& es : r->els.stmts) {
                     if (auto* c = dynamic_cast<CallErrStmt*>(es.get()))
                         out << "throw " << type_to_str(c->type) << "(" << exprs_csv(c->args) << "); ";
                     else if (auto* rs = dynamic_cast<ReturnStmt*>(es.get()))
-                        out << "return " << (rs->value ? expr_str(*rs->value, true) : "") << "; ";
+                        out << rk << " " << (rs->value ? expr_str(*rs->value, true) : "") << "; ";
                     else if (auto* esx = dynamic_cast<ExprStmt*>(es.get()))
                         out << expr_str(*esx->expr, true) << "; ";
                 }
@@ -863,17 +907,19 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
                 if (!r->value && named_rets_ && !named_rets_->empty()) {
                     // Named returns: bare `return` yields the declared results.
                     if (named_rets_->size() == 1) {
-                        out << "return " << (*named_rets_)[0].name << ";\n";
+                        out << rk << " " << (*named_rets_)[0].name << ";\n";
                     } else {
-                        out << "return std::make_tuple(";
+                        out << rk << " std::make_tuple(";
                         for (size_t i = 0; i < named_rets_->size(); ++i) {
                             if (i) out << ", ";
                             out << (*named_rets_)[i].name;
                         }
                         out << ");\n";
                     }
+                } else if (!r->value && async_func_) {
+                    out << "co_return {};\n";
                 } else {
-                    out << "return " << (r->value ? expr_str(*r->value, true) : "") << ";\n";
+                    out << rk << " " << (r->value ? expr_str(*r->value, true) : "") << ";\n";
                 }
             }
         }
@@ -1068,24 +1114,34 @@ std::string CodeGen::exprs_csv(std::vector<ExprPtr>& args) {
     return s;
 }
 
-// Emit an expression as a string.
-// A C++ string literal holding exactly `raw` (the interpreter keeps escape
-// sequences as text, so backslashes are doubled, not interpreted).
-static std::string cpp_string_lit(const std::string& raw) {
-    std::string out = "\"";
-    for (char c : raw) {
+// The body of a C++ string literal for Ijr++ literal text. Escape sequences
+// are kept as text on purpose: the C++ compiler decodes them, exactly like the
+// interpreter's decodeEscapes does. Only characters that cannot appear inside
+// a C++ string literal (a real newline/CR/NUL from a multi-line source literal)
+// are re-escaped.
+static std::string cpp_string_body(const std::string& raw) {
+    std::string out;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        char c = raw[i];
+        // A backslash before a real newline: escape the backslash too, so C++
+        // does not splice the line away (the interpreter keeps both).
+        if (c == '\\' && i + 1 < raw.size() && (raw[i + 1] == '\n' || raw[i + 1] == '\r')) {
+            out += "\\\\";
+            out += raw[i + 1] == '\n' ? "\\n" : "\\r";
+            ++i;
+            continue;
+        }
         switch (c) {
-            case '\\': out += "\\\\"; break;
-            case '"': out += "\\\""; break;
             case '\n': out += "\\n"; break;
             case '\r': out += "\\r"; break;
-            case '\t': out += "\\t"; break;
+            case '\0': out += "\\000"; break;
             default: out += c;
         }
     }
-    return out + "\"";
+    return out;
 }
 
+// Emit an expression as a string.
 // f"text {expr}" -> a C++ expression: literal pieces stay exactly as the
 // interpreter keeps them, embedded expressions go through ijr::fmt so both
 // backends format values the same way.
@@ -1095,7 +1151,7 @@ std::string CodeGen::fstring_str(const std::string& text) {
     auto flush = [&]() {
         if (lit.empty()) return;
         if (!result.empty()) result += " + ";
-        result += cpp_string_lit(lit);
+        result += "\"" + cpp_string_body(lit) + "\"";
         lit.clear();
     };
     size_t i = 0;
@@ -1179,7 +1235,7 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     if (auto* bl = dynamic_cast<BoolLit*>(&e)) return bl->value ? "true" : "false";
     if (auto* sl = dynamic_cast<StrLit*>(&e)) {
         if (sl->is_fstring) return fstring_str(sl->value);
-        return "\"" + sl->value + "\"";
+        return "\"" + cpp_string_body(sl->value) + "\"";
     }
     if (dynamic_cast<NullLit*>(&e)) return "nullptr";
     if (dynamic_cast<ErrorLit*>(&e)) return "ijr::error()";
@@ -1217,8 +1273,11 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         if (m->through_pointer) return obj + "->" + m->member;
         return obj + "." + m->member;
     }
-    if (auto* aw = dynamic_cast<AwaitExpr*>(&e))
-        return "ijr::await_wait(" + expr_str(*aw->value, false) + ")";
+    if (auto* aw = dynamic_cast<AwaitExpr*>(&e)) {
+        std::string inner = expr_str(*aw->value, false);
+        if (async_func_) return "co_await (" + inner + ")";
+        return "ijr::await_wait(" + inner + ")";
+    }
     if (auto* d = dynamic_cast<DerefExpr*>(&e)) return "*(" + expr_str(*d->operand, false) + ")";
     if (auto* ix = dynamic_cast<IndexExpr*>(&e)) {
         // Ordinary indexing a[i]; several args are explicit template
@@ -1344,6 +1403,7 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         }
         int saved_indent = indent;
         indent++;
+        FlagGuard lam_guard(async_func_, false);
         std::string body = stmts_str(lam->body);
         indent = saved_indent;
         return "[&](" + params + ") {\n" + body + "}";
@@ -1373,15 +1433,17 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     if (auto* ce = dynamic_cast<CallErrExpr*>(&e))
         return "throw " + type_to_str(ce->type) + "(" + exprs_csv(ce->args) + ")";
     if (auto* el = dynamic_cast<ElseExpr*>(&e)) {
-        // value else arm -> lambda so it can be an expression
+        // value else arm -> lambda so it can be an expression. await_value
+        // drives a Task inside the try, so its exception reaches this arm.
         std::string v = expr_str(*el->value, false);
+        std::string av = "ijr::await_value(" + v + ")";
         std::string arm;
         for (auto& es : el->els.stmts) {
             if (auto* c = dynamic_cast<CallErrStmt*>(es.get())) arm += "throw " + type_to_str(c->type) + "(" + exprs_csv(c->args) + "); ";
             else if (auto* rs = dynamic_cast<ReturnStmt*>(es.get())) arm += "return " + (rs->value ? expr_str(*rs->value, false) : "") + "; ";
             else if (auto* esx = dynamic_cast<ExprStmt*>(es.get())) arm += expr_str(*esx->expr, false) + "; ";
         }
-        return "([&]() -> decltype(" + v + ") { try { return (" + v + "); } catch (const std::exception& __e) { ijr::set_error(__e.what()); " + arm + " return (decltype(" + v + ")){}; } }())";
+        return "([&]() -> decltype(" + av + ") { try { return " + av + "; } catch (const std::exception& __e) { ijr::set_error(__e.what()); " + arm + " return (decltype(" + av + ")){}; } }())";
     }
     return "/* expr */";
 }
@@ -1582,6 +1644,8 @@ void CodeGen::emit_await_runtime() {
     out << R"CPP(
 // ---- Ijr++ awaitable runtime: a handle that completes later ----
 #include <memory>
+#include <coroutine>
+#include <optional>
 namespace ijr {
 // Host integration point: implement poll() (called while someone awaits) to
 // advance the host's event loop, or keep the Awaitable and call complete()
@@ -1690,6 +1754,112 @@ inline auto after_fn(int ticks, F f) -> Awaitable<decltype(f())> {
     AwaitScheduler::instance().add(src);
     return aw;
 }
+
+// ---- Task: the coroutine type an async function returns ----
+// Awaiting a Task suspends the caller without blocking; the task resumes the
+// caller when it finishes. A Task used as a plain value converts with get(),
+// which drives the scheduler (the blocking fallback).
+template<class T>
+struct Task {
+    struct promise_type {
+        std::optional<T> value;
+        std::exception_ptr error;
+        std::coroutine_handle<> continuation{};
+        Task get_return_object() {
+            return Task{std::coroutine_handle<promise_type>::from_promise(*this)};
+        }
+        std::suspend_never initial_suspend() noexcept { return {}; }
+        struct Final {
+            bool await_ready() noexcept { return false; }
+            std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_type> h) noexcept {
+                auto cont = h.promise().continuation;
+                return cont ? cont : std::noop_coroutine();
+            }
+            void await_resume() noexcept {}
+        };
+        Final final_suspend() noexcept { return {}; }
+        void return_value(T v) { value = std::move(v); }
+        void unhandled_exception() { error = std::current_exception(); }
+    };
+    std::coroutine_handle<promise_type> h{};
+    Task(std::coroutine_handle<promise_type> hh) : h(hh) {}
+    Task(Task&& o) noexcept : h(o.h) { o.h = {}; }
+    Task& operator=(Task&& o) noexcept {
+        if (this != &o) { drive(); if (h) h.destroy(); h = o.h; o.h = {}; }
+        return *this;
+    }
+    Task(const Task&) = delete;
+    Task& operator=(const Task&) = delete;
+    // A dropped task must not leave a suspended frame behind: its completion
+    // callback still holds the handle. Run it to completion first (the
+    // blocking fallback), and if it cannot finish, leak the frame rather than
+    // free memory a pending callback may resume.
+    ~Task() {
+        if (!h) return;
+        if (!h.done()) {
+            try { get(); } catch (...) {
+                if (!h.done()) { h = {}; return; }
+            }
+        }
+        h.destroy();
+    }
+    bool done() const { return !h || h.done(); }
+    void drive() {
+        if (h && !h.done()) {
+            try { get(); } catch (...) {}
+        }
+    }
+    T get() {
+        long long guard = 0;
+        while (!done()) {
+            if (++guard > 10000000) throw std::runtime_error("await: task never completed");
+            AwaitScheduler::instance().tick();
+        }
+        if (!h) throw std::runtime_error("await: empty task");
+        if (h.promise().error) std::rethrow_exception(h.promise().error);
+        if (!h.promise().value) throw std::runtime_error("await: task finished without a value");
+        return std::move(*h.promise().value);
+    }
+    operator T() { return get(); }   // blocking fallback outside await
+};
+
+// co_await on an Awaitable.
+template<class T>
+struct AwaitableAwaiter {
+    Awaitable<T> aw;
+    bool await_ready() const { return aw.ready(); }
+    void await_suspend(std::coroutine_handle<> h) { aw.on_complete([h] { h.resume(); }); }
+    T await_resume() { return aw.get(); }
+};
+template<class T>
+AwaitableAwaiter<T> operator co_await(Awaitable<T> aw) { return AwaitableAwaiter<T>{std::move(aw)}; }
+
+// co_await on a Task: the caller resumes when the task completes.
+template<class T>
+struct TaskAwaiter {
+    Task<T> t;
+    bool await_ready() { return t.done(); }
+    void await_suspend(std::coroutine_handle<> h) { t.h.promise().continuation = h; }
+    T await_resume() {
+        if (!t.h) throw std::runtime_error("await: empty task");
+        if (t.h.promise().error) std::rethrow_exception(t.h.promise().error);
+        if (!t.h.promise().value) throw std::runtime_error("await: task finished without a value");
+        return std::move(*t.h.promise().value);
+    }
+};
+template<class T>
+TaskAwaiter<T> operator co_await(Task<T>&& t) { return TaskAwaiter<T>{std::move(t)}; }
+// Awaiting a stored task moves it into the awaiter (a task is single-shot).
+template<class T>
+TaskAwaiter<T> operator co_await(Task<T>& t) { return TaskAwaiter<T>{std::move(t)}; }
+
+template<class T>
+inline T await_wait(Task<T> t) { return t.get(); }
+
+// The else-guarded value of an async call: driving the task inside the
+// guarded region keeps its exception catchable by the else arm.
+template<class T>
+inline T await_value(Task<T> t) { return t.get(); }
 }
 )CPP";
 }

@@ -407,14 +407,21 @@ func main() -> int:
 ```
 
 - In the interpreter a resumable call runs on a fiber (a 512 KiB stack,
-  two context switches per await); nested calls share that stack.
+  two context switches per await); nested calls share that stack. A host that
+  owns its event loop can drive a suspended program itself with
+  `Interpreter::runCooperative` / `stepAwait` / `resume` instead of blocking
+  in `run()`.
 - In compiled code `await` is a blocking wait, `ijr::await_wait(x)`, that pumps
-  the runtime's await sources. The awaitable runtime (`ijr::Awaitable<T>`,
+  the runtime's await sources - except in a function that awaits directly and
+  returns a scalar, which becomes a C++20 coroutine (`ijr::Task<T>`,
+  `co_await`/`co_return`); such programs compile with `-std=c++20`. The
+  awaitable runtime (`ijr::Awaitable<T>`,
   `ijr::AwaitSource`, `ijr::AwaitScheduler`) is part of the runtime ABI
   (`docs/runtime_abi.md`): a host such as Godot implements `poll()` or calls
   `complete()` from its event loop.
-- True non-blocking C++ coroutines (transforming the function into a state
-  machine) remain future work.
+- Full async propagation (every caller of an async function async in turn) and
+  the interpreter's `await` of a user async call are still open; see
+  `docs/await_design.md`.
 
 ---
 

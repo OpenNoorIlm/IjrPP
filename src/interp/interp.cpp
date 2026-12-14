@@ -11,6 +11,7 @@
 #include "parser/parser.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <exception>
@@ -134,6 +135,10 @@ struct RuntimeErr { Value err; int line = 0; };
 struct Fiber {
     ucontext_t ctx{};
     ucontext_t caller{};
+    // Where awaitWait yields to: the live context of whoever resumed the
+    // fiber. In a blocking run it is &caller; in a host-driven cooperative
+    // run it points into the resume() frame that is on the stack right now.
+    ucontext_t* callerPtr = nullptr;
     std::vector<char> stack;
     std::function<Value()> body;
     std::shared_ptr<AwaitState> waiting;
@@ -150,7 +155,7 @@ void fiberEntry() {
     try { f->result = f->body(); }
     catch (...) { f->error = std::current_exception(); }
     f->done = true;
-    swapcontext(&f->ctx, &f->caller);   // never resumed
+    swapcontext(&f->ctx, f->callerPtr ? f->callerPtr : &f->caller);   // never resumed
 }
 
 // ---------------------------------------------------------------- helpers
@@ -176,6 +181,85 @@ Value mkError(std::string msg) {
     Value x; x.k = VK::Error; x.s = std::move(msg); return x;
 }
 Value mkFunc(std::shared_ptr<FuncVal> f) { Value x; x.k = VK::Func; x.fn = std::move(f); return x; }
+// Decode C++ escape sequences in a string literal's text. The lexer keeps
+// them raw (codegen hands them to C++ unchanged), so the interpreter decodes
+// here to produce the same characters the compiled backend gets. Unknown
+// escapes drop the backslash, as GCC does.
+std::string decodeEscapes(const std::string& raw) {
+    std::string out;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] != '\\' || i + 1 >= raw.size()) { out += raw[i]; continue; }
+        char c = raw[++i];
+        switch (c) {
+            case 'n': out += '\n'; break;
+            case 't': out += '\t'; break;
+            case 'r': out += '\r'; break;
+            case 'a': out += '\a'; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'v': out += '\v'; break;
+            case '\\': out += '\\'; break;
+            case '\'': out += '\''; break;
+            case '"': out += '"'; break;
+            case '?': out += '?'; break;
+            case 'x': {
+                int v = 0;
+                bool any = false;
+                while (i + 1 < raw.size() && std::isxdigit((unsigned char)raw[i + 1])) {
+                    char h = raw[++i];
+                    v = v * 16 + (h <= '9' ? h - '0' : (std::tolower(h) - 'a' + 10));
+                    any = true;
+                }
+                out += any ? (char)v : 'x';
+                break;
+            }
+            case 'u':
+            case 'U': {
+                size_t want = c == 'u' ? 4 : 8;
+                unsigned long cp = 0;
+                bool ok = true;
+                for (size_t k = 0; k < want; ++k) {
+                    if (i + 1 >= raw.size() || !std::isxdigit((unsigned char)raw[i + 1])) { ok = false; break; }
+                    char h = raw[++i];
+                    cp = cp * 16 + (unsigned long)(h <= '9' ? h - '0' : (std::tolower(h) - 'a' + 10));
+                }
+                if (!ok) { out += c; break; }
+                // UTF-8, the execution charset on the supported hosts.
+                if (cp < 0x80) out += (char)cp;
+                else if (cp < 0x800) {
+                    out += (char)(0xC0 | (cp >> 6));
+                    out += (char)(0x80 | (cp & 0x3F));
+                } else if (cp < 0x10000) {
+                    out += (char)(0xE0 | (cp >> 12));
+                    out += (char)(0x80 | ((cp >> 6) & 0x3F));
+                    out += (char)(0x80 | (cp & 0x3F));
+                } else {
+                    out += (char)(0xF0 | (cp >> 18));
+                    out += (char)(0x80 | ((cp >> 12) & 0x3F));
+                    out += (char)(0x80 | ((cp >> 6) & 0x3F));
+                    out += (char)(0x80 | (cp & 0x3F));
+                }
+                break;
+            }
+            default:
+                if (c >= '0' && c <= '7') {
+                    int v = c - '0';
+                    for (int k = 0; k < 2 && i + 1 < raw.size() && raw[i + 1] >= '0' && raw[i + 1] <= '7'; ++k)
+                        v = v * 8 + (raw[++i] - '0');
+                    out += (char)v;
+                } else if (c == '\n' || c == '\r') {
+                    // A backslash before a real newline is kept as text (the
+                    // compiled backend re-escapes it so C++ sees the same).
+                    out += '\\';
+                    out += c;
+                } else {
+                    out += c;   // unknown escape: GCC drops the backslash
+                }
+        }
+    }
+    return out;
+}
+
 // A host callback's value, as an interpreter value.
 Value hostToValue(const HostValue& v) {
     switch (v.kind) {
@@ -354,6 +438,15 @@ struct InterpImpl {
     // event-loop turns (single-threaded: they run on this thread).
     std::vector<std::pair<std::string, std::shared_ptr<AwaitState>>> hostBindings;
     std::vector<std::function<void()>> hostSources;
+    // ---- cooperative (host-driven) run ----
+    // The fiber is owned here, not by a local of runFiber(), so a program
+    // suspended on await survives the host call that started or resumed it.
+    struct CoopRun {
+        std::unique_ptr<Fiber> fiber;
+        bool completed = false;
+        int exitCode = 0;
+        std::string error;
+    } coop;
 
     // Bind the host's awaitables into the current global environment so Ijr
     // code can `await name` them.
@@ -895,7 +988,7 @@ struct InterpImpl {
         if (!f) fail("await outside a resumable function");
         while (!aw->ready) {
             f->waiting = aw;
-            swapcontext(&f->ctx, &f->caller);
+            swapcontext(&f->ctx, f->callerPtr ? f->callerPtr : &f->caller);
             f->waiting.reset();
             if (f->cancel) {
                 std::exception_ptr c = f->cancel;
@@ -919,6 +1012,7 @@ struct InterpImpl {
         f.ctx.uc_stack.ss_sp = f.stack.data();
         f.ctx.uc_stack.ss_size = f.stack.size();
         f.ctx.uc_link = nullptr;
+        f.callerPtr = &f.caller;
         fiber_entry = &f;
         makecontext(&f.ctx, fiberEntry, 0);
         Fiber* saved = curFiber;
@@ -941,6 +1035,116 @@ struct InterpImpl {
         if (pending) std::rethrow_exception(pending);
         if (f.error) std::rethrow_exception(f.error);
         return f.result;
+    }
+
+    // ---- cooperative (host-driven) execution ----
+    // Drop the current cooperative run. A fiber still suspended at an await is
+    // first unwound (cancel is rethrown out of awaitWait) so no completion
+    // callback can later resume a freed stack.
+    void resetCoop() {
+        if (coop.fiber && !coop.fiber->done) {
+            coop.fiber->cancel = std::make_exception_ptr(
+                std::runtime_error("cooperative run abandoned"));
+            for (int i = 0; i < 8 && coop.fiber && !coop.fiber->done; ++i) {
+                ucontext_t host;
+                coop.fiber->callerPtr = &host;
+                Fiber* saved = curFiber;
+                curFiber = coop.fiber.get();
+                swapcontext(&host, &coop.fiber->ctx);
+                curFiber = saved;
+            }
+        }
+        coop.fiber.reset();
+        coop.completed = false;
+        coop.exitCode = 0;
+        coop.error.clear();
+    }
+
+    // The fiber finished: record main's exit code (or the failure) and drop it.
+    void finishCoop() {
+        if (!coop.fiber) { coop.completed = true; return; }
+        Fiber& f = *coop.fiber;
+        if (f.error) {
+            try { std::rethrow_exception(f.error); }
+            catch (RuntimeErr& e) {
+                coop.error = "runtime error: " + toStr(e.err);
+                if (e.line > 0) coop.error += "  (line " + std::to_string(e.line) + ")";
+                coop.exitCode = 1;
+            } catch (std::exception& e) {
+                coop.error = std::string("error: ") + e.what();
+                coop.exitCode = 1;
+            } catch (...) {
+                coop.error = "error: unknown failure";
+                coop.exitCode = 1;
+            }
+        } else {
+            coop.exitCode = (int)asInt(f.result);
+        }
+        coop.completed = true;
+        coop.fiber.reset();
+    }
+
+    // Resume the suspended fiber from the current host stack. Returns true
+    // while the program is still suspended afterwards.
+    bool resumeCoop() {
+        if (!coop.fiber || coop.completed) { coop.completed = true; return false; }
+        Fiber& f = *coop.fiber;
+        if (f.done) { finishCoop(); return false; }
+        ucontext_t host;
+        f.callerPtr = &host;   // live only for the duration of this swap
+        Fiber* saved = curFiber;
+        curFiber = &f;
+        swapcontext(&host, &f.ctx);
+        curFiber = saved;
+        if (f.done) { finishCoop(); return false; }
+        return true;
+    }
+
+    // One step of a cooperative run. poll=true runs one await turn first (the
+    // blocking driver's turn, but without spinning).
+    AwaitStep stepCoop(bool poll) {
+        if (coop.completed || !coop.fiber) { coop.completed = true; return AwaitStep::Completed; }
+        if (poll) awaitTurn();
+        // Nothing to resume yet: the handle the program waits on is pending.
+        if (coop.fiber->waiting && !coop.fiber->waiting->ready) return AwaitStep::NotReady;
+        return resumeCoop() ? AwaitStep::NotReady : AwaitStep::Completed;
+    }
+
+    // Start main(args) on an interpreter-owned fiber and run to its first await.
+    AwaitStep runCooperative(Program& p, const std::vector<std::string>& args) {
+        resetCoop();
+        index(p);
+        globals = std::make_shared<Env>();
+        argv = args;
+        Value av = mkArray();
+        for (auto& a : args) av.arr->push_back(mkStr(a));
+        globals->declare("args", av);
+        injectHostBindings();
+        auto fi = funcs.find("main");
+        if (fi == funcs.end()) {
+            coop.error = "ijr-interpreter: no main() found";
+            coop.exitCode = 1;
+            coop.completed = true;
+            return AwaitStep::Completed;
+        }
+        FuncVal fv;
+        fv.fn = fi->second;
+        fv.closure = globals;
+        std::vector<Value> mainArgs;
+        for (auto& a : args) mainArgs.push_back(mkStr(a));
+        auto f = std::make_unique<Fiber>();
+        f->body = [this, fv, mainArgs = std::move(mainArgs)]() mutable {
+            return callFunc(fv, mainArgs, {}, 0);
+        };
+        f->stack.resize(512 * 1024);
+        if (getcontext(&f->ctx) != 0) fail("cannot create a resumable context");
+        f->ctx.uc_stack.ss_sp = f->stack.data();
+        f->ctx.uc_stack.ss_size = f->stack.size();
+        f->ctx.uc_link = nullptr;
+        fiber_entry = f.get();
+        makecontext(&f->ctx, fiberEntry, 0);
+        coop.fiber = std::move(f);
+        return resumeCoop() ? AwaitStep::NotReady : AwaitStep::Completed;
     }
 
     Value callFunc(const FuncVal& fv, std::vector<Value> args, std::vector<std::string> kwargs, int line) {
@@ -1493,11 +1697,13 @@ struct InterpImpl {
 
     Value evalFString(const std::string& text, std::shared_ptr<Env> env) {
         std::string out;
+        std::string lit;   // literal run, decoded like a normal string
+        auto flush = [&]() { out += decodeEscapes(lit); lit.clear(); };
         size_t i = 0;
         while (i < text.size()) {
             char c = text[i];
-            if (c == '{' && i + 1 < text.size() && text[i + 1] == '{') { out += '{'; i += 2; continue; }
-            if (c == '}' && i + 1 < text.size() && text[i + 1] == '}') { out += '}'; i += 2; continue; }
+            if (c == '{' && i + 1 < text.size() && text[i + 1] == '{') { lit += '{'; i += 2; continue; }
+            if (c == '}' && i + 1 < text.size() && text[i + 1] == '}') { lit += '}'; i += 2; continue; }
             if (c == '{') {
                 int depth = 1;
                 size_t j = i + 1;
@@ -1511,14 +1717,16 @@ struct InterpImpl {
                 }
                 std::string sub = text.substr(i + 1, j - i - 1);
                 ExprPtr e = parseSubExpr(sub);
+                flush();
                 if (e) out += toStr(eval(*e, env));
                 else out += "{" + sub + "}";
                 i = (j < text.size()) ? j + 1 : text.size();
                 continue;
             }
-            out += c;
+            lit += c;
             ++i;
         }
+        flush();
         return mkStr(out);
     }
 
@@ -1529,7 +1737,7 @@ struct InterpImpl {
         if (auto* x = dynamic_cast<const FloatLit*>(&e)) return mkFloat(x->value);
         if (auto* x = dynamic_cast<const BoolLit*>(&e)) return mkBool(x->value);
         if (auto* x = dynamic_cast<const StrLit*>(&e))
-            return x->is_fstring ? evalFString(x->value, env) : mkStr(x->value);
+            return x->is_fstring ? evalFString(x->value, env) : mkStr(decodeEscapes(x->value));
         if (dynamic_cast<const NullLit*>(&e)) return mkNull();
         if (dynamic_cast<const ErrorLit*>(&e))
             return caught.empty() ? mkStr("") : mkStr(toStr(caught.back()));
@@ -2592,6 +2800,7 @@ void Interpreter::add_host_source(HostSourceFn poll) {
 
 int Interpreter::run(Program& prog, const std::vector<std::string>& args) {
     auto& in = impl_->in;
+    in.resetCoop();   // a previous cooperative run (suspended or not) is done
     in.index(prog);
     in.globals = std::make_shared<Env>();
     in.argv = args;
@@ -2621,6 +2830,26 @@ int Interpreter::run(Program& prog, const std::vector<std::string>& args) {
         std::cerr << "interpreter error: " << e.what() << "\n";
         return 1;
     }
+}
+
+AwaitStep Interpreter::runCooperative(Program& prog, const std::vector<std::string>& args) {
+    return impl_->in.runCooperative(prog, args);
+}
+
+AwaitStep Interpreter::stepAwait() {
+    return impl_->in.stepCoop(true);
+}
+
+AwaitStep Interpreter::resume() {
+    return impl_->in.stepCoop(false);
+}
+
+int Interpreter::exitCode() const {
+    return impl_->in.coop.exitCode;
+}
+
+const std::string& Interpreter::errorMessage() const {
+    return impl_->in.coop.error;
 }
 
 int Interpreter::repl(Program& prog) {

@@ -19,6 +19,7 @@ struct QtProjectOpts {
     bool debug = false;       // --debug vs --release
     bool console = false;     // QCoreApplication instead of QApplication
     bool qml = false;         // Qt Quick (QML) application instead of widgets
+    bool cpp20 = false;       // generated code needs C++20 (await coroutines)
 };
 
 // Writes CMakeLists.txt, include/ and src/ into project_dir.
