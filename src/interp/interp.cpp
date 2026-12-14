@@ -290,6 +290,8 @@ struct InterpImpl {
     std::unordered_map<std::string, DataDecl*> datas;
     std::shared_ptr<Env> globals;
     std::vector<std::string> argv;
+    // Classes currently being default-constructed (guards recursive params).
+    std::vector<std::string> constructing;
     int curLine = 0;
     std::vector<Value> caught;   // #error stack
     // ---- persistent kernel session ----
@@ -826,6 +828,24 @@ struct InterpImpl {
     }
 
     // ---- classes ----
+    // Default for a declared member: primitives/containers via
+    // defaultForType, a class type default-constructs like C++ `T x{}`.
+    // A recursive class param (A(B), B(A)) would never terminate in C++
+    // either, so it stops at null instead of recursing.
+    Value defaultMemberValue(const TypeNode& t, std::shared_ptr<Env> env) {
+        if (!t.pointer && !t.names.empty() && classes.count(t.names[0])) {
+            const std::string& n = t.names[0];
+            for (auto& c : constructing) if (c == n) return mkNull();
+            constructing.push_back(n);
+            Value v = mkNull();
+            try { v = instantiate(n, {}, env, 0, typeArgNames(t)); }
+            catch (...) { constructing.pop_back(); throw; }
+            constructing.pop_back();
+            return v;
+        }
+        return defaultForType(t);
+    }
+
     std::shared_ptr<Object> newObject(const std::string& cls, const std::vector<Value>& args = {},
                                       std::shared_ptr<Env> callEnv = nullptr) {
         auto o = std::make_shared<Object>();
@@ -850,7 +870,7 @@ struct InterpImpl {
                             if (p.type.pointer) { av.ptr = true; *c = av; }
                             else *c = cloneValue(av);
                         } else if (p.default_value) *c = eval(*p.default_value, e);
-                        else *c = defaultForType(p.type);
+                        else *c = defaultMemberValue(p.type, e);
                         e->vars[g] = c;
                     }
                 } else {
@@ -860,7 +880,7 @@ struct InterpImpl {
                         if (p.type.pointer) { av.ptr = true; *c = av; }
                         else *c = cloneValue(av);
                     } else if (p.default_value) *c = eval(*p.default_value, e);
-                    else *c = defaultForType(p.type);
+                    else *c = defaultMemberValue(p.type, e);
                     e->vars[p.name] = c;
                 }
             }
@@ -872,7 +892,7 @@ struct InterpImpl {
                     if (f->type.pointer) { iv.ptr = true; *c = iv; }
                     else *c = cloneValue(iv);
                 }
-                else *c = defaultForType(f->type);
+                else *c = defaultMemberValue(f->type, e);
                 o->fields[f->name] = c;
                 e->vars[f->name] = c;
             }
@@ -896,7 +916,7 @@ struct InterpImpl {
                     Cell c = o->field(g);
                     if (!existed) {
                         if (p.default_value) *c = eval(*p.default_value, e);
-                        else *c = defaultForType(p.type);
+                        else *c = defaultMemberValue(p.type, e);
                     }
                     e->vars[g] = c;
                 }
@@ -905,7 +925,7 @@ struct InterpImpl {
                 Cell c = o->field(p.name);
                 if (!existed) {
                     if (p.default_value) *c = eval(*p.default_value, e);
-                    else *c = defaultForType(p.type);
+                    else *c = defaultMemberValue(p.type, e);
                 }
                 e->vars[p.name] = c;
             }
@@ -918,8 +938,8 @@ struct InterpImpl {
                     Value iv = eval(*f->init, e);
                     if (f->type.pointer) { iv.ptr = true; *c = iv; }
                     else *c = cloneValue(iv);
-                } catch (RuntimeErr&) { *c = defaultForType(f->type); }
-            } else *c = defaultForType(f->type);
+                } catch (RuntimeErr&) { *c = defaultMemberValue(f->type, e); }
+            } else *c = defaultMemberValue(f->type, e);
             o->fields[f->name] = c;
             e->vars[f->name] = c;
         }
@@ -1267,6 +1287,13 @@ struct InterpImpl {
         if (auto* x = dynamic_cast<const IdentExpr*>(&e)) return getVar(env, x->name, e.line);
         if (auto* x = dynamic_cast<const BinaryExpr*>(&e)) return evalBinary(*x, env);
         if (auto* x = dynamic_cast<const UnaryExpr*>(&e)) {
+            if (x->op == UnOp::AddrOf) {
+                // &x, &obj.field, &a[i], &Type::static: a reference to the
+                // storage, resolved once.
+                LValue lv = lvalueSlot(*x->operand, env);
+                if (lv.cell) { Value r; r.k = VK::Ref; r.ref = lv.cell; return r; }
+                return lv.valid ? lv.get() : eval(*x->operand, env);
+            }
             Value v = eval(*x->operand, env);
             if (x->op == UnOp::Neg) {
                 if (v.k == VK::Float) return mkFloat(-v.f);
@@ -1275,19 +1302,6 @@ struct InterpImpl {
             }
             if (x->op == UnOp::Not) return mkBool(!truthy(v));
             if (x->op == UnOp::BitNot) return mkInt(wrap32(~asInt(v)));
-            if (x->op == UnOp::AddrOf) {
-                if (auto* id = dynamic_cast<const IdentExpr*>(x->operand.get())) {
-                    Cell c = env->find(id->name);
-                    if (c) { Value r; r.k = VK::Ref; r.ref = c; return r; }
-                }
-                // &obj.field - a reference into the object's field storage.
-                if (auto* m = dynamic_cast<const MemberExpr*>(x->operand.get())) {
-                    Value obj = eval(*m->obj, env);
-                    if (obj.k == VK::Object && obj.obj) {
-                        Value r; r.k = VK::Ref; r.ref = obj.obj->field(m->member); return r;
-                    }
-                }
-            }
             return v;
         }
         if (auto* x = dynamic_cast<const TernaryExpr*>(&e))
@@ -1351,6 +1365,14 @@ struct InterpImpl {
                     }
                 }
                 return mkFunc(fv);
+            }
+            if (obj.k == VK::Object && obj.obj && !obj.ptr) {
+                if (FuncDecl* fn = findMethod(obj.obj->cls, "[]")) {
+                    std::vector<Value> iargs;
+                    for (auto& arg : x->args) iargs.push_back(eval(*arg, env));
+                    FuncVal fv; fv.fn = fn; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
+                    return callFunc(fv, std::move(iargs), {}, x->line);
+                }
             }
             Value idx = x->args.empty() ? mkNull() : eval(*x->args[0], env);
             if (obj.k == VK::Array && obj.arr) {
@@ -1730,6 +1752,24 @@ struct InterpImpl {
         return r;
     }
 
+    // Assign into the storage a value denotes: the cell of a Ref, or the
+    // pointee object of a marked pointer (the *p = v rule). Assigning to a
+    // plain temporary is discarded, like a C++ prvalue.
+    void assignThrough(const Value& target, Value v) {
+        if (target.k == VK::Ref && target.ref) { *target.ref = cloneValue(v); return; }
+        if (target.ptr && target.k == VK::Object && target.obj && v.k == VK::Object && v.obj) {
+            if (target.obj == v.obj) return;
+            Value c = cloneValue(v);
+            for (auto& kv : c.obj->fields) *target.obj->field(kv.first) = *kv.second;
+        }
+    }
+
+    // Read the value such a storage value names.
+    Value readThrough(const Value& target) {
+        if (target.k == VK::Ref && target.ref) return *target.ref;
+        return target;
+    }
+
     void assign(const Expr& target, Value v, std::shared_ptr<Env> env) {
         if (auto* id = dynamic_cast<const IdentExpr*>(&target)) {
             Cell c = env->find(id->name);
@@ -1776,6 +1816,16 @@ struct InterpImpl {
             Value idx = ix->args.empty() ? mkNull() : eval(*ix->args[0], env);   // once
             LValue slot = ix->args.size() == 1 ? lvalueSlot(*ix->obj, env) : LValue{};
             Value obj = slot.valid ? slot.get() : eval(*ix->obj, env);
+            if (obj.k == VK::Object && obj.obj && !obj.ptr) {
+                if (FuncDecl* fn = findMethod(obj.obj->cls, "[]")) {
+                    std::vector<Value> iargs;
+                    if (!ix->args.empty()) iargs.push_back(idx);
+                    for (size_t k = 1; k < ix->args.size(); ++k) iargs.push_back(eval(*ix->args[k], env));
+                    FuncVal fv; fv.fn = fn; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
+                    assignThrough(callFunc(fv, std::move(iargs), {}, ix->line), v);
+                    return;
+                }
+            }
             if (obj.k == VK::Array && obj.arr) {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
@@ -1867,6 +1917,15 @@ struct InterpImpl {
             Value idx = eval(*ix->args[0], env);     // once
             LValue slot = lvalueSlot(*ix->obj, env); // once
             Value obj = slot.valid ? slot.get() : eval(*ix->obj, env);
+            if (obj.k == VK::Object && obj.obj && !obj.ptr) {
+                if (FuncDecl* fn = findMethod(obj.obj->cls, "[]")) {
+                    FuncVal fv; fv.fn = fn; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
+                    Value res = callFunc(fv, {idx}, {}, ix->line);
+                    Value nv = applyBinary(bop, readThrough(res), rhs);
+                    assignThrough(res, nv);
+                    return nv;
+                }
+            }
             if (obj.k == VK::Array && obj.arr) {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");

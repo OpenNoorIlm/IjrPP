@@ -35,5 +35,15 @@ func main() -> int:
     d.v = 2
     if a != d: return 8
     if not (a == d): return 9
+    ` array[Num] equality uses the const-callable operator==
+    array[Num] xs
+    array[Num] ys
+    Num e1 = Num(1)
+    xs.push_back(e1)
+    ys.push_back(e1)
+    if xs != ys: return 10
+    Num e2 = Num(2)
+    ys[0] = e2
+    if xs == ys: return 11
     printl("operators ok")
     return 0

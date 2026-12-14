@@ -20,6 +20,16 @@ class Sized(int(sides = 4)):
     Public int corners = sides
     Public int doubled = sides * 2
 
+class Inner:
+    Public int k = 1
+
+class Holder(Inner(x)):
+    Public int w = 2
+
+class Plain:
+    Public Inner x
+    Public str tag
+
 class Temp(int(c)):
     property f: int get: return self.c * 9 / 5 + 32 set(v): self.c = (v - 32) * 5 / 9
 
@@ -50,4 +60,14 @@ func main() -> int:
     if sz.sides != 4: return 8
     if sz.corners != 4: return 9
     if sz.doubled != 8: return 10
+    Sized sz2 = Sized(5)
+    if sz2.sides != 5: return 11
+    if sz2.corners != 5: return 12
+    if sz2.doubled != 10: return 13
+    Holder hd
+    if hd.x.k != 1: return 14
+    if hd.w != 2: return 15
+    Plain pl
+    if pl.x.k != 1: return 16
+    if pl.tag != "": return 17
     return 0

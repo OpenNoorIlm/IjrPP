@@ -17,4 +17,8 @@ func main() -> int:
     if t.base != 3: return 4
     if t.shape.sides != 4: return 5
     if t.shape.corners != 4: return 6
+    Shape s2 = Shape(3)
+    if s2.sides != 3: return 7
+    if s2.corners != 3: return 8
+    if s2.doubled != 6: return 9
     return 0

@@ -463,15 +463,23 @@ void CodeGen::emit_class(ClassDecl& c) {
     emit_constraint_asserts(c.constraints, c.template_params);
     // members from params: declared (and initialized) before fields, because
     // a field initializer may use them and C++ initializes members in
-    // declaration order.
+    // declaration order. The constructor below takes them in the same order.
+    std::string ctor_args, ctor_inits;
     for (auto& p : c.params) {
         if (p.kind == ParamKind::Self) continue;
-        std::string init = p.default_value ? " = " + expr_str(*p.default_value, true) : "{}";
+        std::string init = p.default_value ? " = " + expr_str(*p.default_value, true) : " = {}";
         if (p.kind == ParamKind::Grouped) {
-            for (auto& g : p.group)
+            for (auto& g : p.group) {
                 line(type_to_str(p.type) + " " + g + init + ";");
+                if (!ctor_args.empty()) ctor_args += ", ";
+                ctor_args += type_to_str(p.type) + " " + g + init;
+                ctor_inits += (ctor_inits.empty() ? "" : ", ") + g + "(" + g + ")";
+            }
         } else {
             line(type_to_str(p.type) + " " + p.name + init + ";");
+            if (!ctor_args.empty()) ctor_args += ", ";
+            ctor_args += type_to_str(p.type) + " " + p.name + init;
+            ctor_inits += (ctor_inits.empty() ? "" : ", ") + p.name + "(" + p.name + ")";
         }
     }
     std::vector<std::pair<std::string, std::string>> bitfields;
@@ -492,11 +500,13 @@ void CodeGen::emit_class(ClassDecl& c) {
         }
         line(al + (f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, true) : "") + ";");
     }
-    if (!bitfields.empty()) {
-        std::string inits;
-        for (auto& b : bitfields) inits += (inits.empty() ? "" : ", ") + b.first + "(" + b.second + ")";
-        line(c.name + "() : " + inits + " {}");
-    }
+    // constructor from params (P(4)); the all-default signature also serves
+    // as the default constructor. Bitfields are initialized here as well.
+    std::string all_inits = ctor_inits;
+    for (auto& b : bitfields)
+        all_inits += (all_inits.empty() ? "" : ", ") + b.first + "(" + b.second + ")";
+    if (!ctor_args.empty() || !bitfields.empty())
+        line(c.name + "(" + ctor_args + ")" + (all_inits.empty() ? "" : " : " + all_inits) + " {}");
     // properties: getter + setter + a transparent proxy member.
     for (auto& pr : c.props) {
         std::string ty = type_to_str(pr->type);
@@ -516,11 +526,39 @@ void CodeGen::emit_class(ClassDecl& c) {
         line("};");
         line(nm + "_prop_t " + nm + ";");
     }
-    for (auto& m : c.funcs) emit_func(*m, c.name);
+    for (auto& m : c.funcs) {
+        emit_func(*m, c.name);
+        // A const-callable forwarding overload: std::vector's operator==
+        // compares const elements, so `array[Num] ==` needs operator== on a
+        // const Num while the real body keeps its mutable `this`.
+        static const std::set<std::string> const_ops = {"+", "-", "*", "/", "==", "!=", "<", ">", "<=", ">=", "[]"};
+        if (m->is_static || !const_ops.count(m->name) || !m->named_rets.empty()) continue;
+        std::string ret = type_to_str(m->ret);
+        if (ret == "auto") continue;
+        bool variadic = false;
+        std::string arg_names;
+        for (auto& p : m->params) {
+            if (p.is_variadic) variadic = true;
+            if (p.kind == ParamKind::Self) continue;
+            if (p.kind == ParamKind::Grouped) {
+                for (auto& g : p.group) { if (!arg_names.empty()) arg_names += ", "; arg_names += g; }
+            } else {
+                if (!arg_names.empty()) arg_names += ", ";
+                arg_names += p.name;
+            }
+        }
+        if (variadic) continue;
+        line(ret + " operator" + m->name + "(" + param_list(*m, false) + ") const {");
+        indent++;
+        line("return const_cast<" + c.name + "*>(this)->operator" + m->name + "(" + arg_names + ");");
+        indent--;
+        line("}");
+    }
     // $move : emit C++ move constructor + move assignment (avoid copies).
     for (auto& d : c.decorators)
         if (d == "move") {
-            line(c.name + "() = default;");                    // default ctor (move suppresses it)
+            // the param constructor above already provides the default ctor
+            if (ctor_args.empty() && bitfields.empty()) line(c.name + "() = default;");
             line(c.name + "(" + c.name + "&&) noexcept = default;");
             line(c.name + "& operator=(" + c.name + "&&) noexcept = default;");
             break;
