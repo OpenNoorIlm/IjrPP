@@ -1,0 +1,154 @@
+import ijr::struct
+
+` Lowercase hex of a byte array, for readable byte comparisons.
+func tb_hex(array[int](bytes)) -> str:
+    str digits = "0123456789abcdef"
+    str r = ""
+    for b in bytes:
+        r = r + digits.substr((b >> 4) & 15, 1)
+        r = r + digits.substr(b & 15, 1)
+    return r
+
+func tb_pack(str(fmt), array[Dyn](items)) -> str:
+    return tb_hex(struct_pack(fmt, items))
+
+` Pack 1..6 heterogeneous items; scalars convert to Dyn implicitly.
+func tb_pack1(str(fmt), Dyn(a)) -> str:
+    array[Dyn] d = [a]
+    return tb_pack(fmt, d)
+
+func tb_pack2(str(fmt), Dyn(a), Dyn(b)) -> str:
+    array[Dyn] d = [a, b]
+    return tb_pack(fmt, d)
+
+func tb_pack3(str(fmt), Dyn(a), Dyn(b), Dyn(c)) -> str:
+    array[Dyn] d = [a, b, c]
+    return tb_pack(fmt, d)
+
+func tb_pack6(str(fmt), Dyn(a), Dyn(b), Dyn(c), Dyn(d), Dyn(e), Dyn(f)) -> str:
+    array[Dyn] items = [a, b, c, d, e, f]
+    return tb_pack(fmt, items)
+
+func main() -> int:
+    ` ---- calcsize ----
+    if struct_calcsize("<i2h") != 8: return 1
+    if struct_calcsize(">i2h") != 8: return 2
+    if struct_calcsize("=i2h") != 8: return 3
+    if struct_calcsize("i2h") != 8: return 4
+    if struct_calcsize("bBhHiI") != 14: return 5
+    if struct_calcsize("4s") != 4: return 6
+    if struct_calcsize("<f") != 4: return 7
+    if struct_calcsize("<d") != 8: return 8
+    if struct_calcsize("x") != 1: return 9
+    if struct_calcsize("<3i") != 12: return 10
+    if struct_calcsize("") != 0: return 11
+    if struct_calcsize("<") != 0: return 12
+    if struct_calcsize("<q") != -1: return 13
+    if struct_calcsize("<Q") != -1: return 14
+    if struct_calcsize("<z") != -1: return 15
+    if struct_calcsize("3") != -1: return 16
+    if struct_calcsize("!h") != 2: return 17
+    if struct_calcsize("=h") != 2: return 18
+
+    ` ---- pack (expected bytes verified against Python's struct) ----
+    if tb_pack3("<i2h", 1, 2, 3) != "0100000002000300": return 19
+    if tb_pack3(">i2h", 1, 2, 3) != "0000000100020003": return 20
+    if tb_pack3("=i2h", 1, 2, 3) != "0100000002000300": return 21
+    if tb_pack3("i2h", 1, 2, 3) != "0100000002000300": return 22
+    if tb_pack6("bBhHiI", -1, 255, -2, 65535, -3, -1) != "fffffefffffffdffffffffffffff": return 23
+    if tb_pack2("<2i", 0x01020304, -2) != "04030201feffffff": return 24
+    if tb_pack2(">2i", 0x01020304, -2) != "01020304fffffffe": return 25
+    if tb_pack1("4s", "abcd") != "61626364": return 26
+    if tb_pack1("<4s", "ab") != "61620000": return 27
+    if tb_pack1("<f", 1.5) != "0000c03f": return 28
+    if tb_pack1("<f", -2.25) != "000010c0": return 29
+    if tb_pack1("<d", 1.5) != "000000000000f83f": return 30
+    if tb_pack1(">d", 1.5) != "3ff8000000000000": return 31
+    if tb_pack1("<d", 123.456) != "77be9f1a2fdd5e40": return 32
+    if tb_pack1(">d", -2.25) != "c002000000000000": return 33
+    if tb_pack3("<3i", 1, 2, 3) != "010000000200000003000000": return 34
+    if tb_pack1("<h", 32767) != "ff7f": return 35
+    if tb_pack1("<h", -32768) != "0080": return 36
+    if tb_pack1("<H", 65535) != "ffff": return 37
+    if tb_pack1("<b", -128) != "80": return 38
+    if tb_pack1("<B", 255) != "ff": return 39
+    if tb_pack1("<l", -1) != "ffffffff": return 40
+    if tb_pack1("<L", -1) != "ffffffff": return 41
+    if tb_pack1("<b2x", 7) != "070000": return 42
+    if tb_pack1("!h", 258) != "0102": return 43
+    if tb_pack1("=h", 258) != "0201": return 44
+
+    ` ---- pack edge cases / errors ----
+    array[Dyn] noItems
+    if tb_pack("x", noItems) != "00": return 45
+    if tb_pack("3x", noItems) != "000000": return 46
+    if tb_pack("0i", noItems) != "": return 47
+    if tb_pack("<i", noItems) != "": return 48
+    if tb_pack2("<i", 1, 2) != "": return 49
+    if tb_pack1("<q", 1) != "": return 50
+    if tb_pack1("<Q", 1) != "": return 51
+    if tb_pack1("<z", 1) != "": return 52
+
+    ` ---- unpack ----
+    array[Dyn] u
+    u = struct_unpack("<i2h", [254, 255, 255, 255, 44, 1, 212, 254])
+    if u.size() != 3 or u[0].num() != -2 or u[1].num() != 300 or u[2].num() != -300: return 53
+    u = struct_unpack("<f", [0, 0, 192, 63])
+    if u.size() != 1 or u[0].num() != 1.5: return 54
+    u = struct_unpack("<d", [0, 0, 0, 0, 0, 0, 248, 63])
+    if u.size() != 1 or u[0].num() != 1.5: return 55
+    u = struct_unpack(">d", [63, 248, 0, 0, 0, 0, 0, 0])
+    if u.size() != 1 or u[0].num() != 1.5: return 56
+    u = struct_unpack("<f", [0, 0, 16, 192])
+    if u.size() != 1 or u[0].num() != -2.25: return 57
+    u = struct_unpack(">d", [192, 2, 0, 0, 0, 0, 0, 0])
+    if u.size() != 1 or u[0].num() != -2.25: return 58
+    u = struct_unpack("<h", [255, 127])
+    if u.size() != 1 or u[0].num() != 32767: return 59
+    u = struct_unpack("<h", [0, 128])
+    if u.size() != 1 or u[0].num() != -32768: return 60
+    u = struct_unpack("<b", [255])
+    if u.size() != 1 or u[0].num() != -1: return 61
+    u = struct_unpack("<B", [255])
+    if u.size() != 1 or u[0].num() != 255: return 62
+    u = struct_unpack(">h", [1, 2])
+    if u.size() != 1 or u[0].num() != 258: return 63
+    u = struct_unpack("<2h", [1, 0, 2, 0])
+    if u.size() != 2 or u[0].num() != 1 or u[1].num() != 2: return 64
+    u = struct_unpack("<i", [1, 0, 0, 0])
+    if u.size() != 1 or u[0].num() != 1: return 65
+    u = struct_unpack(">i", [255, 255, 255, 254])
+    if u.size() != 1 or u[0].num() != -2: return 66
+    ` 32-bit int: a 4-byte unsigned code comes back as the same bit pattern
+    u = struct_unpack("<I", [255, 255, 255, 255])
+    if u.size() != 1 or u[0].num() != -1: return 67
+    u = struct_unpack("<4s", [97, 98, 0, 0])
+    if u.size() != 1 or u[0].str().size() != 4 or u[0].str().substr(0, 2) != "ab": return 68
+    u = struct_unpack("4s", [97, 98, 99, 100])
+    if u.size() != 1 or u[0].str() != "abcd": return 69
+
+    ` ---- unpack edge cases / errors ----
+    u = struct_unpack("<i", [1, 2])
+    if u.size() != 0: return 70
+    u = struct_unpack("<i", [1, 0, 0, 0, 0])
+    if u.size() != 0: return 71
+    u = struct_unpack("<q", [0, 0, 0, 0, 0, 0, 0, 0])
+    if u.size() != 0: return 72
+    u = struct_unpack("x", [0])
+    if u.size() != 0: return 73
+    array[int] noBytes
+    u = struct_unpack("", noBytes)
+    if u.size() != 0: return 74
+
+    ` ---- binary strings (bytes above 127) ----
+    str bin = ""
+    bin.push_back(255)
+    bin.push_back(65)
+    if tb_pack1("2s", bin) != "ff41": return 75
+    u = struct_unpack("2s", [255, 65])
+    if u.size() != 1 or u[0].str().size() != 2: return 76
+    str bs = u[0].str()
+    if int(bs[0]) != -1 or int(bs[1]) != 65: return 77
+
+    printl("struct ok")
+    return 0

@@ -1,0 +1,251 @@
+` ijr::struct - pack/unpack binary records (ported from Python 3.14's struct).
+` Byte order: "<" little-endian, ">" or "!" big-endian, "=" or no prefix
+` native (little-endian on this machine).
+` Codes: x (pad), b/B (1), h/H (2), i/I and l/L (4 - Ijr's int is 32-bit),
+`        f (4, float), d (8, double), s (string with a count, e.g. "4s"),
+`        and a repeat count before any code ("3i", "2h").
+` q/Q (64-bit ints) are NOT supported: Ijr's int is 32-bit.  Bad formats are
+` reported by a sentinel: calcsize returns -1, pack and unpack return an
+` empty array.
+` f/d conversions use memcpy, so d assumes a little-endian host (the machine
+` Ijr++ targets).  Items and unpacked values are array[Dyn] (Dyn holds int,
+` double and str): a bare array compiles to array[int], so the heterogeneous
+` form is spelled out.  Names carry a struct_ prefix because imported modules
+` share one namespace.
+
+include <cstring>
+
+` True if the format's byte order is big-endian.
+func struct_big(str(fmt)) -> bool:
+    if fmt.size() == 0: return false
+    str p = fmt.substr(0, 1)
+    return p == ">" or p == "!"
+
+` Index of the first code (past an optional byte-order prefix).
+func struct_start(str(fmt)) -> int:
+    if fmt.size() == 0: return 0
+    str p = fmt.substr(0, 1)
+    if p == "<" or p == ">" or p == "=" or p == "!":
+        return 1
+    return 0
+
+` Parse a repeat count and the following code at pos, advancing pos.
+` Returns "" at the end of the format, "?" for a bad format (digits with no
+` code), or the one-character code.
+func struct_next(str(fmt), ref int(pos), ref int(count)) -> str:
+    count = 1
+    while pos < fmt.size() and fmt.substr(pos, 1) == " ":
+        pos = pos + 1
+    if pos >= fmt.size():
+        return ""
+    int start = pos
+    while pos < fmt.size():
+        int c = fmt[pos]
+        if c < 48 or c > 57: break
+        pos = pos + 1
+    if pos > start:
+        count = 0
+        for (int k = start; k < pos; k++):
+            if count > 100000000:
+                return "?"      ` absurd repeat count
+            count = count * 10 + (fmt[k] - 48)
+    if pos >= fmt.size():
+        return "?"
+    str code = fmt.substr(pos, 1)
+    pos = pos + 1
+    return code
+
+` Size in bytes of one code with its repeat count, or -1 if unsupported.
+func struct_size(str(code), int(count)) -> int:
+    if code == "x" or code == "b" or code == "B" or code == "s":
+        return count
+    if code == "h" or code == "H":
+        return count * 2
+    if code == "i" or code == "I" or code == "l" or code == "L" or code == "f":
+        return count * 4
+    if code == "d":
+        return count * 8
+    return -1
+
+` Width in bytes of a fixed-width numeric code (not s/x/f/d).
+func struct_width(str(code)) -> int:
+    if code == "b" or code == "B": return 1
+    if code == "h" or code == "H": return 2
+    return 4
+
+` Append nbytes of v in the given byte order.
+func struct_push_int(ref array[int](dst), int(v), int(nbytes), bool(big)) -> nothing:
+    for (int k = 0; k < nbytes; k++):
+        int shift = big ? (nbytes - 1 - k) * 8 : k * 8
+        dst.push_back((v >> shift) & 255)
+
+` Read nbytes (1..4) at off as a 32-bit two's-complement int.
+` The top byte is added as (b - 256) * 2^24 when negative so the
+` arithmetic never overflows a signed int.
+func struct_read_int(array[int](bytes), int(off), int(nbytes), bool(big)) -> int:
+    int v = 0
+    int mul = 1
+    for (int k = 0; k < nbytes; k++):
+        int b = big ? bytes[off + nbytes - 1 - k] : bytes[off + k]
+        if k == 3:
+            v = v + (b >= 128 ? (b - 256) * 16777216 : b * 16777216)
+        else:
+            v = v + b * mul
+        if k < 2:
+            mul = mul * 256
+    return v
+
+` Sign-extend v read from nbytes (1 or 2; four bytes is already signed).
+func struct_signed(int(v), int(nbytes)) -> int:
+    if nbytes == 1 and v >= 128:
+        return v - 256
+    if nbytes == 2 and v >= 32768:
+        return v - 65536
+    return v
+
+func struct_bad_bytes() -> array[int]:
+    array[int] e
+    return e
+
+func struct_bad_values() -> array[Dyn]:
+    array[Dyn] e
+    return e
+
+` Size of the record described by fmt, or -1 for an unsupported format.
+func struct_calcsize(str(fmt)) -> int:
+    int pos = struct_start(fmt)
+    int total = 0
+    while pos < fmt.size():
+        int count = 1
+        str code = struct_next(fmt, pos, count)
+        if code == "":
+            break
+        int n = struct_size(code, count)
+        if n < 0 or total > 2000000000 - n:
+            return -1
+        total = total + n
+    return total
+
+` Pack items (ints, floats and strings) into bytes, or an empty array on a
+` bad format / wrong number of items.
+func struct_pack(str(fmt), array[Dyn](items)) -> array[int]:
+    array[int] packed
+    bool big = struct_big(fmt)
+    int pos = struct_start(fmt)
+    int item = 0
+    while pos < fmt.size():
+        int count = 1
+        str code = struct_next(fmt, pos, count)
+        if code == "":
+            break
+        int n = struct_size(code, count)
+        if n < 0:
+            return struct_bad_bytes()
+        if code == "x":
+            for (int k = 0; k < count; k++):
+                packed.push_back(0)
+        else if code == "s":
+            if item >= items.size():
+                return struct_bad_bytes()
+            str s = items[item].str()
+            item = item + 1
+            for (int k = 0; k < count; k++):
+                if k < s.size():
+                    int c = s[k]
+                    packed.push_back(c & 255)
+                else:
+                    packed.push_back(0)
+        else if code == "f":
+            for (int k = 0; k < count; k++):
+                if item >= items.size():
+                    return struct_bad_bytes()
+                float f = float(items[item].num())
+                item = item + 1
+                int bits = 0
+                memcpy(&bits, &f, 4)
+                struct_push_int(packed, bits, 4, big)
+        else if code == "d":
+            for (int k = 0; k < count; k++):
+                if item >= items.size():
+                    return struct_bad_bytes()
+                double d = items[item].num()
+                item = item + 1
+                array[int] words
+                words.resize(2)
+                memcpy(&words[0], &d, 8)
+                if big:
+                    struct_push_int(packed, words[1], 4, true)
+                    struct_push_int(packed, words[0], 4, true)
+                else:
+                    struct_push_int(packed, words[0], 4, false)
+                    struct_push_int(packed, words[1], 4, false)
+        else:
+            int w = struct_width(code)
+            for (int k = 0; k < count; k++):
+                if item >= items.size():
+                    return struct_bad_bytes()
+                int v = int(items[item].num())
+                item = item + 1
+                struct_push_int(packed, v, w, big)
+    if item != items.size():
+        return struct_bad_bytes()
+    return packed
+
+` Unpack bytes into values (int for b/B/h/H/i/I/l/L, str for s, double for
+` f/d), or an empty array on a bad format / wrong data length.
+func struct_unpack(str(fmt), array[int](bytes)) -> array[Dyn]:
+    array[Dyn] vals
+    bool big = struct_big(fmt)
+    int pos = struct_start(fmt)
+    int off = 0
+    while pos < fmt.size():
+        int count = 1
+        str code = struct_next(fmt, pos, count)
+        if code == "":
+            break
+        int n = struct_size(code, count)
+        if n < 0:
+            return struct_bad_values()
+        if off + n > bytes.size():
+            return struct_bad_values()
+        if code == "x":
+            off = off + count
+        else if code == "s":
+            str s = ""
+            for (int k = 0; k < count; k++):
+                s.push_back(bytes[off + k])
+            vals.push_back(s)
+            off = off + count
+        else if code == "f":
+            for (int k = 0; k < count; k++):
+                int bits = struct_read_int(bytes, off, 4, big)
+                float f = 0.0
+                memcpy(&f, &bits, 4)
+                vals.push_back(f)
+                off = off + 4
+        else if code == "d":
+            for (int k = 0; k < count; k++):
+                array[int] words
+                words.resize(2)
+                if big:
+                    words[0] = struct_read_int(bytes, off + 4, 4, true)
+                    words[1] = struct_read_int(bytes, off, 4, true)
+                else:
+                    words[0] = struct_read_int(bytes, off, 4, false)
+                    words[1] = struct_read_int(bytes, off + 4, 4, false)
+                double d = 0.0
+                memcpy(&d, &words[0], 8)
+                vals.push_back(d)
+                off = off + 8
+        else:
+            int w = struct_width(code)
+            bool is_signed = code == "b" or code == "h" or code == "i" or code == "l"
+            for (int k = 0; k < count; k++):
+                int v = struct_read_int(bytes, off, w, big)
+                if is_signed:
+                    v = struct_signed(v, w)
+                vals.push_back(v)
+                off = off + w
+    if off != bytes.size():
+        return struct_bad_values()
+    return vals
