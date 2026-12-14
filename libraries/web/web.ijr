@@ -33,18 +33,23 @@
 `   single-threaded mode).
 `   HTTP/2 (h2c, prior knowledge): set Server.h2 to serve the binary protocol
 `   on every connection. The server checks the connection preface, exchanges
-`   SETTINGS (and ACKs), then decodes HEADERS/DATA streams with HPACK (static
+`   SETTINGS (it advertises MAX_CONCURRENT_STREAMS = Server.max_streams and
+`   ACKs the peer's), then decodes HEADERS/DATA streams with HPACK (static
 `   and dynamic table, plain and Huffman-coded strings), dispatches them
 `   through the same Router and answers with HEADERS + DATA frames. Streams
 `   are multiplexed
 `   (per-stream state in Http2Stream), trailers are appended to the request,
 `   and DATA is flow-controlled in both directions (WINDOW_UPDATE,
-`   SETTINGS_INITIAL_WINDOW_SIZE). PRIORITY frames and priority fields build
+`   SETTINGS_INITIAL_WINDOW_SIZE); the receive window is tracked per
+`   connection and per stream and replenished once it drops below half.
+`   Peer streams above Server.max_streams are refused with RST_STREAM
+`   REFUSED_STREAM. PRIORITY frames and priority fields build
 `   a dependency tree that orders the sending of queued DATA, and
 `   web_push_route registers companion paths that the server promises
 `   (PUSH_PROMISE) and serves on even streams when the client allows push
-`   (SETTINGS_ENABLE_PUSH). PING, GOAWAY, CONTINUATION and RST_STREAM are
-`   handled.
+`   (SETTINGS_ENABLE_PUSH); a pushed response follows the same push rules,
+`   so pushes nest (depth-capped) up to Server.max_pushes per connection.
+`   PING, GOAWAY, CONTINUATION and RST_STREAM are handled.
 `   TLS: set Server.cert and Server.key (PEM files) and web_bind builds an
 `   OpenSSL context; accepted connections are wrapped with SSL_accept and all
 `   reads/writes go through SSL_read/SSL_write (HTTP/1.1, HTTP/2 and
@@ -64,10 +69,11 @@
 `     trust store); the ALPN choice is recorded in one slot per server, so
 `     concurrent handshakes on one Server race. HTTP/2 without ALPN needs
 `     Server.h2 - there is no Upgrade: h2c dance.
-`   - HTTP/2 is minimal: one PUSH_PROMISE + response per registered push
-`     route (no nested pushes), strict highest-effective-weight sending (no
-`     weighted round-robin), no MAX_CONCURRENT_STREAMS, and received DATA is
-`     credited back immediately instead of tracking receive windows.
+`   - HTTP/2 is minimal: MAX_CONCURRENT_STREAMS is enforced for peer streams
+`     but there is no h2c Upgrade dance; sending is weighted round robin over
+`     the priority tree, and pushes are capped (Server.max_pushes per
+`     connection, 8 levels deep). The receive window uses the default
+`     65535-byte size (no SETTINGS_INITIAL_WINDOW_SIZE of our own).
 `     HPACK keeps a dynamic table per direction with eviction and size
 `     updates; flow control uses the default windows plus WINDOW_UPDATE
 `     (SETTINGS_INITIAL_WINDOW_SIZE is honoured).
@@ -168,6 +174,10 @@ class Server():
     Public int timeout_ms = 5000
     Public int workers = 1
     Public bool h2 = false
+    ` HTTP/2: advertised/enforced MAX_CONCURRENT_STREAMS and the
+    ` per-connection cap on server pushes (a pushed response may push again).
+    Public int max_streams = 100
+    Public int max_pushes = 16
     Public str cert = ""
     Public str key = ""
     Public bool verify_client = false
@@ -193,6 +203,7 @@ class Http2Frame():
     Public static int FLAG_END_HEADERS = 4
     Public static int FLAG_PADDED = 8
     Public static int FLAG_PRIORITY = 32
+    Public static int ERR_REFUSED_STREAM = 7
     Public int type = -1
     Public int flags = 0
     Public int stream = 0
@@ -206,10 +217,13 @@ class Http2Stream():
     Public bool headers_done = false
     Public bool end_pending = false
     Public bool closed = false
+    Public bool open = false
+    Public bool refused = false
     Public HttpRequest req
     Public str header_block = ""
     Public str pending = ""
     Public int send_window = 65535
+    Public int recv_window = 65535
     Public int dep = 0
     Public int weight = 16
     Public int credit = 0
@@ -233,6 +247,10 @@ class Http2Conn():
     Public SSL* ssl = null
     Public int conn_window = 65535
     Public int initial_window = 65535
+    Public int recv_window = 65535
+    Public int max_streams = 100
+    Public int max_pushes = 16
+    Public int pushes = 0
     Public int push_id = 2
     Public bool push_enabled = true
     Public HpackContext recv_ctx
@@ -1755,6 +1773,40 @@ func web_h2_stream(ref Http2Conn(c), int(id)) -> int:
     c.streams.push_back(st)
     return c.streams.size() - 1
 
+` Number of peer-initiated (odd) streams still open, for MAX_CONCURRENT_STREAMS.
+func web_h2_peer_streams(ref Http2Conn(c)) -> int:
+    int n = 0
+    for (int i = 0; i < c.streams.size(); i++):
+        if c.streams[i].id % 2 == 1 and c.streams[i].open and not c.streams[i].closed:
+            n = n + 1
+    return n
+
+` Account n received DATA bytes against the connection and stream receive
+` windows (RFC 9113 section 6.9). A WINDOW_UPDATE restores the full 65535-byte
+` window once it drops below half, instead of crediting every frame back.
+func web_h2_credit(ref Http2Conn(c), int(idx), int(n)) -> nothing:
+    c.recv_window = c.recv_window - n
+    if c.recv_window < 32768:
+        web_send(c.fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, 0, web_h2_window(65535 - c.recv_window)), c.ssl)
+        c.recv_window = 65535
+    if idx < 0: return
+    c.streams[idx].recv_window = c.streams[idx].recv_window - n
+    if c.streams[idx].recv_window < 32768:
+        web_send(c.fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, c.streams[idx].id, web_h2_window(65535 - c.streams[idx].recv_window)), c.ssl)
+        c.streams[idx].recv_window = 65535
+
+` Finish a buffered header block: decode it (HPACK state is connection-wide,
+` so even a refused stream must be decoded) and either dispatch the request
+` or refuse the stream with RST_STREAM REFUSED_STREAM.
+func web_h2_finish_headers(Server*(s), ref Http2Conn(c), int(idx)) -> nothing:
+    web_h2_apply_headers(c, idx)
+    if c.streams[idx].refused:
+        web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, c.streams[idx].id, web_h2_window(Http2Frame::ERR_REFUSED_STREAM)), c.ssl)
+        c.streams[idx].closed = true
+        c.streams[idx].open = false
+    else if c.streams[idx].end_pending:
+        web_h2_serve_stream(s, c, idx)
+
 ` Decode the stream's buffered header block: request headers the first time,
 ` trailers (appended to the request) afterwards.
 func web_h2_apply_headers(ref Http2Conn(c), int(idx)) -> nothing:
@@ -1864,10 +1916,14 @@ func web_hpack_encode_push(ref HpackContext(ctx), str(path), str(authority)) -> 
     return block
 
 ` Promise and serve path on a new even stream associated with stream
-` (RFC 7540 section 8.2). Returns false when push is disabled or the path
-` has no route.
-func web_h2_push(Server*(s), ref Http2Conn(c), int(stream), str(path)) -> bool:
+` (RFC 7540 section 8.2). Returns false when push is disabled, the
+` connection's push budget (Server.max_pushes) is spent, the path has no
+` route, or nesting goes deeper than 8. A pushed response runs the same push
+` rules, so pushes can nest.
+func web_h2_push(Server*(s), ref Http2Conn(c), int(stream), str(path), int(depth = 0)) -> bool:
     if not c.push_enabled: return false
+    if c.pushes >= c.max_pushes: return false
+    if depth > 8: return false
     if c.push_id > 2147483646: return false
     HttpRequest preq
     preq.method = "GET"
@@ -1878,6 +1934,7 @@ func web_h2_push(Server*(s), ref Http2Conn(c), int(stream), str(path)) -> bool:
     if presp.status == 404: return false
     int promised = c.push_id
     c.push_id = c.push_id + 2
+    c.pushes = c.pushes + 1
     str block = web_hpack_encode_push(c.send_ctx, path, s->host)
     str payload = web_byte_str((promised >> 24) & 127) + web_byte_str((promised >> 16) & 255) + web_byte_str((promised >> 8) & 255) + web_byte_str(promised & 255) + block
     web_send(c.fd, web_h2_frame(Http2Frame::PUSH_PROMISE, Http2Frame::FLAG_END_HEADERS, stream, payload), c.ssl)
@@ -1887,8 +1944,15 @@ func web_h2_push(Server*(s), ref Http2Conn(c), int(stream), str(path)) -> bool:
     pst.send_window = c.initial_window
     pst.req = preq
     pst.headers_done = true
+    pst.open = true
     c.streams.push_back(pst)
     int idx = c.streams.size() - 1
+    ` the pushed response may push companions too (nesting, capped above)
+    for (int i = 0; i < s->router.push_triggers.size(); i++):
+        array[str] pn
+        array[str] pv
+        if web_match(s->router.push_triggers[i], path, pn, pv):
+            web_h2_push(s, c, promised, s->router.push_paths[i], depth + 1)
     web_h2_send_response(s, c, idx, presp)
     return true
 
@@ -1963,16 +2027,21 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
             c.streams[i].closed = true
             c.streams[i].pending = ""
     else if f.type == Http2Frame::HEADERS:
-        int i = web_h2_stream(c, f.stream)
+        int i = web_h2_find(c, f.stream)
+        if i < 0:
+            i = web_h2_stream(c, f.stream)
+        if not c.streams[i].open and not c.streams[i].refused and not c.streams[i].closed:
+            if web_h2_peer_streams(c) >= c.max_streams:
+                c.streams[i].refused = true
+            else:
+                c.streams[i].open = true
         if (f.flags & Http2Frame::FLAG_PRIORITY) != 0: web_h2_apply_priority(c, f)
         Http2Stream st = c.streams[i]
         st.header_block = st.header_block + web_h2_header_block(f)
         if (f.flags & Http2Frame::FLAG_END_STREAM) != 0: st.end_pending = true
         c.streams[i] = st
         if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
-            web_h2_apply_headers(c, i)
-            if c.streams[i].end_pending:
-                web_h2_serve_stream(s, c, i)
+            web_h2_finish_headers(s, c, i)
     else if f.type == Http2Frame::CONTINUATION:
         int i = web_h2_find(c, f.stream)
         if i >= 0:
@@ -1980,11 +2049,10 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
             st.header_block = st.header_block + f.payload
             c.streams[i] = st
             if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
-                web_h2_apply_headers(c, i)
-                if c.streams[i].end_pending:
-                    web_h2_serve_stream(s, c, i)
+                web_h2_finish_headers(s, c, i)
     else if f.type == Http2Frame::DATA:
         int i = web_h2_find(c, f.stream)
+        int n = f.payload.size()
         if i >= 0 and c.streams[i].headers_done and not c.streams[i].closed:
             str chunk = f.payload
             if (f.flags & Http2Frame::FLAG_PADDED) != 0 and chunk.size() > 0:
@@ -1993,11 +2061,12 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
             Http2Stream st = c.streams[i]
             st.req.body = st.req.body + chunk
             c.streams[i] = st
-            if f.payload.size() > 0:
-                web_send(c.fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, 0, web_h2_window(f.payload.size())), c.ssl)
-                web_send(c.fd, web_h2_frame(Http2Frame::WINDOW_UPDATE, 0, f.stream, web_h2_window(f.payload.size())), c.ssl)
+            if n > 0: web_h2_credit(c, i, n)
             if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
                 web_h2_serve_stream(s, c, i)
+        else if n > 0:
+            ` a closed/unknown stream still consumes the connection window
+            web_h2_credit(c, -1, n)
     return true
 
 ` Serve one h2c (prior-knowledge) connection: preface, SETTINGS, then
@@ -2017,7 +2086,10 @@ func web_handle_h2(Server*(s), int(fd), ssl: SSL* = null) -> nothing:
     Http2Conn c
     c.fd = fd
     c.ssl = ssl
-    web_send(fd, web_h2_frame(Http2Frame::SETTINGS, 0, 0, ""), ssl)
+    c.max_streams = s->max_streams
+    c.max_pushes = s->max_pushes
+    ` our SETTINGS: MAX_CONCURRENT_STREAMS (id 3) = Server.max_streams
+    web_send(fd, web_h2_frame(Http2Frame::SETTINGS, 0, 0, web_byte_str(0) + web_byte_str(3) + web_h2_window(s->max_streams)), ssl)
     bool alive = true
     while alive:
         alive = web_h2_step(s, c)

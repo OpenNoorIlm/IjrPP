@@ -2,6 +2,7 @@
 `   ./ijr-compile libraries/web/web_app.ijr -o /tmp/web_app \
 `       --link -lssl --link -lcrypto && /tmp/web_app
 `   /tmp/web_app 9000        ` any port, 8080 by default
+`   /tmp/web_app 9000 h2     ` HTTP/2 (h2c prior knowledge) + server push
 ` (TLS: set srv.cert / srv.key to PEM files before web_bind, then use https.)
 ` then, from another terminal:
 `   curl http://127.0.0.1:8080/
@@ -11,6 +12,9 @@
 `   curl -i http://127.0.0.1:8080/chunked      ` chunked response body
 `   curl -I http://127.0.0.1:8080/             ` HEAD: headers only
 `   curl -i -X OPTIONS http://127.0.0.1:8080/user/42
+`   curl --http2-prior-knowledge -i http://127.0.0.1:8080/assets
+`                                            ` h2: /assets pushes /style.css,
+`                                            ` which pushes /font.css
 ` WebSocket: open a browser console on any page and run
 `   var ws = new WebSocket("ws://127.0.0.1:8080/ws");
 `   ws.onmessage = e => console.log(e.data);
@@ -39,6 +43,16 @@ func Echo(HttpRequest(req)) -> HttpResponse:
 func Chunked(HttpRequest(req)) -> HttpResponse:
     return web_chunked(web_text("this body is sent with Transfer-Encoding: chunked"))
 
+` HTTP/2 server push: /assets promises /style.css, which promises /font.css.
+func Assets(HttpRequest(req)) -> HttpResponse:
+    return web_text("<link rel=stylesheet href=/style.css>")
+
+func Style(HttpRequest(req)) -> HttpResponse:
+    return web_text("body { color: #333 }")
+
+func Font(HttpRequest(req)) -> HttpResponse:
+    return web_text("@font-face { font-family: demo }")
+
 ` WebSocket echo: text/binary get an "echo:" prefix, ping gets a pong.
 func WsEcho(WebSocket*(ws), HttpRequest(req)) -> nothing:
     while ws->open:
@@ -59,17 +73,27 @@ func main(args : array[str]) -> int:
     Server srv
     srv.port = port
     srv.workers = 2
+    ` HTTP/2 tuning (only used when srv.h2 is on): the peer-stream limit
+    ` advertised in SETTINGS and the per-connection push budget.
+    srv.max_streams = 64
+    srv.max_pushes = 8
+    if args.size() > 1 and args[1] == "h2": srv.h2 = true
     web_before(srv.router, LogRequest)
     web_route(srv.router, "GET", "/", Home)
     web_route(srv.router, "GET", "/json", Json)
     web_route(srv.router, "GET", "/user/:id", User)
     web_route(srv.router, "POST", "/echo", Echo)
     web_route(srv.router, "GET", "/chunked", Chunked)
+    web_route(srv.router, "GET", "/assets", Assets)
+    web_route(srv.router, "GET", "/style.css", Style)
+    web_route(srv.router, "GET", "/font.css", Font)
+    web_push_route(srv.router, "/assets", "/style.css")
+    web_push_route(srv.router, "/style.css", "/font.css")
     web_ws_route(srv.router, "/ws", WsEcho)
 
     if web_bind(&srv) != 0:
         printl("cannot bind ", srv.host, ":", srv.port)
         return 1
-    printl("listening on http://", srv.host, ":", srv.port, " (", srv.workers, " workers)")
+    printl("listening on http://", srv.host, ":", srv.port, " (", srv.workers, " workers)", " h2=", srv.h2)
     web_run(&srv)
     return 0

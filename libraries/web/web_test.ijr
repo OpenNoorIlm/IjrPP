@@ -26,6 +26,19 @@ func HandleTrailer(HttpRequest(req)) -> HttpResponse:
 func HandleStyle(HttpRequest(req)) -> HttpResponse:
     return web_text("pushed style")
 
+` Nested-push chain: /index pushes /a, /a pushes /b, /b pushes /c.
+func HandleIndex(HttpRequest(req)) -> HttpResponse:
+    return web_text("index")
+
+func HandleA(HttpRequest(req)) -> HttpResponse:
+    return web_text("aaa")
+
+func HandleB(HttpRequest(req)) -> HttpResponse:
+    return web_text("bbb")
+
+func HandleC(HttpRequest(req)) -> HttpResponse:
+    return web_text("ccc")
+
 ` WebSocket echo: text/binary get an "echo:" prefix, ping gets a pong.
 func WsEcho(WebSocket*(ws), HttpRequest(req)) -> nothing:
     while ws->open:
@@ -398,6 +411,163 @@ func H2PushClient(int(port), int(mode)) -> int:
         if push_path != "/style.css": return 248
     if mode == 1 and push_body != "pushed style": return 249
     if mode == 2 and push_body.size() != 0: return 250
+    close(fd)
+    return 0
+
+` Repeat s n times (building big DATA payloads).
+func Repeat(str(s), int(n)) -> str:
+    str r = ""
+    for (int i = 0; i < n; i++):
+        r = r + s
+    return r
+
+` MAX_CONCURRENT_STREAMS: the server advertises `limit` in SETTINGS and
+` refuses the (limit+1)-th concurrently open peer stream with RST_STREAM.
+func H2StreamLimitClient(int(port), int(limit)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 282
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    web_send(fd, web_h2_frame(4, 0, 0, ""))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4: return 283
+    int adv = -1
+    int off = 0
+    while off + 6 <= f1.payload.size():
+        int sid = web_byte_at(f1.payload, off) * 256 + web_byte_at(f1.payload, off + 1)
+        int val = (web_byte_at(f1.payload, off + 2) & 127) * 16777216 + web_byte_at(f1.payload, off + 3) * 65536 + web_byte_at(f1.payload, off + 4) * 256 + web_byte_at(f1.payload, off + 5)
+        if sid == 3: adv = val
+        off = off + 6
+    if adv != limit: return 284
+    if f2.type != 4 or (f2.flags & 1) == 0: return 285
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+    ` leave each request half-open (no END_STREAM), so all of them stay open
+    for (int k = 0; k < limit + 1; k++):
+        web_send(fd, web_h2_frame(1, 4, 1 + k * 2, web_hpack_indexed(2) + web_hpack_literal(4, "/user/" + str(k)) + web_hpack_indexed(6)))
+    int refused = -1
+    int code = -1
+    int guard = 0
+    while refused < 0 and guard < 20:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 286
+        if f.type == 3:
+            refused = f.stream
+            code = (web_byte_at(f.payload, 0) & 127) * 16777216 + web_byte_at(f.payload, 1) * 65536 + web_byte_at(f.payload, 2) * 256 + web_byte_at(f.payload, 3)
+    if refused != 1 + limit * 2: return 287
+    if code != 7: return 288
+    close(fd)
+    return 0
+
+` Receive window: three 16 KiB DATA frames are only half-credited. The
+` window drops below half after the second frame, so exactly one
+` WINDOW_UPDATE per direction (32768 bytes) is sent, not one per frame.
+func H2WindowClient(int(port)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 289
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    web_send(fd, web_h2_frame(4, 0, 0, ""))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4 or f2.type != 4: return 290
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+    HpackContext dctx
+    web_send(fd, web_h2_frame(1, 4, 1, web_hpack_indexed(2) + web_hpack_literal(4, "/") + web_hpack_indexed(6)))
+    str big = Repeat("x", 16384)
+    web_send(fd, web_h2_frame(0, 0, 1, big))
+    web_send(fd, web_h2_frame(0, 0, 1, big))
+    web_send(fd, web_h2_frame(0, 0, 1, big))
+    web_send(fd, web_h2_frame(0, 1, 1, ""))
+    int nupdate = 0
+    int conn_inc = 0
+    int stream_inc = 0
+    int done = 0
+    int guard = 0
+    while done == 0 and guard < 30:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 291
+        if f.type == 8:
+            int inc = (web_byte_at(f.payload, 0) & 127) * 16777216 + web_byte_at(f.payload, 1) * 65536 + web_byte_at(f.payload, 2) * 256 + web_byte_at(f.payload, 3)
+            nupdate = nupdate + 1
+            if f.stream == 0:
+                conn_inc = conn_inc + inc
+            else if f.stream == 1:
+                stream_inc = stream_inc + inc
+        else if f.type == 1:
+            array[str] hn
+            array[str] hv
+            if not web_hpack_fields_ctx(f.payload, dctx, hn, hv): return 292
+            if (f.flags & 1) != 0: done = 1
+        else if f.type == 0:
+            if (f.flags & 1) != 0: done = 1
+    if nupdate != 2: return 293
+    if conn_inc != 32768: return 294
+    if stream_inc != 32768: return 295
+    close(fd)
+    return 0
+
+` Nested push: /index promises /a, /a promises /b, but /b's push of /c is
+` over the connection's push limit, so exactly two promises arrive.
+func H2NestedPushClient(int(port)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 270
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    web_send(fd, web_h2_frame(4, 0, 0, ""))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4 or f2.type != 4: return 271
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+    HpackContext dctx
+    web_send(fd, web_h2_frame(1, 5, 1, web_hpack_indexed(2) + web_hpack_literal(4, "/index") + web_hpack_indexed(6)))
+    int promises = 0
+    int pa_stream = -1
+    int pb_stream = -1
+    str pa_path = ""
+    str pb_path = ""
+    str ba = ""
+    str bb = ""
+    str mainb = ""
+    int main_done = 0
+    int guard = 0
+    while (main_done == 0 or ba.size() == 0 or bb.size() == 0) and guard < 60:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 272
+        if f.type == 5:
+            int promised = (web_byte_at(f.payload, 0) & 127) * 16777216 + web_byte_at(f.payload, 1) * 65536 + web_byte_at(f.payload, 2) * 256 + web_byte_at(f.payload, 3)
+            array[str] pn
+            array[str] pv
+            if not web_hpack_fields_ctx(f.payload.substr(4, f.payload.size() - 4), dctx, pn, pv): return 273
+            str pp = ""
+            for (int i = 0; i < pn.size(); i++):
+                if pn[i] == ":path": pp = pv[i]
+            promises = promises + 1
+            if promises == 1:
+                pa_stream = promised
+                pa_path = pp
+            else if promises == 2:
+                pb_stream = promised
+                pb_path = pp
+        else if f.type == 1:
+            array[str] hn
+            array[str] hv
+            if not web_hpack_fields_ctx(f.payload, dctx, hn, hv): return 274
+        else if f.type == 0:
+            if f.stream == 1:
+                mainb = mainb + f.payload
+                if (f.flags & 1) != 0: main_done = 1
+            else if f.stream == pa_stream:
+                ba = ba + f.payload
+            else if f.stream == pb_stream:
+                bb = bb + f.payload
+    if promises != 2: return 275
+    if pa_path != "/a": return 276
+    if pb_path != "/b": return 277
+    if pa_stream != 2 or pb_stream != 4: return 278
+    if mainb != "index": return 279
+    if ba != "aaa": return 280
+    if bb != "bbb": return 281
     close(fd)
     return 0
 
@@ -1031,6 +1201,7 @@ func main() -> int:
     if bound4 < 0: return 160
     h2srv.h2 = true
     h2srv.timeout_ms = 500
+    h2srv.max_streams = 4
     web_route(h2srv.router, "GET", "/", HandleHome)
     web_route(h2srv.router, "GET", "/user/:id", HandleUser)
     web_route(h2srv.router, "POST", "/echo", HandleEcho)
@@ -1045,6 +1216,8 @@ func main() -> int:
     int h2u1 = H2PushClient(h2srv.port, 1)
     int h2u0 = H2PushClient(h2srv.port, 0)
     int h2u2 = H2PushClient(h2srv.port, 2)
+    int h2lres = H2StreamLimitClient(h2srv.port, 4)
+    int h2wres = H2WindowClient(h2srv.port)
     web_stop(&h2srv)
     $join h2_thread
     if h2res != 0: return h2res
@@ -1053,7 +1226,34 @@ func main() -> int:
     if h2u1 != 0: return h2u1
     if h2u0 != 0: return h2u0
     if h2u2 != 0: return h2u2
-    if h2srv.requests != 15: return 172
+    if h2lres != 0: return h2lres
+    if h2wres != 0: return h2wres
+    if h2srv.requests != 16: return 172
+
+    ` ---- end to end 4b: nested pushes and the push limit ----
+    Server h2nsrv
+    int bound4b = -1
+    for (int p = 8330; p < 8360; p++):
+        h2nsrv.port = p
+        if web_bind(&h2nsrv) == 0:
+            bound4b = p
+            break
+    if bound4b < 0: return 296
+    h2nsrv.h2 = true
+    h2nsrv.timeout_ms = 500
+    h2nsrv.max_pushes = 2
+    web_route(h2nsrv.router, "GET", "/index", HandleIndex)
+    web_route(h2nsrv.router, "GET", "/a", HandleA)
+    web_route(h2nsrv.router, "GET", "/b", HandleB)
+    web_route(h2nsrv.router, "GET", "/c", HandleC)
+    web_push_route(h2nsrv.router, "/index", "/a")
+    web_push_route(h2nsrv.router, "/a", "/b")
+    web_push_route(h2nsrv.router, "/b", "/c")
+    $thread nested_thread = web_run(&h2nsrv)
+    int h2nres = H2NestedPushClient(h2nsrv.port)
+    web_stop(&h2nsrv)
+    $join nested_thread
+    if h2nres != 0: return h2nres
 
     ` ---- end to end 5: HTTPS (TLS via OpenSSL) ----
     if MakeCert("/tmp/ijr_web_tls") != 0: return 251
