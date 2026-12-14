@@ -419,8 +419,10 @@ ai-1k: ijr-compile
 	@set -e; ./ijr-compile sdk/ai_1k.ijr -o /tmp/ijr_ai_1k -Xcc -I/usr/include/libdrm >/dev/null; /tmp/ijr_ai_1k; echo "AI 1K OK"
 
 # Generated shader module: an Ijr kernel lowered to ISA by the compiler.
+# --no-cache: the compile cache is keyed on the source, so a rebuilt compiler
+# would otherwise be served the shader it generated before a lowering change.
 sdk/gen_kernels.ijr: tests/grammar/kernel.ijr ijr-compile
-	./ijr-compile tests/grammar/kernel.ijr --emit-gpu > $@
+	./ijr-compile tests/grammar/kernel.ijr --emit-gpu --no-cache > $@
 
 # Memory and cache controls (spaces, policies, aligned alloc, prefetch, fences).
 memory-test: ijr-compile

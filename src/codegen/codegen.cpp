@@ -1877,7 +1877,7 @@ bool isMulIdents(const Expr* e, const std::string& x, const std::string& y) {
 //  Elementwise kernels: c[i] = f(a[i], b[i], s)
 // ============================================================
 
-enum class GpuOp { Copy, Add, Sub, Mul, Div, MulScalar, Relu, Exp, Sqrt, Log, Neg, Abs, Max, Min, Tanh, Sigmoid, LaneFloat, AddLane, MulLane, Popc, Clz, Ctz };
+enum class GpuOp { Copy, Add, Sub, Mul, Div, MulScalar, Relu, Exp, Sqrt, Log, Neg, Abs, Max, Min, Tanh, Sigmoid, LaneFloat, AddLane, MulLane, Popc, Clz, Ctz, Floor, Ceil, Round, Sin, Cos, Pow };
 
 struct GpuPlan {
     GpuOp op = GpuOp::Copy;
@@ -2017,6 +2017,39 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
             plan.op = GpuOp::Sigmoid;
             return true;
         }
+        // floor/ceil/round/sin/cos(a[i]) - native f32 instructions
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "floor")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Floor;
+            return true;
+        }
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "ceil")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Ceil;
+            return true;
+        }
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "round")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Round;
+            return true;
+        }
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "sin")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Sin;
+            return true;
+        }
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "cos")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Cos;
+            return true;
+        }
+        // pow(a[i], b[i]) - exp2(log2(a) * b): there is no v_pow_f32
+        if (cl->args.size() == 2 && sameIdent(cl->callee.get(), "pow")) {
+            if (!arrIndex(cl->args[0].get(), x) || !arrIndex(cl->args[1].get(), y)) return false;
+            plan.op = GpuOp::Pow;
+            plan.usesB = true;
+            return true;
+        }
         // max(a[i], b[i]) / min(a[i], b[i]) - the larger/smaller of two arrays
         if (cl->args.size() == 2 && sameIdent(cl->callee.get(), "max")) {
             if (!arrIndex(cl->args[0].get(), x) || !arrIndex(cl->args[1].get(), y)) return false;
@@ -2149,6 +2182,12 @@ bool matchKernel64(FuncDecl& f, GpuPlan& plan) {
         if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "sqrt64")) {
             if (!arrIndex(cl->args[0].get(), x)) return false;
             plan.op = GpuOp::Sqrt;
+            return true;
+        }
+        // exp64(a[i]) - the software f64 exponential
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "exp64")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Exp;
             return true;
         }
         // abs64(a[i]) - clears the sign bit (no v_abs_f64)
@@ -2408,6 +2447,15 @@ bool isExpOf(const Expr* e, const std::string& arr) {
     return o && o->name == arr;
 }
 
+bool isExp64Of(const Expr* e, const std::string& arr) {
+    auto* cl = dynamic_cast<const CallExpr*>(e);
+    if (!cl || cl->args.size() != 1 || !sameIdent(cl->callee.get(), "exp64")) return false;
+    auto* ix = dynamic_cast<const IndexExpr*>(cl->args[0].get());
+    if (!ix) return false;
+    auto* o = dynamic_cast<const IdentExpr*>(ix->obj.get());
+    return o && o->name == arr;
+}
+
 bool matchSoftmax(FuncDecl& f, SoftmaxPlan&) {
     if (f.params.size() != 4) return false;
     std::vector<std::string> ar, in;
@@ -2443,6 +2491,44 @@ bool matchSoftmax(FuncDecl& f, SoftmaxPlan&) {
     if (!dst || !sameIdent(index_of(dst), I)) return false;
     auto* div = asBin(as2->value.get(), BinOp::Div);
     return div && isExpOf(div->l.get(), A) && sameIdent(div->r.get(), "s");
+}
+
+// The f64 twin of matchSoftmax: the exp call is exp64.
+bool matchSoftmax64(FuncDecl& f, SoftmaxPlan&) {
+    if (f.params.size() != 4) return false;
+    std::vector<std::string> ar, in;
+    for (auto& p : f.params) {
+        if (isDoubleArray(p.type)) ar.push_back(pname(p));
+        else if (isInt(p.type)) in.push_back(pname(p));
+        else return false;
+    }
+    if (ar.size() != 2 || in.size() != 2 || f.body.size() != 3) return false;
+    const std::string& A = ar[0];
+    const std::string& N = in[0], I = in[1];
+
+    auto* s = dynamic_cast<VarDecl*>(f.body[0].get());
+    if (!s || s->name != "s" || !s->init) return false;
+    auto* z = dynamic_cast<const FloatLit*>(s->init.get());
+    if (!z || z->value != 0.0) return false;
+
+    auto* fs = dynamic_cast<ForStmt*>(f.body[1].get());
+    if (!fs || !fs->init || fs->init->name != "k" || fs->inc_op != IncOp::Inc) return false;
+    auto* cond = asBin(fs->cond.get(), BinOp::Lt);
+    if (!cond || !sameIdent(cond->l.get(), "k") || !sameIdent(cond->r.get(), N)) return false;
+    if (fs->body.size() != 1) return false;
+    auto* es = dynamic_cast<ExprStmt*>(fs->body[0].get());
+    auto* as = es ? dynamic_cast<AssignExpr*>(es->expr.get()) : nullptr;
+    if (!as || !sameIdent(as->target.get(), "s")) return false;
+    auto* add = asBin(as->value.get(), BinOp::Add);
+    if (!add || !sameIdent(add->l.get(), "s") || !isExp64Of(add->r.get(), A)) return false;
+
+    auto* es2 = dynamic_cast<ExprStmt*>(f.body[2].get());
+    auto* as2 = es2 ? dynamic_cast<AssignExpr*>(es2->expr.get()) : nullptr;
+    if (!as2) return false;
+    auto* dst = asIndex(as2->target.get(), ar[1]);
+    if (!dst || !sameIdent(index_of(dst), I)) return false;
+    auto* div = asBin(as2->value.get(), BinOp::Div);
+    return div && isExp64Of(div->l.get(), A) && sameIdent(div->r.get(), "s");
 }
 
 // ============================================================
@@ -2615,20 +2701,32 @@ void prologue(GpuAsm& g, const std::vector<std::string>& ops) {
 
 void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
     prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
+    // Grid-stride loop over the whole buffer: v0 walks in steps of one wave
+    // (64 lanes * 4 bytes) while v0 < n*4 (n in s6). v_cmpx masks the tail
+    // wave, so a partial last iteration touches nothing out of range.
+    g.emit(0x7E060206, "v_mov_b32 v3, s6");          // n
+    g.emit(0x24060682, "v_lshlrev_b32 v3, 2, v3");   // limit = n*4 bytes
+    g.label("eloop");
+    g.emit(0xD0D9007E, "v_cmpx_lt_u32 exec, v0, v3");
+    g.emit(0x00020700);
+    g.branch(0xBF880000, "s_cbranch_execz edone", "edone");
     if (plan.op == GpuOp::LaneFloat) {
         g.emit(0x20020082, "v_lshrrev_b32 v1, 2, v0");   // byte offset -> lane id
         g.emit(0x7E020D01, "v_cvt_f32_u32 v1, v1");
         g.emit(0xDC708000, "global_store_dword v0, v1, s[4:5]");
         g.emit(0x00040100);
-        g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
-        g.emit(0xBF810000, "s_endpgm");
-        return;
-    }
+    } else {
     g.emit(0xDC508000, "global_load_dword v1, v0, s[0:1]");
     g.emit(0x01000000);
     if (plan.usesB) {
         g.emit(0xDC508000, "global_load_dword v2, v0, s[2:3]");
         g.emit(0x02020000);
+    }
+    if (plan.op == GpuOp::MulScalar) {
+        // the scalar lives at b[0]
+        g.emit(0x7E040280, "v_mov_b32 v2, 0");
+        g.emit(0xDC508000, "global_load_dword v2, v2, s[2:3]");
+        g.emit(0x02020002);
     }
     g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
     if (plan.op == GpuOp::AddLane || plan.op == GpuOp::MulLane) {
@@ -2708,16 +2806,46 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
             g.emit(0x02020501, "v_add_f32 v1, v1, v2");
             g.emit(0x7E024501, "v_rcp_f32 v1, v1");
             break;
-        case GpuOp::MulScalar: g.emit(0x0A020206, "v_mul_f32 v1, s6, v1"); break;
+        case GpuOp::MulScalar: g.emit(0x0A020501, "v_mul_f32 v1, v1, v2"); break;
         case GpuOp::Relu: g.emit(0x16020280, "v_max_f32 v1, 0, v1"); break;
+        case GpuOp::Floor: g.emit(0x7E023F01, "v_floor_f32 v1, v1"); break;
+        case GpuOp::Ceil: g.emit(0x7E023B01, "v_ceil_f32 v1, v1"); break;
+        case GpuOp::Round: g.emit(0x7E023D01, "v_rndne_f32 v1, v1"); break;
+        case GpuOp::Sin:
+            // v_sin_f32 takes the angle in units of 2*pi, not radians
+            g.emit(0xD1050001, "v_mul_f32 v1, v1, 1/(2*pi)");
+            g.emit(0x0001F101);
+            g.emit(0x7E025301, "v_sin_f32 v1, v1");
+            break;
+        case GpuOp::Cos:
+            g.emit(0xD1050001, "v_mul_f32 v1, v1, 1/(2*pi)");
+            g.emit(0x0001F101);
+            g.emit(0x7E025501, "v_cos_f32 v1, v1");
+            break;
+        case GpuOp::Pow:
+            g.emit(0x7E024301, "v_log_f32 v1, v1");      // log2(a)
+            g.emit(0x0A020501, "v_mul_f32 v1, v1, v2");  // * b
+            g.emit(0x7E024101, "v_exp_f32 v1, v1");      // 2^
+            break;
         case GpuOp::AddLane: case GpuOp::MulLane: break;
         case GpuOp::Popc: case GpuOp::Clz: case GpuOp::Ctz: break;
     }
-    g.emit(0xDC708000, "global_store_dword v0, v1, s[4:5]");
-    g.emit(0x00040100);
+        g.emit(0xDC708000, "global_store_dword v0, v1, s[4:5]");
+        g.emit(0x00040100);
+    }
     g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xBEFE01C1, "s_mov_b64 exec, -1");
+    g.emit(0x680000FF, "v_add_u32 v0, 256, v0");
+    g.emit(0x00000100);
+    g.branch(0xBF820000, "s_branch eloop", "eloop");
+    g.label("edone");
     g.emit(0xBF810000, "s_endpgm");
+    g.resolve();
 }
+
+// Software f64 exponential (defined with the softmax64 builder below).
+void emitExp64(GpuAsm& g);
+void emitExp64Consts(GpuAsm& g);
 
 // f64 elementwise: one double per lane. The lane offset becomes lane*8 and
 // every value travels as a VGPR pair (global_load/store_dwordx2). The
@@ -2726,17 +2854,37 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
 // v_div_f64 (division is v_mul_f64 by v_rcp_f64).
 void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
     prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
-    if (plan.usesScalar) {
-        g.emit(0xBE8700FF, "s_mov_b32 s7, x0");
-        g.mark("x0");
-        g.emit(0);
+    if (plan.op == GpuOp::Exp) {
+        emitExp64Consts(g);
     }
     g.emit(0x24000081, "v_lshlrev_b32 v0, 1, v0");             // lane*4 -> lane*8
+    // Grid-stride loop over the whole buffer, one double (8 bytes) per lane,
+    // 64 lanes per step; v_cmpx masks the tail wave.
+    g.emit(0x7E0A0206, "v_mov_b32 v5, s6");                    // n
+    g.emit(0x240A0A83, "v_lshlrev_b32 v5, 3, v5");             // limit = n*8 bytes
+    g.label("eloop");
+    g.emit(0xD0D9007E, "v_cmpx_lt_u32 exec, v0, v5");
+    g.emit(0x00020B00);
+    g.branch(0xBF880000, "s_cbranch_execz edone", "edone");
+    if (plan.op == GpuOp::Exp) {
+        g.emit(0xDC548000, "global_load_dwordx2 v[7:8], v0, s[0:1]");
+        g.emit(0x07000000);
+        g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+        emitExp64(g);
+        g.emit(0xDC748000, "global_store_dwordx2 v0, v[7:8], s[4:5]");
+        g.emit(0x00040700);
+    } else {
     g.emit(0xDC548000, "global_load_dwordx2 v[1:2], v0, s[0:1]");
     g.emit(0x01000000);
     if (plan.usesB) {
         g.emit(0xDC548000, "global_load_dwordx2 v[3:4], v0, s[2:3]");
         g.emit(0x03020000);
+    }
+    if (plan.op == GpuOp::MulScalar) {
+        // the scalar double lives at b[0]
+        g.emit(0x7E0C0280, "v_mov_b32 v6, 0");
+        g.emit(0xDC548000, "global_load_dwordx2 v[3:4], v6, s[2:3]");
+        g.emit(0x03020006);
     }
     g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
     if (plan.op == GpuOp::Add) {
@@ -2763,8 +2911,8 @@ void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
         g.emit(0x2A0404FF, "v_xor_b32 v2, 0x80000000, v2");   // flip the sign bit (high dword)
         g.emit(0x80000000);
     } else if (plan.op == GpuOp::MulScalar) {
-        g.emit(0xD2810001, "v_mul_f64 v[1:2], v[1:2], s[6:7]");
-        g.emit(0x00000D01);
+        g.emit(0xD2810001, "v_mul_f64 v[1:2], v[1:2], v[3:4]");
+        g.emit(0x00020701);
     } else if (plan.op == GpuOp::Abs) {
         g.emit(0x260404FF, "v_and_b32 v2, 0x7fffffff, v2");   // clear the sign bit (high dword)
         g.emit(0x7FFFFFFF);
@@ -2775,10 +2923,17 @@ void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
         g.emit(0xD2820001, "v_min_f64 v[1:2], v[1:2], v[3:4]");
         g.emit(0x00020701);
     }
-    g.emit(0xDC748000, "global_store_dwordx2 v0, v[1:2], s[4:5]");
-    g.emit(0x00040100);
+        g.emit(0xDC748000, "global_store_dwordx2 v0, v[1:2], s[4:5]");
+        g.emit(0x00040100);
+    }
     g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xBEFE01C1, "s_mov_b64 exec, -1");
+    g.emit(0x680000FF, "v_add_u32 v0, 512, v0");
+    g.emit(0x00000200);
+    g.branch(0xBF820000, "s_branch eloop", "eloop");
+    g.label("edone");
     g.emit(0xBF810000, "s_endpgm");
+    g.resolve();
 }
 
 void buildMatmul(GpuAsm& g) {
@@ -2803,6 +2958,11 @@ void buildMatmul(GpuAsm& g) {
     g.emit(0x24000082, "v_lshlrev_b32 v0, 2, v0");
     g.emit(0x7E0E0207, "v_mov_b32 v7, s7");
     g.emit(0x240E0E82, "v_lshlrev_b32 v7, 2, v7");     // cols*4
+    // one wave walks the columns in steps of 64 (v_cmpx masks the tail)
+    g.label("colloop");
+    g.emit(0xD0D9007E, "v_cmpx_lt_u32 exec, v0, v7");
+    g.emit(0x00020F00);
+    g.branch(0xBF880000, "s_cbranch_execz mdone", "mdone");
     g.emit(0xBE890080, "s_mov_b32 s9, 0");             // r = 0
     g.label("rowloop");
     g.emit(0x7E020280, "v_mov_b32 v1, 0");             // acc
@@ -2838,6 +2998,11 @@ void buildMatmul(GpuAsm& g) {
     g.emit(0x80098109, "s_add_u32 s9, s9, 1");
     g.emit(0xBF0A0809, "s_cmp_lt_u32 s9, s8");
     g.branch(0xBF850000, "s_cbranch_scc1 rowloop", "rowloop");
+    g.emit(0xBEFE01C1, "s_mov_b64 exec, -1");
+    g.emit(0x680000FF, "v_add_u32 v0, 256, v0");
+    g.emit(0x00000100);
+    g.branch(0xBF820000, "s_branch colloop", "colloop");
+    g.label("mdone");
     g.emit(0xBF810000, "s_endpgm");
     g.resolve();
 }
@@ -2867,6 +3032,11 @@ void buildMatmul64(GpuAsm& g) {
     g.emit(0x24000083, "v_lshlrev_b32 v0, 3, v0");     // lane*8
     g.emit(0x7E120207, "v_mov_b32 v9, s7");
     g.emit(0x24121283, "v_lshlrev_b32 v9, 3, v9");     // cols*8
+    // one wave walks the columns in steps of 64 (v_cmpx masks the tail)
+    g.label("colloop");
+    g.emit(0xD0D9007E, "v_cmpx_lt_u32 exec, v0, v9");
+    g.emit(0x00021300);
+    g.branch(0xBF880000, "s_cbranch_execz mdone", "mdone");
     g.emit(0xBE890080, "s_mov_b32 s9, 0");             // r = 0
     g.label("rowloop");
     g.emit(0x7E020280, "v_mov_b32 v1, 0");             // acc lo
@@ -2903,6 +3073,11 @@ void buildMatmul64(GpuAsm& g) {
     g.emit(0x80098109, "s_add_u32 s9, s9, 1");
     g.emit(0xBF0A0809, "s_cmp_lt_u32 s9, s8");
     g.branch(0xBF850000, "s_cbranch_scc1 rowloop", "rowloop");
+    g.emit(0xBEFE01C1, "s_mov_b64 exec, -1");
+    g.emit(0x680000FF, "v_add_u32 v0, 512, v0");
+    g.emit(0x00000200);
+    g.branch(0xBF820000, "s_branch colloop", "colloop");
+    g.label("mdone");
     g.emit(0xBF810000, "s_endpgm");
     g.resolve();
 }
@@ -2959,6 +3134,119 @@ void buildSoftmax(GpuAsm& g) {
     g.emit(0x0A0A0D05, "v_mul_f32 v5, v5, v6");
     g.emit(0xDC708000, "global_store_dword v0, v5, s[4:5]");
     g.emit(0x00040500);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xBF810000, "s_endpgm");
+    g.resolve();
+}
+
+// The exp64 constant pool in SGPR pairs: s8:9 log2e, s10:11 -ln2, s12:13 1.0,
+// s14:15..s38:39 c13..c1, s40:41 2.0. The 0xBE8000FF base and the (s << 16)
+// register field are llvm-mc's s_mov_b32 encoding.
+void emitExp64Consts(GpuAsm& g) {
+    static const unsigned long long kConsts[] = {
+        0x3FF71547652B82FEull,   // s8:9   log2e
+        0xBFE62E42FEFA39EFull,   // s10:11 -ln2
+        0x3FF0000000000000ull,   // s12:13 1.0 (also the polynomial's c0)
+        0x3DE6124613A86D09ull,   // s14:15 c13 = 1/13!
+        0x3E21EED8EFF8D898ull,   // s16:17 c12
+        0x3E5AE64567F544E4ull,   // s18:19 c11
+        0x3E927E4FB7789F5Cull,   // s20:21 c10
+        0x3EC71DE3A556C734ull,   // s22:23 c9
+        0x3EFA01A01A01A01Aull,   // s24:25 c8
+        0x3F2A01A01A01A01Aull,   // s26:27 c7
+        0x3F56C16C16C16C17ull,   // s28:29 c6
+        0x3F81111111111111ull,   // s30:31 c5
+        0x3FA5555555555555ull,   // s32:33 c4
+        0x3FC5555555555555ull,   // s34:35 c3
+        0x3FE0000000000000ull,   // s36:37 c2
+        0x3FF0000000000000ull,   // s38:39 c1
+        0x4000000000000000ull,   // s40:41 2.0
+    };
+    int sreg = 8;
+    for (auto bits : kConsts) {
+        g.emit(0xBE8000FFu | (unsigned(sreg) << 16), "s_mov_b32 sN, constant lo");
+        g.emit((unsigned)(bits & 0xffffffffu));
+        g.emit(0xBE8000FFu | (unsigned(sreg + 1) << 16), "s_mov_b32 sN, constant hi");
+        g.emit((unsigned)(bits >> 32));
+        sreg += 2;
+    }
+}
+
+// Software f64 exponential, inlined into softmax64: gfx90c has no v_exp_f64.
+//   exp(x) = 2^k * exp(r),  k = int(x*log2e),  r = x - k*ln2
+//   exp(r) = sum_{j=0..13} r^j / j!  (Horner, |r| <= ln2 -> ~3e-15)
+// Constants live in SGPR pairs: s8:9 log2e, s10:11 -ln2, s12:13 1.0,
+// s14:15..s38:39 c13..c1, s40:41 2.0. Input v[7:8], output v[7:8]; it
+// clobbers v9..v15.  Every opcode below is llvm-mc output for gfx90c.
+void emitExp64(GpuAsm& g) {
+    g.emit(0xD2810009, "v_mul_f64 v[9:10], v[7:8], s[8:9]");            // t = x*log2e
+    g.emit(0x00001107);
+    g.emit(0x7E1E0709, "v_cvt_i32_f64 v15, v[9:10]");                   // k
+    g.emit(0x7E16090F, "v_cvt_f64_i32 v[11:12], v15");                  // kf = double(k)
+    g.emit(0xD1CC0009, "v_fma_f64 v[9:10], s[10:11], v[11:12], v[7:8]"); // r = x - kf*ln2
+    g.emit(0x041E160A);
+    g.emit(0xD284000D, "v_ldexp_f64 v[13:14], s[12:13], v15");          // 2^k
+    g.emit(0x00021E0C);
+    g.emit(0x7E16020E, "v_mov_b32 v11, s14");                           // p = c13
+    g.emit(0x7E18020F, "v_mov_b32 v12, s15");
+    // Horner: p = p*r + c. The accumulator is the multiplicand, so each
+    // coefficient is staged in v[5:6] (src2 must be a VGPR). The 0x7E0A0200
+    // / 0x7E0C0200 bases are llvm-mc's v_mov_b32 v5/v6, s0 encodings.
+    for (int s = 16; s <= 38; s += 2) {
+        g.emit(0x7E0A0200u | (unsigned)s, "v_mov_b32 v5, sN");
+        g.emit(0x7E0C0200u | (unsigned)(s + 1), "v_mov_b32 v6, sN+1");
+        g.emit(0xD1CC000B, "v_fma_f64 v[11:12], v[11:12], v[9:10], v[5:6]");
+        g.emit(0x0416130B);
+    }
+    g.emit(0x7E0A020C, "v_mov_b32 v5, s12");                             // c0 = 1.0
+    g.emit(0x7E0C020D, "v_mov_b32 v6, s13");
+    g.emit(0xD1CC000B, "v_fma_f64 v[11:12], v[11:12], v[9:10], v[5:6]");
+    g.emit(0x0416130B);
+    g.emit(0xD2810007, "v_mul_f64 v[7:8], v[11:12], v[13:14]");           // * 2^k
+    g.emit(0x00021B0B);
+}
+
+// f64 softmax: the f32 structure with a software exp64 and a Newton-corrected
+// reciprocal. Uses v0..v15 and s0..s41 (PGM_RSRC1: 16 VGPRs, 48 SGPRs).
+void buildSoftmax64(GpuAsm& g) {
+    prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
+    emitExp64Consts(g);
+    g.emit(0x24000081, "v_lshlrev_b32 v0, 1, v0");     // lane*4 -> lane*8
+    g.emit(0x7E020280, "v_mov_b32 v1, 0");             // sum lo
+    g.emit(0x7E040280, "v_mov_b32 v2, 0");             // sum hi
+    g.emit(0x7E060280, "v_mov_b32 v3, 0");             // a offset
+    g.emit(0xBF068006, "s_cmp_eq_u32 s6, 0");
+    g.branch(0xBF850000, "s_cbranch_scc1 done", "done");
+    g.label("kloop");
+    g.emit(0xDC548000, "global_load_dwordx2 v[7:8], v3, s[0:1]");
+    g.emit(0x07000003);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    emitExp64(g);
+    g.emit(0xD2800001, "v_add_f64 v[1:2], v[1:2], v[7:8]");
+    g.emit(0x00020F01);
+    g.emit(0x68060688, "v_add_u32 v3, 8, v3");
+    g.emit(0x80868106, "s_sub_u32 s6, s6, 1");
+    g.emit(0xBF068006, "s_cmp_eq_u32 s6, 0");
+    g.branch(0xBF840000, "s_cbranch_scc0 kloop", "kloop");
+    g.label("done");
+    g.emit(0xDC548000, "global_load_dwordx2 v[7:8], v0, s[0:1]");
+    g.emit(0x07000000);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    emitExp64(g);
+    // c[i] = exp(a[i]) / sum: one Newton step on the reciprocal
+    g.emit(0x7E064B01, "v_rcp_f64 v[3:4], v[1:2]");
+    g.emit(0xD2810005, "v_mul_f64 v[5:6], v[1:2], v[3:4]");
+    g.emit(0x00020701);
+    g.emit(0xD2800005, "v_add_f64 v[5:6], -v[5:6], s[12:13]");   // 1 - s*q
+    g.emit(0x20001905);
+    g.emit(0xD2800005, "v_add_f64 v[5:6], v[5:6], s[12:13]");    // 2 - s*q
+    g.emit(0x00001905);
+    g.emit(0xD2810003, "v_mul_f64 v[3:4], v[3:4], v[5:6]");      // q*(2-s*q)
+    g.emit(0x00020B03);
+    g.emit(0xD2810007, "v_mul_f64 v[7:8], v[7:8], v[3:4]");
+    g.emit(0x00020707);
+    g.emit(0xDC748000, "global_store_dwordx2 v0, v[7:8], s[4:5]");
+    g.emit(0x00040700);
     g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
     g.emit(0xBF810000, "s_endpgm");
     g.resolve();
@@ -3111,6 +3399,9 @@ std::string emit_gpu_kernels(Program& prog) {
             emitFunc(f->name, g);
         } else if (SoftmaxPlan sp; matchSoftmax(*f, sp)) {
             buildSoftmax(g);
+            emitFunc(f->name, g);
+        } else if (SoftmaxPlan sp; matchSoftmax64(*f, sp)) {
+            buildSoftmax64(g);
             emitFunc(f->name, g);
         } else if (ReducePlan rp; matchReduce(*f, rp)) {
             buildReduce(g, rp);

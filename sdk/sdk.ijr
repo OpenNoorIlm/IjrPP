@@ -63,6 +63,49 @@ func sdk_log(float(x)) -> float:
 func sdk_abs(float(x)) -> float:
     return x < 0.0 ? -x : x
 
+func sdk_floor(float(x)) -> float:
+    int t = int(x)
+    if float(t) > x:
+        t = t - 1
+    return float(t)
+
+func sdk_ceil(float(x)) -> float:
+    int t = int(x)
+    if float(t) < x:
+        t = t + 1
+    return float(t)
+
+` Round to nearest, ties to even - the GPU's v_rndne_f32.
+func sdk_round(float(x)) -> float:
+    float f = sdk_floor(x)
+    float d = x - f
+    if d > 0.5:
+        return f + 1.0
+    if d < 0.5:
+        return f
+    if int(f) % 2 == 0:
+        return f
+    return f + 1.0
+
+func sdk_sin(float(x)) -> float:
+    float twopi = 6.283185307179586
+    float y = x - twopi * sdk_floor(x / twopi + 0.5)
+    float y2 = y * y
+    float term = y
+    float total = y
+    for (int i = 1; i <= 6; i++):
+        term = -term * y2 / float((2 * i) * (2 * i + 1))
+        total = total + term
+    return total
+
+func sdk_cos(float(x)) -> float:
+    return sdk_sin(x + 1.5707963267948966)
+
+func sdk_pow(float(a), float(b)) -> float:
+    if a <= 0.0:
+        return 0.0
+    return sdk_exp(b * sdk_log(a))
+
 ` ---------------- tensor ----------------
 
 ` A flat, growable float tensor. 1-D by convention; 2-D ops pass
@@ -137,6 +180,12 @@ class Device():
     Public func(Tensor, Tensor) -> Tensor gpuMin = null
     Public func(Tensor) -> Tensor gpuTanh = null
     Public func(Tensor) -> Tensor gpuSigmoid = null
+    Public func(Tensor) -> Tensor gpuFloor = null
+    Public func(Tensor) -> Tensor gpuCeil = null
+    Public func(Tensor) -> Tensor gpuRound = null
+    Public func(Tensor) -> Tensor gpuSin = null
+    Public func(Tensor) -> Tensor gpuCos = null
+    Public func(Tensor, Tensor) -> Tensor gpuPow = null
 
     ` The pure-Ijr CPU backend (always available).
     Public static func cpu() -> Device:
@@ -384,6 +433,73 @@ class Device():
         c.resize(a.size())
         for (int i = 0; i < a.size(); i++):
             c.set(i, 1.0 / (1.0 + sdk_exp(-a.get(i))))
+
+    ` Elementwise rounding and trigonometry, routed to the GPU when it has them.
+    Public func floor(child: self, Tensor(a), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuFloor != null:
+                c.copy_from(self.gpuFloor(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_floor(a.get(i)))
+
+    Public func ceil(child: self, Tensor(a), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuCeil != null:
+                c.copy_from(self.gpuCeil(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_ceil(a.get(i)))
+
+    Public func round(child: self, Tensor(a), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuRound != null:
+                c.copy_from(self.gpuRound(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_round(a.get(i)))
+
+    Public func sin(child: self, Tensor(a), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuSin != null:
+                c.copy_from(self.gpuSin(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_sin(a.get(i)))
+
+    Public func cos(child: self, Tensor(a), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuCos != null:
+                c.copy_from(self.gpuCos(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_cos(a.get(i)))
+
+    Public func pow(child: self, Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuPow != null:
+                c.copy_from(self.gpuPow(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_pow(a.get(i), b.get(i)))
 
     Public func dot(child: self, Tensor(a), Tensor(b)) -> float:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -860,6 +976,7 @@ class Device64():
     Public func(Tensor64, Tensor64) -> Tensor64 gpuMax = null
     Public func(Tensor64, Tensor64) -> Tensor64 gpuMin = null
     Public func(Tensor64, Tensor64, int, int, int) -> Tensor64 gpuMatmul = null
+    Public func(Tensor64) -> Tensor64 gpuSoftmax = null
     Public func(Tensor64) -> double gpuSum = null
     Public func(Tensor64, Tensor64) -> double gpuDot = null
 
@@ -1017,4 +1134,9 @@ class Device64():
         return Cpu64Matmul(a, b, rows, inner, cols)
 
     Public func softmax(child: self, Tensor64(a)) -> Tensor64:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuSoftmax != null:
+                return self.gpuSoftmax(a)
+            if self.backend == "gpu":
+                NoGpu("gpu")
         return Cpu64Softmax(a)

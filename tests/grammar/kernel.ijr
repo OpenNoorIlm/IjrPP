@@ -18,6 +18,51 @@ func tanh(float(x)) -> float:
 func sigmoid(float(x)) -> float:
     return 1.0 / (1.0 + exp(-x))
 
+` CPU implementations of the transcendental kernels (the compiler's GPU
+` lowering matches the calls by name).
+func floor(float(x)) -> float:
+    int t = int(x)
+    if float(t) > x:
+        t = t - 1
+    return float(t)
+
+func ceil(float(x)) -> float:
+    int t = int(x)
+    if float(t) < x:
+        t = t + 1
+    return float(t)
+
+` Round to nearest, ties to even - the GPU's v_rndne_f32.
+func round(float(x)) -> float:
+    float f = floor(x)
+    float d = x - f
+    if d > 0.5:
+        return f + 1.0
+    if d < 0.5:
+        return f
+    if int(f) % 2 == 0:
+        return f
+    return f + 1.0
+
+func sin(float(x)) -> float:
+    float twopi = 6.283185307179586
+    float y = x - twopi * floor(x / twopi + 0.5)
+    float y2 = y * y
+    float term = y
+    float total = y
+    for (int i = 1; i <= 6; i++):
+        term = -term * y2 / float((2 * i) * (2 * i + 1))
+        total = total + term
+    return total
+
+func cos(float(x)) -> float:
+    return sin(x + 1.5707963267948966)
+
+func pow(float(a), float(b)) -> float:
+    if a <= 0.0:
+        return 0.0
+    return exp(b * log(a))
+
 $kernel func vecadd(array[float](a), array[float](b), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] + b[i]
 
@@ -67,6 +112,26 @@ $kernel func tanhk(array[float](a), ref array[float](c), int(i)) -> nothing:
 
 $kernel func sigmoidk(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = sigmoid(a[i])
+
+` The rounding and transcendental kernels: v_floor/v_ceil/v_rndne/v_sin/v_cos,
+` and pow(a, b) = exp2(log2(a) * b) (gfx90c has no v_pow_f32).
+$kernel func floork(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = floor(a[i])
+
+$kernel func ceilk(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = ceil(a[i])
+
+$kernel func roundk(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = round(a[i])
+
+$kernel func sink(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = sin(a[i])
+
+$kernel func cosk(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = cos(a[i])
+
+$kernel func powk(array[float](a), array[float](b), ref array[float](c), int(i)) -> nothing:
+    c[i] = pow(a[i], b[i])
 
 ` Softmax: every lane reduces the whole array serially, then normalizes.
 $kernel func softmaxk(array[float](a), ref array[float](c), int(n), int(i)) -> nothing:
@@ -158,6 +223,34 @@ $kernel func dot64(array[double](a), array[double](b), ref array[double](c), int
     for (int k = 0; k < n; k++):
         s = s + a[k] * b[k]
     c[0] = s
+
+` f64 exp for softmax64: gfx90c has no v_exp_f64, the GPU shader evaluates
+` this with f64 FMAs; this is the CPU reference (range reduction + Taylor).
+func exp64(double(x)) -> double:
+    double ln2 = 0.6931471805599453
+    int k = int(x / ln2)
+    double r = x - double(k) * ln2
+    double term = 1.0
+    double total = 1.0
+    for (int i = 1; i <= 22; i++):
+        term = term * r / double(i)
+        total = total + term
+    if k >= 0:
+        for (int i = 0; i < k; i++):
+            total = total * 2.0
+    else:
+        for (int i = 0; i < -k; i++):
+            total = total / 2.0
+    return total
+
+$kernel func exp64k(array[double](a), ref array[double](c), int(i)) -> nothing:
+    c[i] = exp64(a[i])
+
+$kernel func softmax64(array[double](a), ref array[double](c), int(n), int(i)) -> nothing:
+    double s = 0.0
+    for (int k = 0; k < n; k++):
+        s = s + exp64(a[k])
+    c[i] = exp64(a[i]) / s
 
 ` f64 abs / max / min: CPU helpers the compiler matches by name (there is no
 ` v_abs_f64; abs clears the sign bit, max/min are v_max_f64 / v_min_f64).
@@ -378,4 +471,35 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         matmul64(dm, dn, dmres, 2, 2, 2, i)
     if dmres[0] != 1.0 or dmres[1] != 2.0 or dmres[2] != 3.0 or dmres[3] != 4.0: return 42
+    ` floor / ceil / round / sin / cos / pow on the CPU
+    array[float] fv = [-1.5, 2.7]
+    array[float] fc = [0.0, 0.0]
+    for (int i = 0; i < 2; i++):
+        floork(fv, fc, i)
+    if fc[0] != -2.0 or fc[1] != 2.0: return 43
+    for (int i = 0; i < 2; i++):
+        ceilk(fv, fc, i)
+    if fc[0] != -1.0 or fc[1] != 3.0: return 44
+    array[float] rv2 = [2.5, -1.5, 2.4]
+    for (int i = 0; i < 3; i++):
+        roundk(rv2, fc, i)
+    if fc[0] != 2.0 or fc[1] != -2.0 or fc[2] != 2.0: return 45
+    array[float] tv = [0.5, 1.0]
+    for (int i = 0; i < 2; i++):
+        sink(tv, fc, i)
+    if fc[0] < 0.4793 or fc[0] > 0.4795 or fc[1] < 0.8414 or fc[1] > 0.8416: return 46
+    for (int i = 0; i < 2; i++):
+        cosk(tv, fc, i)
+    if fc[0] < 0.8775 or fc[0] > 0.8777 or fc[1] < 0.5402 or fc[1] > 0.5404: return 47
+    array[float] pv = [2.0, 4.0]
+    array[float] pw = [10.0, 0.5]
+    for (int i = 0; i < 2; i++):
+        powk(pv, pw, fc, i)
+    if fc[0] < 1023.9 or fc[0] > 1024.1 or fc[1] < 1.999 or fc[1] > 2.001: return 48
+    ` softmax64: the GPU has a software exp64, the CPU uses the same reference
+    array[double] sl64 = [0.0, 0.0]
+    array[double] so64 = [0.0, 0.0]
+    for (int i = 0; i < 2; i++):
+        softmax64(sl64, so64, 2, i)
+    if so64[0] < 0.499 or so64[0] > 0.501 or so64[1] < 0.499 or so64[1] > 0.501: return 49
     return 0

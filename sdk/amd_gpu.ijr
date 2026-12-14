@@ -154,7 +154,7 @@ func Fail() -> array[float]:
 
 ` The f64 elementwise kinds: each lane owns one double (two dwords).
 func IsF64Kind(str(kind)) -> bool:
-    return kind == "add64" or kind == "mul64" or kind == "sub64" or kind == "div64" or kind == "sqrt64" or kind == "relu64" or kind == "scale64" or kind == "neg64" or kind == "sum64" or kind == "dot64" or kind == "abs64" or kind == "max64" or kind == "min64" or kind == "matmul64"
+    return kind == "add64" or kind == "mul64" or kind == "sub64" or kind == "div64" or kind == "sqrt64" or kind == "relu64" or kind == "scale64" or kind == "neg64" or kind == "sum64" or kind == "dot64" or kind == "abs64" or kind == "max64" or kind == "min64" or kind == "matmul64" or kind == "softmax64" or kind == "exp64"
 
 ` The f64 reductions walk the whole array serially like sum/dot.
 func IsF64ReduceKind(str(kind)) -> bool:
@@ -174,6 +174,7 @@ class GpuState():
     Public static int ctxId = 0
     Public static int boList = -1
     Public static __u64 va = 0
+    Public static __u64 upVa = 0
     Public static int size = 4096
     Public static int mtype = -1
     Public static int ibHandle = -1
@@ -189,14 +190,92 @@ class GpuState():
     Public static void* aMap = null
     Public static void* bMap = null
 
+` Session buffer layout: five equal slots, then the userptr window.
+`   0: IB   1: output   2: shader   3: A   4: B
+func GpuOutVa() -> __u64:
+    return GpuState::va + __u64(GpuState::size)
+
+func GpuShVa() -> __u64:
+    return GpuState::va + __u64(GpuState::size) * 2
+
+func GpuAVa() -> __u64:
+    return GpuState::va + __u64(GpuState::size) * 3
+
+func GpuBVa() -> __u64:
+    return GpuState::va + __u64(GpuState::size) * 4
+
+` Tear the session down (BO list, context, mappings, GEM handles, fd).
+func GpuClose() -> nothing:
+    if GpuState::fd < 0:
+        return
+    if GpuState::boList >= 0:
+        drm_amdgpu_bo_list bolist
+        drm_amdgpu_bo_list_in blin
+        memset(&bolist, 0, sizeof(bolist))
+        memset(&blin, 0, sizeof(blin))
+        blin.operation = AMDGPU_BO_LIST_OP_DESTROY
+        blin.list_handle = GpuState::boList
+        memcpy(&bolist, &blin, sizeof(blin))
+        ioctl(GpuState::fd, DRM_IOCTL_AMDGPU_BO_LIST, &bolist)
+    if GpuState::ctxId > 0:
+        drm_amdgpu_ctx ctx
+        drm_amdgpu_ctx_in ctxin
+        memset(&ctx, 0, sizeof(ctx))
+        memset(&ctxin, 0, sizeof(ctxin))
+        ctxin.op = AMDGPU_CTX_OP_FREE_CTX
+        ctxin.ctx_id = GpuState::ctxId
+        memcpy(&ctx, &ctxin, sizeof(ctxin))
+        ioctl(GpuState::fd, DRM_IOCTL_AMDGPU_CTX, &ctx)
+    int sz = GpuState::size
+    if GpuState::ibMap != null and GpuState::ibMap != MAP_FAILED: munmap(GpuState::ibMap, sz)
+    if GpuState::shMap != null and GpuState::shMap != MAP_FAILED: munmap(GpuState::shMap, sz)
+    if GpuState::fenceMap != null and GpuState::fenceMap != MAP_FAILED: munmap(GpuState::fenceMap, 4096)
+    if GpuState::outMap != null and GpuState::outMap != MAP_FAILED: munmap(GpuState::outMap, sz)
+    if GpuState::aMap != null and GpuState::aMap != MAP_FAILED: munmap(GpuState::aMap, sz)
+    if GpuState::bMap != null and GpuState::bMap != MAP_FAILED: munmap(GpuState::bMap, sz)
+    for h in [GpuState::ibHandle, GpuState::shHandle, GpuState::fenceHandle, GpuState::outHandle, GpuState::aHandle, GpuState::bHandle]:
+        if h >= 0:
+            GemClose(GpuState::fd, h)
+    close(GpuState::fd)
+    GpuState::fd = -1
+    GpuState::ctxId = 0
+    GpuState::boList = -1
+    GpuState::mtype = -1
+    GpuState::ibHandle = -1
+    GpuState::shHandle = -1
+    GpuState::fenceHandle = -1
+    GpuState::outHandle = -1
+    GpuState::aHandle = -1
+    GpuState::bHandle = -1
+    GpuState::ibMap = null
+    GpuState::shMap = null
+    GpuState::fenceMap = null
+    GpuState::outMap = null
+    GpuState::aMap = null
+    GpuState::bMap = null
+
+` Make the session buffers hold at least bytes (rounded up to a page).
+` Growing means reopening: the mappings and the BO list belong to the
+` old handles, so they are rebuilt at the new size.
+func GpuEnsure(int(bytes)) -> int:
+    if bytes < 4096:
+        bytes = 4096
+    if bytes % 4096 != 0:
+        bytes = (bytes / 4096 + 1) * 4096
+    if GpuState::fd >= 0 and GpuState::size >= bytes:
+        return 0
+    GpuClose()
+    GpuState::size = bytes
+    return GpuOpen()
+
 ` (Re)map the output buffer with the requested cache policy.
 func GpuOutMap(int(mtype)) -> int:
     if GpuState::mtype == mtype:
         return 0
     int page = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE | AMDGPU_VM_PAGE_EXECUTABLE | mtype
     if GpuState::mtype >= 0:
-        GemVa(GpuState::fd, GpuState::outHandle, GpuState::va + 8192, GpuState::size, 0)
-    if GemVa(GpuState::fd, GpuState::outHandle, GpuState::va + 8192, GpuState::size, page) != 0:
+        GemVa(GpuState::fd, GpuState::outHandle, GpuOutVa(), GpuState::size, 0)
+    if GemVa(GpuState::fd, GpuState::outHandle, GpuOutVa(), GpuState::size, page) != 0:
         return 1
     GpuState::mtype = mtype
     return 0
@@ -225,7 +304,7 @@ func GpuOpen() -> int:
     int size = GpuState::size
     GpuState::ibHandle = GemCreate(fd, size)
     GpuState::shHandle = GemCreate(fd, size)
-    GpuState::fenceHandle = GemCreate(fd, size)
+    GpuState::fenceHandle = GemCreate(fd, 4096)   ` the FENCE chunk wants one page
     GpuState::outHandle = GemCreate(fd, size)
     GpuState::aHandle = GemCreate(fd, size)
     GpuState::bHandle = GemCreate(fd, size)
@@ -234,7 +313,7 @@ func GpuOpen() -> int:
         return 1
     GpuState::ibMap = IbMap(fd, GpuState::ibHandle, size)
     GpuState::shMap = IbMap(fd, GpuState::shHandle, size)
-    GpuState::fenceMap = IbMap(fd, GpuState::fenceHandle, size)
+    GpuState::fenceMap = IbMap(fd, GpuState::fenceHandle, 4096)
     GpuState::outMap = IbMap(fd, GpuState::outHandle, size)
     GpuState::aMap = IbMap(fd, GpuState::aHandle, size)
     GpuState::bMap = IbMap(fd, GpuState::bHandle, size)
@@ -248,17 +327,18 @@ func GpuOpen() -> int:
         align = 4096
     __u64 va = (dev.virtual_address_offset + 1048576 + align - 1) / align * align
     GpuState::va = va
+    GpuState::upVa = va + __u64(size) * 6
     int page = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE | AMDGPU_VM_PAGE_EXECUTABLE
     if GemVa(fd, GpuState::ibHandle, va, size, page) != 0:
         printl("gem va map (ib) failed")
         return 1
-    if GemVa(fd, GpuState::shHandle, va + 12288, size, page) != 0:
+    if GemVa(fd, GpuState::shHandle, GpuShVa(), size, page) != 0:
         printl("gem va map (shader) failed")
         return 1
-    if GemVa(fd, GpuState::aHandle, va + 16384, size, page) != 0:
+    if GemVa(fd, GpuState::aHandle, GpuAVa(), size, page) != 0:
         printl("gem va map (a) failed")
         return 1
-    if GemVa(fd, GpuState::bHandle, va + 20480, size, page) != 0:
+    if GemVa(fd, GpuState::bHandle, GpuBVa(), size, page) != 0:
         printl("gem va map (b) failed")
         return 1
 
@@ -301,6 +381,21 @@ func GpuOpen() -> int:
     GpuState::fd = fd
     return 0
 
+` Elements the shader writes: the input count for elementwise and softmax
+` kernels, rows*cols for matmul, one for reductions. With pinned inputs the
+` caller passes the count in args[0].
+func GpuOutCount(str(kind), array[float](inA), array[int](args)) -> int:
+    int count = inA.size()
+    if IsF64Kind(kind): count = inA.size() / 2
+    if kind == "matmul" or kind == "matmul64":
+        if args.size() >= 3: count = args[1] * args[2]
+    else if kind == "sum" or kind == "dot" or kind == "sum64" or kind == "dot64":
+        count = 1
+    else if args.size() > 0 and count == 0:
+        count = args[0]
+    if count < 1: count = 1
+    return count
+
 ` One dispatch. kind selects the shader; see the kinds below.
 ` upA/upB: optional GEM userptr handles already mapped at upAVa/upBVa - when
 ` given, the GPU reads that caller memory directly and inA/inB are not copied.
@@ -310,16 +405,20 @@ func GpuOpen() -> int:
 func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), int(mtype = 0), int(upA = -1), int(upB = -1), __u64(upAVa = 0), __u64(upBVa = 0), int(upC = -1), __u64(upCVa = 0), upCPtr: void* = null) -> array[float]:
     if mtype == 0:
         mtype = AMDGPU_VM_MTYPE_UC
-    if GpuOpen() != 0:
+    int count = GpuOutCount(kind, inA, args)
+    int need = count * 4
+    if IsF64Kind(kind): need = count * 8
+    if inA.size() * 4 > need: need = inA.size() * 4
+    if inB.size() * 4 > need: need = inB.size() * 4
+    if GpuEnsure(need) != 0:
         return Fail()
     if GpuOutMap(mtype) != 0:
         printl("gem va map (output) failed")
         return Fail()
-    __u64 va = GpuState::va
-    __u64 shaderVa = va + 12288
-    __u64 outVa = va + 8192
-    __u64 aVa = va + 16384
-    __u64 bVa = va + 20480
+    __u64 shaderVa = GpuShVa()
+    __u64 outVa = GpuOutVa()
+    __u64 aVa = GpuAVa()
+    __u64 bVa = GpuBVa()
     if upA >= 0:
         aVa = upAVa
     if upB >= 0:
@@ -331,14 +430,8 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     __u64 zero = 0
     memcpy(GpuState::fenceMap, &zero, 8)
     int na = inA.size()
-    int cap = 64
-    if kind == "sum" or kind == "dot": cap = 1024   ` reductions read the whole buffer serially
-    if IsF64Kind(kind): cap = 128                   ` 64 doubles: two dwords per lane
-    if IsF64ReduceKind(kind): cap = 2048            ` the whole array, two dwords each
-    if na > cap: na = cap
     if upA < 0 and na > 0: memcpy(GpuState::aMap, &inA[0], na * 4)
     int nb = inB.size()
-    if nb > cap: nb = cap
     if upB < 0 and nb > 0: memcpy(GpuState::bMap, &inB[0], nb * 4)
 
     ` ---- the shader: one lane per element ----
@@ -356,6 +449,7 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     at.b_hi = int(bVa / 4294967296)
     at.c_lo = int(outVa)
     at.c_hi = int(outVa / 4294967296)
+    at.scalar = count
     array[int] shader
     if kind == "vecadd":
         shader = Isa_vecadd(at)
@@ -378,14 +472,15 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     else if kind == "relu":
         shader = Isa_relu(at)
     else if kind == "scale":
-        int sbits = 0
-        float sv = inB[0]
-        memcpy(&sbits, &sv, 4)
-        at.scalar = sbits
         shader = Isa_scale(at)
     else if kind == "softmax":
         at.scalar = args[0]   ` element count
         shader = Isa_softmaxk(at)
+    else if kind == "softmax64":
+        at.scalar = args[0]   ` element count
+        shader = Isa_softmax64(at)
+    else if kind == "exp64":
+        shader = Isa_exp64k(at)
     else if kind == "reverse":
         shader = Isa_reverse(at)
     else if kind == "lane":
@@ -414,14 +509,6 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     else if kind == "relu64":
         shader = Isa_relu64(at)
     else if kind == "scale64":
-        ` the double scalar travels in inB[0..1]; the shader multiplies by s[6:7]
-        int s0 = 0
-        int s1 = 0
-        if inB.size() >= 2:
-            memcpy(&s0, &inB[0], 4)
-            memcpy(&s1, &inB[1], 4)
-        at.scalar = s0
-        at.x0 = s1
         shader = Isa_scale64(at)
     else if kind == "neg64":
         shader = Isa_neg64(at)
@@ -462,6 +549,18 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
         shader = Isa_tanhk(at)
     else if kind == "sigmoid":
         shader = Isa_sigmoidk(at)
+    else if kind == "floor":
+        shader = Isa_floork(at)
+    else if kind == "ceil":
+        shader = Isa_ceilk(at)
+    else if kind == "round":
+        shader = Isa_roundk(at)
+    else if kind == "sin":
+        shader = Isa_sink(at)
+    else if kind == "cos":
+        shader = Isa_cosk(at)
+    else if kind == "pow":
+        shader = Isa_powk(at)
     else:
         return Fail()
     for (int i = shader.size(); i < 64; i++):
@@ -471,9 +570,7 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     ` ---- the IB ----
     array[int] ib
     int threads = 64
-    if kind == "matmul" or kind == "matmul64":
-        threads = args[1]   ` one lane per column
-    else if kind == "softmax":
+    if kind == "softmax" or kind == "softmax64":
         threads = args[0]   ` one lane per element
     EmitSetSh(ib, 516, [0, 0, 0, threads, 1, 1])   ` start xyz, threads x1x1
     EmitSetSh(ib, 524, [int(shaderVa / 256), int(shaderVa / 1099511627776)])   ` PGM_LO/HI
@@ -483,6 +580,7 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
         rsrc2 = ((IsaLds_reverse() + 127) / 128) * 32768
     int rsrc1 = 2097217
     if IsF64ReduceKind(kind) or kind == "matmul64": rsrc1 = 2097218   ` 12 VGPRs: the f64 kernels use v0..v10
+    if kind == "softmax64" or kind == "exp64": rsrc1 = 2097475   ` 16 VGPRs + 48 SGPRs: the software exp64
     EmitSetSh(ib, 530, [rsrc1, rsrc2])          ` PGM_RSRC1 (VGPRs, 16 SGPRs, DX10 clamp), RSRC2
     EmitSetSh(ib, 533, [0])                     ` RESOURCE_LIMITS
     EmitSetSh(ib, 534, [0])                     ` TMPRING_SIZE (0xB858 on GFX9)
@@ -528,7 +626,7 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     ` ---- submit ----
     drm_amdgpu_cs_chunk_ib ibdata
     memset(&ibdata, 0, sizeof(ibdata))
-    ibdata.va_start = va
+    ibdata.va_start = GpuState::va
     ibdata.ib_bytes = ib.size() * 4
     ibdata.ip_type = AMDGPU_HW_IP_GFX
     ibdata.ip_instance = 0
@@ -607,8 +705,8 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
         printl("dispatch did not complete")
         return Fail()
     array[float] cvec
-    int nout = 64
-    if IsF64Kind(kind): nout = 128   ` 64 doubles, two dwords each
+    int nout = count
+    if IsF64Kind(kind): nout = count * 2   ` two dwords per double
     cvec.resize(nout)
     if upC >= 0:
         ` the result already lives in caller memory - read it, no copy back
@@ -629,11 +727,14 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
 ` cPtr/cBytes: optional result buffer - the GPU writes it directly when it is
 ` page aligned, otherwise the ordinary output buffer is copied back into it.
 func GpuMapUserptr(str(kind), void*(aPtr), int(aBytes), void*(bPtr), int(bBytes), array[int](args), int(mtype = 0), cPtr: void* = null, int(cBytes = 0)) -> array[float]:
-    if GpuOpen() != 0:
+    int need = 4096
+    if aBytes > need: need = aBytes
+    if bBytes > need: need = bBytes
+    if cBytes > need: need = cBytes
+    if GpuEnsure(need) != 0:
         return Fail()
-    __u64 va = GpuState::va
-    ` Three spare windows above the session buffers (which end at va + 24576).
-    __u64 upAVa = va + 1048576
+    ` Three spare windows above the session buffers.
+    __u64 upAVa = GpuState::upVa
     __u64 upBVa = upAVa + __u64((aBytes + 4095) / 4096 * 4096)
     __u64 upCVa = upBVa + __u64((bBytes + 4095) / 4096 * 4096)
     int upA = -1
@@ -661,7 +762,14 @@ func GpuMapUserptr(str(kind), void*(aPtr), int(aBytes), void*(bPtr), int(bBytes)
         ` "scale" reads its scalar from inB[0] on the CPU even when B is pinned.
         bv.resize(1)
         memcpy(&bv[0], bPtr, 4)
-    array[float] c = GpuMap(kind, av, bv, args, mtype, upA, upB, upAVa, upBVa, upC, upCVa, cPtr)
+    array[int] uargs = args
+    if uargs.size() == 0:
+        ` the shaders loop over the whole buffer: pass the element count
+        if IsF64Kind(kind):
+            uargs.push_back(aBytes / 8)
+        else:
+            uargs.push_back(aBytes / 4)
+    array[float] c = GpuMap(kind, av, bv, uargs, mtype, upA, upB, upAVa, upBVa, upC, upCVa, cPtr)
     UserptrUnmap(GpuState::fd, upA, upAVa, aBytes)
     UserptrUnmap(GpuState::fd, upB, upBVa, bBytes)
     UserptrUnmap(GpuState::fd, upC, upCVa, cBytes)
@@ -690,8 +798,10 @@ func GpuMap64Args(str(kind), array[double](inA), array[double](inB), array[int](
     array[float] raw = GpuMap(kind, af, bf, args, 0)
     array[double] res
     res.resize(64)
-    if raw.size() >= 128:
-        memcpy(&res[0], &raw[0], 512)
+    int nd = raw.size() / 2
+    if nd > 64: nd = 64
+    if nd > 0:
+        memcpy(&res[0], &raw[0], nd * 8)
     return res
 
 func GpuMap64(str(kind), array[double](inA), array[double](inB)) -> array[double]:
@@ -910,6 +1020,20 @@ func GpuSoftmaxT(Tensor(a)) -> Tensor:
     sargs.push_back(a.size())
     array[float] c = GpuMap("softmax", av, av, sargs)
     Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level f64 softmax: exp is a software polynomial in the shader.
+func GpuSoftmax64T(Tensor64(a)) -> Tensor64:
+    array[double] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] sargs
+    sargs.push_back(a.size())
+    array[double] c = GpuMap64Args("softmax64", av, av, sargs)
+    Tensor64 t
     t.resize(a.size())
     for (int i = 0; i < a.size(); i++):
         t.set(i, c[i])
@@ -1157,6 +1281,82 @@ func GpuSigmoidT(Tensor(a)) -> Tensor:
         av.push_back(a.get(i))
     array[int] noargs
     array[float] c = GpuMap("sigmoid", av, av, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level floor / ceil / round / sin / cos on the GPU.
+func GpuFloorT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("floor", av, av, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuCeilT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("ceil", av, av, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuRoundT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("round", av, av, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuSinT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("sin", av, av, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuCosT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("cos", av, av, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level a^b on the GPU (exp2(log2(a) * b)).
+func GpuPowT(Tensor(a), Tensor(b)) -> Tensor:
+    array[float] av
+    array[float] bv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+        bv.push_back(b.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("pow", av, bv, noargs)
     Tensor t
     t.resize(a.size())
     for (int i = 0; i < a.size(); i++):

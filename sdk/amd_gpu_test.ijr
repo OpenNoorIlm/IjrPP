@@ -51,6 +51,43 @@ func CheckTol(str(name), array[double](got), array[double](want), double(tol)) -
             return 1
     return 0
 
+` f32 results with an explicit relative tolerance (sin/cos/pow are approximate).
+func CheckNear(str(name), array[float](got), array[float](want), float(tol)) -> int:
+    if got.size() < want.size():
+        printl(name, ": dispatch failed")
+        return 1
+    for (int i = 0; i < want.size(); i++):
+        float diff = got[i] - want[i]
+        if diff < 0.0: diff = -diff
+        float mag = want[i]
+        if mag < 0.0: mag = -mag
+        if diff > tol * (1.0 + mag):
+            printl(name, " mismatch at ", i, ": ", got[i], " != ", want[i])
+            return 1
+    return 0
+
+` A Tensor64 as a plain double array.
+func ToArr64(Tensor64(t)) -> array[double]:
+    array[double] v
+    for (int i = 0; i < t.size(); i++):
+        v.push_back(t.get(i))
+    return v
+
+` A Tensor64 built from a double array.
+func ArrTensor64(array[double](v)) -> Tensor64:
+    Tensor64 t
+    t.resize(v.size())
+    for (int i = 0; i < v.size(); i++):
+        t.set(i, v[i])
+    return t
+
+` A Tensor as a plain float array, to compare with the Gpu*T wrappers.
+func ToArr(Tensor(t)) -> array[float]:
+    array[float] v
+    for (int i = 0; i < t.size(); i++):
+        v.push_back(t.get(i))
+    return v
+
 ` CPU reference for the f64 square root (no double sqrt builtin).
 func Sqrt64(double(x)) -> double:
     if x <= 0.0:
@@ -286,6 +323,60 @@ func main() -> int:
         if dT > 0.005 or dS > 0.005:
             printl("tanh/sigmoid mismatch at ", i, ": ", gotTanh[i], " / ", gotSig[i], " != ", wantT, " / ", wantS)
             return 44
+
+    ` ---- f32 rounding / trig / pow kernels ----
+    Tensor ft
+    ft.resize(64)
+    array[float] wFloor
+    array[float] wCeil
+    array[float] wRound
+    array[float] wSin
+    array[float] wCos
+    for (int i = 0; i < 64; i++):
+        float x = float(i) * 0.37 - 5.1
+        ft.set(i, x)
+        wFloor.push_back(sdk_floor(x))
+        wCeil.push_back(sdk_ceil(x))
+        wRound.push_back(sdk_round(x))
+        wSin.push_back(sdk_sin(x))
+        wCos.push_back(sdk_cos(x))
+    if Check("gpu floor", ToArr(GpuFloorT(ft)), wFloor) != 0: return 90
+    if Check("gpu ceil", ToArr(GpuCeilT(ft)), wCeil) != 0: return 91
+    if Check("gpu round", ToArr(GpuRoundT(ft)), wRound) != 0: return 92
+    if CheckNear("gpu sin", ToArr(GpuSinT(ft)), wSin, 0.0001) != 0: return 93
+    if CheckNear("gpu cos", ToArr(GpuCosT(ft)), wCos, 0.0001) != 0: return 94
+
+    ` pow(a, b) = exp2(log2(a) * b): hardware log2/exp2, so approximate
+    Tensor pt
+    Tensor qt
+    pt.resize(64)
+    qt.resize(64)
+    array[float] wPow
+    for (int i = 0; i < 64; i++):
+        float base = float(i) * 0.25 + 0.5
+        float pwr = float(i % 5) * 0.5 + 1.0
+        pt.set(i, base)
+        qt.set(i, pwr)
+        wPow.push_back(sdk_pow(base, pwr))
+    if CheckNear("gpu pow", ToArr(GpuPowT(pt, qt)), wPow, 0.0001) != 0: return 95
+
+    ` The Device hooks route the same kernels through Device.
+    Device dg = Device::gpu()
+    dg.gpuFloor = GpuFloorT
+    dg.gpuCeil = GpuCeilT
+    dg.gpuRound = GpuRoundT
+    dg.gpuSin = GpuSinT
+    dg.gpuCos = GpuCosT
+    dg.gpuPow = GpuPowT
+    Tensor dt
+    dg.floor(ft, dt)
+    if Check("device floor", ToArr(dt), wFloor) != 0: return 96
+    dg.ceil(ft, dt)
+    if Check("device ceil", ToArr(dt), wCeil) != 0: return 97
+    dg.sin(ft, dt)
+    if CheckNear("device sin", ToArr(dt), wSin, 0.0001) != 0: return 98
+    dg.pow(pt, qt, dt)
+    if CheckNear("device pow", ToArr(dt), wPow, 0.0001) != 0: return 99
 
     ` ---- zero-copy inputs (GEM userptr) ----
     ` Page-aligned caller memory: the driver pins these pages instead of
@@ -593,5 +684,56 @@ func main() -> int:
                 macc = macc + dma[mr * minner + mk] * dmb[mk * mcols + mc]
             if not Near(tmm.get(mr * mcols + mc), macc, 0.000000001): return 84
 
-    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic, abs, max, min, tanh, sigmoid, userptr, userptr output, f64)")
+    ` ---- f64 softmax on the GPU (software exp64 inside the shader) ----
+    array[double] sv64
+    array[double] sw64
+    for (int i = 0; i < 8; i++):
+        sv64.push_back(double(i % 3) * 0.5 - 0.5)
+    double stot = 0.0
+    for (int i = 0; i < 8; i++):
+        stot = stot + sdk_exp64(sv64[i])
+    for (int i = 0; i < 8; i++):
+        sw64.push_back(sdk_exp64(sv64[i]) / stot)
+    if CheckTol("gpu softmax64", ToArr64(GpuSoftmax64T(ArrTensor64(sv64))), sw64, 0.000000001) != 0: return 85
+
+    ` the Device64 softmax hook
+    d64.gpuSoftmax = GpuSoftmax64T
+    Tensor64 tsv = ArrTensor64(sv64)
+    Tensor64 tsm = d64.softmax(tsv)
+    for (int i = 0; i < 8; i++):
+        if not Near(tsm.get(i), sw64[i], 0.000000001): return 86
+
+    ` ---- any size in one dispatch: the grid-stride loop ----
+    array[float] bigA
+    array[float] bigB
+    for (int i = 0; i < 262144; i++):
+        bigA.push_back(float(i % 97) * 0.5)
+        bigB.push_back(float(i % 13) + 1.0)
+    array[float] bigC = GpuMap("vecadd", bigA, bigB, noargs, 0)
+    if bigC.size() != bigA.size(): return 100
+    for (int i = 0; i < bigA.size(); i++):
+        if bigC[i] != bigA[i] + bigB[i]:
+            printl("256k vecadd mismatch at ", i, ": ", bigC[i], " != ", bigA[i] + bigB[i])
+            return 101
+
+    ` 256x256 matmul: the column loop plus tensor-sized session buffers
+    int mmN = 256
+    array[float] mmA
+    array[float] mmB
+    for (int i = 0; i < mmN * mmN; i++):
+        mmA.push_back(float(i % 7) - 3.0)
+        mmB.push_back(float(i % 5) * 0.25)
+    array[int] mmArgs = [mmN, mmN, mmN]
+    array[float] mmC = GpuMap("matmul", mmA, mmB, mmArgs, 0)
+    if mmC.size() != mmN * mmN: return 102
+    for (int r = 0; r < mmN; r++):
+        for (int col = 0; col < mmN; col++):
+            float acc = 0.0
+            for (int k = 0; k < mmN; k++):
+                acc = acc + mmA[r * mmN + k] * mmB[k * mmN + col]
+            if not Near(double(mmC[r * mmN + col]), double(acc), 0.000001):
+                printl("256x256 matmul mismatch at ", r, ",", col, ": ", mmC[r * mmN + col], " != ", acc)
+                return 103
+
+    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic, abs, max, min, tanh, sigmoid, userptr, userptr output, f64, 256k, 256x256)")
     return 0
