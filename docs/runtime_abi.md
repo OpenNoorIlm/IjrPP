@@ -93,7 +93,8 @@ The runtime surface:
   `fmt` (f-string interpolation, like printing), `bits`/`bitlen`/`mag`, `cmp`,
   `await_value` (the value of an else-guarded expression; the await runtime
   adds a `Task<T>` overload that drives the task inside the guarded region),
-  and the operator overloads for the value types.
+  `await_or` (co_await on anything: a handle stays awaitable, any other value
+  gets a `Ready<T>` awaiter), and the operator overloads for the value types.
 
 <!-- runtime-abi:begin -->
 Any
@@ -107,11 +108,13 @@ IJR_RUNTIME_ABI
 IJR_SIMD_LANES
 IjrBig
 SIMD
+Ready
 Signal
 Task
 TaskAwaiter
 after
 after_fn
+await_or
 await_value
 await_wait
 barrier

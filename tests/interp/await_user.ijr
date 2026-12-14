@@ -1,0 +1,47 @@
+` await f() on a user async call: the call runs on the current fiber (or a
+` nested one) and await yields its value - there is no handle left to wait for.
+func work(int(n)) -> int:
+    int a = await ijr::after(2, 10)
+    int b = await ijr::after(1, 5)
+    return a + b + n
+
+func nested(int(n)) -> int:
+    int v = await work(n)
+    return v * 2
+
+func outer(int(n)) -> int:
+    return await nested(n)
+
+` An async function that stays on the blocking path (str return): awaiting it
+` from a coroutine must still work (the value is already there).
+func text() -> str:
+    str s = await ijr::after(1, "hi")
+    return s + "!"
+
+func use_text() -> int:
+    str t = await text()
+    return t.size()
+
+` Inside a coroutine an unawaited async call is awaited at the call site, so
+` template contexts that cannot deduce through Task<T> work too.
+func show(int(n)) -> int:
+    int base = await ijr::after(1, 0)
+    printl(work(n))                 ` printl deduces int, not Task[int]
+    str s = str(work(n))
+    if s != "16": return 1
+    array[int] xs = [work(1), work(2)]
+    if xs[0] + xs[1] != 33: return 2
+    return base
+
+func main() -> int:
+    if await work(1) != 16: return 1
+    if await nested(2) != 34: return 2
+    if await outer(3) != 36: return 3
+    if use_text() != 3: return 4
+    if await text() != "hi!": return 5
+    ` a stored handle still awaits
+    ijr::Awaitable[int] h = ijr::after(1, 9)
+    if await h != 9: return 6
+    if show(1) != 0: return 7
+    printl("user await ok")
+    return 0

@@ -338,6 +338,10 @@ interpreter-test: ijr-compile host-await-test coop-await-test
 	/tmp/ijr_string_escapes; \
 	./ijr-compile tests/interp/await.ijr -o /tmp/ijr_await >/dev/null; \
 	/tmp/ijr_await; \
+	./ijr-compile tests/interp/await_user.ijr -o /tmp/ijr_await_user >/dev/null; \
+	/tmp/ijr_await_user; \
+	./ijr-compile tests/interp/await_prop.ijr -o /tmp/ijr_await_prop >/dev/null; \
+	/tmp/ijr_await_prop; \
 	echo "=== await really suspends (compiled coroutine path)"; \
 	./ijr-compile tests/e2e/await_suspend.ijr -o /tmp/ijr_await_suspend >/dev/null; \
 	/tmp/ijr_await_suspend; \

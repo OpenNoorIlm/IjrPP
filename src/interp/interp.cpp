@@ -1006,7 +1006,10 @@ struct InterpImpl {
     }
 
     Value awaitValue(const Value& v) {
-        if (v.k != VK::Await || !v.aw) fail("await needs an awaitable value");
+        // Awaiting a handle suspends until it completes. Any other value is
+        // yielded unchanged: a call to an async function already ran on this
+        // fiber and produced its value (there is nothing left to wait for).
+        if (v.k != VK::Await || !v.aw) return v;
         awaitWait(v.aw);
         return v.aw->value;
     }

@@ -146,12 +146,36 @@ that is landed:
 
 ## What is left after this run
 
-- Step 1 (propagation) is not implemented. Async functions keep working from
-  non-async callers through `Task<T>::operator T()`, which blocks; but a call
-  site that is not a conversion context (member access on the result,
-  template argument deduction, a function reference) does not see through
-  `Task<T>`. Full propagation (every caller becomes async, non-awaited async
-  calls diagnosed) is the remaining work.
+- Step 1 (propagation) is partially implemented:
+  - An awaited async call propagates: the parser marks the caller as awaiting,
+    and a scalar caller becomes a coroutine.
+  - Inside a coroutine, an *unawaited* call to an async function is awaited at
+    the call site (`co_await (ijr::await_or(call))`), so template contexts that
+    cannot deduce through `Task<T>` (`printl(f())`, `str(f())`, array
+    literals, ...) work as long as the enclosing function is already a
+    coroutine. Contexts where an inserted `co_await` would be ill-formed are
+    excluded: a lambda body, an else-guarded value or else arm (a lambda /
+    catch), and `auto x = f()` (which keeps the task so it can be awaited
+    later).
+  - Outside a coroutine (e.g. `main`, or a function that never awaits) an
+    unawaited async call still relies on `Task<T>::operator T()` at the call
+    site (the compiled backend drives the task, the interpreter already ran it
+    on its fiber). That conversion covers the contexts the compiler emits for
+    scalar `T`: declaration/assignment, arithmetic and comparison, argument
+    passing, return, ternary and a discarded call
+    (`tests/interp/await_prop.ijr`). It does **not** cover:
+  - template argument deduction, so `printl(f())`, `str(f())`, `fmt(f())` and
+    container literals such as `[f(), 1]` do not compile;
+  - `auto x = f()`, which stores a `Task<T>` (it must then be awaited, and a
+    later member access or compound assignment on `x` does not see `T`);
+  - member access or indexing on the task itself (`f().field`, `f()[0]`);
+  - a function reference to an async function.
+  Full propagation (every caller becomes async, non-awaited async calls
+  diagnosed) would remove these; until then they are compile-time errors, not
+  silent misbehaviour. The remaining work is to make a function async because
+  it calls an async function (today only an explicit `await` in its body makes
+  it one), which in turn needs the handler/lambda exclusions above to stay on
+  the blocking fallback.
 - The coroutine path is disabled per function for `main`, constructors and
   destructors, `@Risk Except` bodies, lambdas, and kernels; those keep the
   blocking fallback. `await` in a lambda or handler makes the whole enclosing
@@ -160,6 +184,11 @@ that is landed:
   `f() != "x"` or `f().field`), so those functions stay blocking. An
   else-guarded async call is driven by `ijr::await_value` inside the try, so
   its exception still reaches the else arm.
+- `await` in a coroutine goes through `ijr::await_or`: a real handle
+  (`Task<T>`/`Awaitable<T>`) suspends, and any other value - e.g. the result of
+  a call that stayed on the blocking path, or `await f()` - is delivered by a
+  `Ready<T>` awaiter that never suspends. The interpreter's `await` yields a
+  non-handle value unchanged for the same reason, so both backends agree.
 - A dropped `Task` is driven to completion by its destructor (the blocking
   fallback). A task that cannot finish (a source that never completes) is
   leaked rather than freed under a pending completion callback.

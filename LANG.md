@@ -391,7 +391,9 @@ func main() -> int:
 ### Await and resumable functions
 
 `await expr` waits for an awaitable handle to complete and yields its value.
-A function whose body contains `await` (directly, or in a lambda it calls) is
+Awaiting anything else yields it unchanged - most usefully `await f()` for a
+call to an async function, which has already run and produced its value. A
+function whose body contains `await` (directly, or in a lambda it calls) is
 *resumable*: the interpreter keeps its stack alive across the wait instead of
 restarting it.
 
@@ -420,9 +422,13 @@ func main() -> int:
   `ijr::AwaitSource`, `ijr::AwaitScheduler`) is part of the runtime ABI
   (`docs/runtime_abi.md`): a host such as Godot implements `poll()` or calls
   `complete()` from its event loop.
-- Full async propagation (every caller of an async function async in turn) and
-  the interpreter's `await` of a user async call are still open; see
-  `docs/await_design.md`.
+- Async propagation is partial. Inside a coroutine an unawaited async call is
+  awaited at the call site, so even template contexts (`printl(f())`,
+  `str(f())`, containers) work there. Outside a coroutine an unawaited async
+  call converts `Task<T>` to `T` at the call site: that works where a `T` is
+  expected (declaration, assignment, arithmetic/comparison, argument, return,
+  ternary, `await f()`), but not in templates that deduce a type, `auto`, or
+  member access on the task. See `docs/await_design.md`.
 
 ---
 

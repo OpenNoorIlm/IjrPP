@@ -37,6 +37,8 @@ private:
     std::vector<std::string> preamble_quoted_includes;
     std::set<std::string> singletons_; // classes with $balloc / $alloc
     bool async_func_ = false;       // emitting a coroutine body (co_return/co_await)
+    bool no_auto_await_ = false;     // context where an inserted co_await is illegal
+    std::set<std::string> async_calls_;  // names of functions emitted as coroutines
     // Variadic functions: callee name -> (fixed param count, variadic param).
     std::map<std::string, std::pair<size_t, const ParamNode*>> variadic_params_;
     std::set<std::string> template_funcs_;   // funcs callable as f[Args...](...)

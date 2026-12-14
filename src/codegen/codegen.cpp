@@ -157,6 +157,14 @@ std::string CodeGen::template_arg_str(const Expr& e) {
 std::string CodeGen::emit(Program& prog) {
     prog_ = &prog;
     out.str("");
+    // Functions that become coroutines: an unawaited call to one in a coroutine
+    // is awaited at the call site (async propagation, best effort).
+    async_calls_.clear();
+    for (auto& f : prog.free_funcs)
+        if (is_async_func(*f)) async_calls_.insert(f->name);
+    for (auto& c : prog.classes)
+        for (auto& m : c->funcs)
+            if (is_async_func(*m)) async_calls_.insert(m->name);
     // Index variadic functions so call sites can pack their tail arguments.
     variadic_params_.clear();
     auto reg_variadic = [&](FuncDecl& f) {
@@ -894,6 +902,7 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
             if (r->els.has) {
                 // return X else (...) -> try { return X; } catch (...) { arm... }
                 out << "try { " << rk << " " << expr_str(*r->value, true) << "; } catch (const std::exception& __e) { ijr::set_error(__e.what()); ";
+                FlagGuard no_auto(no_auto_await_, true);   // no co_await in a catch
                 for (auto& es : r->els.stmts) {
                     if (auto* c = dynamic_cast<CallErrStmt*>(es.get()))
                         out << "throw " << type_to_str(c->type) << "(" << exprs_csv(c->args) << "); ";
@@ -968,7 +977,12 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
                     throw std::runtime_error("array[auto] cannot deduce from an empty literal - name the element type");
                 tn = "std::vector";
             }
-            std::string init = v->init ? expr_str(*v->init, true) : "";
+            std::string init;
+            if (v->init) {
+                // `auto x = f()` keeps the Task: it must be awaited later.
+                FlagGuard no_auto(no_auto_await_, tn == "auto");
+                init = expr_str(*v->init, true);
+            }
             if (v->init) {
                 // Array literal: let the declared vector type drive it, so
                 // `array[str] xs = ["a", "b"]` doesn't rely on CTAD.
@@ -1274,8 +1288,11 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         return obj + "." + m->member;
     }
     if (auto* aw = dynamic_cast<AwaitExpr*>(&e)) {
+        FlagGuard no_auto(no_auto_await_, true);   // the call is the awaited operand
         std::string inner = expr_str(*aw->value, false);
-        if (async_func_) return "co_await (" + inner + ")";
+        // In a coroutine, await_or makes both a real handle (suspend) and a
+        // plain value (already done) work; outside one, await_wait pumps.
+        if (async_func_) return "co_await (ijr::await_or(" + inner + "))";
         return "ijr::await_wait(" + inner + ")";
     }
     if (auto* d = dynamic_cast<DerefExpr*>(&e)) return "*(" + expr_str(*d->operand, false) + ")";
@@ -1292,69 +1309,84 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         return s + ">";
     }
     if (auto* c = dynamic_cast<CallExpr*>(&e)) {
-        // x.bits()  ->  ijr::bits(x)
-        if (auto* m = dynamic_cast<MemberExpr*>(c->callee.get()))
-            if (m->member == "bits" && c->args.empty())
-                return "ijr::bits(" + expr_str(*m->obj, false) + ")";
-        // str(x)  ->  ijr::to_str(x)
-        if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get()))
-            if (id->name == "str" && c->args.size() == 1)
-                return "ijr::to_str(" + expr_str(*c->args[0], false) + ")";
-        // exp(x)  ->  std::exp(x)
-        if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get()))
-            if (id->name == "exp" && c->args.size() == 1)
-                return "std::exp(" + expr_str(*c->args[0], false) + ")";
-        // input()/input(prompt), inputl(prompt), input_int(...), input_float(...)
-        if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get())) {
-            if (id->name == "input" || id->name == "inputl" ||
-                id->name == "input_int" || id->name == "input_float") {
-                std::string fn = (id->name == "input" || id->name == "inputl") ? "input_str" : id->name;
-                std::string arg = c->args.empty() ? "\"\"" : expr_str(*c->args[0], false);
-                return "ijr::" + fn + "(" + arg + ")";
-            }
-        }
-        // Template call with explicit args: f[int](x) -> f<int>(x),
-        // std::map[int, str]() -> std::map<int, std::string>(),
-        // vget[2]() -> vget<2>() (value generics).
-        if (auto* ix = dynamic_cast<IndexExpr*>(c->callee.get()))
-            if (auto* id = dynamic_cast<IdentExpr*>(ix->obj.get())) {
-                bool template_class = false;
-                if (prog_)
-                    for (auto& cl : prog_->classes)
-                        if (cl->name == id->name && !cl->template_params.empty()) { template_class = true; break; }
-                if (template_funcs_.count(id->name) || template_class ||
-                    id->name.find("::") != std::string::npos || ix->args.size() > 1) {
-                    std::string targs;
-                    for (size_t i = 0; i < ix->args.size(); ++i) {
-                        if (i) targs += ", ";
-                        targs += template_arg_str(*ix->args[i]);
-                    }
-                    return id->name + "<" + targs + ">(" + exprs_csv(c->args) + ")";
+        auto emit_call = [&]() -> std::string {
+            // x.bits()  ->  ijr::bits(x)
+            if (auto* m = dynamic_cast<MemberExpr*>(c->callee.get()))
+                if (m->member == "bits" && c->args.empty())
+                    return "ijr::bits(" + expr_str(*m->obj, false) + ")";
+            // str(x)  ->  ijr::to_str(x)
+            if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get()))
+                if (id->name == "str" && c->args.size() == 1)
+                    return "ijr::to_str(" + expr_str(*c->args[0], false) + ")";
+            // exp(x)  ->  std::exp(x)
+            if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get()))
+                if (id->name == "exp" && c->args.size() == 1)
+                    return "std::exp(" + expr_str(*c->args[0], false) + ")";
+            // input()/input(prompt), inputl(prompt), input_int(...), input_float(...)
+            if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get())) {
+                if (id->name == "input" || id->name == "inputl" ||
+                    id->name == "input_int" || id->name == "input_float") {
+                    std::string fn = (id->name == "input" || id->name == "inputl") ? "input_str" : id->name;
+                    std::string arg = c->args.empty() ? "\"\"" : expr_str(*c->args[0], false);
+                    return "ijr::" + fn + "(" + arg + ")";
                 }
             }
-        std::string callee = expr_str(*c->callee, false);
-        // Variadic call: pack the tail args into a std::vector<T>.
-        std::string cname;
-        if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get())) cname = id->name;
-        else if (auto* m = dynamic_cast<MemberExpr*>(c->callee.get())) cname = m->member;
-        auto vit = cname.empty() ? variadic_params_.end() : variadic_params_.find(cname);
-        if (vit != variadic_params_.end() && c->args.size() >= vit->second.first) {
-            size_t fixed = vit->second.first;
-            std::string packed;
-            for (size_t i = 0; i < fixed; ++i) {
-                if (i) packed += ", ";
-                packed += expr_str(*c->args[i], false);
+            // Template call with explicit args: f[int](x) -> f<int>(x),
+            // std::map[int, str]() -> std::map<int, std::string>(),
+            // vget[2]() -> vget<2>() (value generics).
+            if (auto* ix = dynamic_cast<IndexExpr*>(c->callee.get()))
+                if (auto* id = dynamic_cast<IdentExpr*>(ix->obj.get())) {
+                    bool template_class = false;
+                    if (prog_)
+                        for (auto& cl : prog_->classes)
+                            if (cl->name == id->name && !cl->template_params.empty()) { template_class = true; break; }
+                    if (template_funcs_.count(id->name) || template_class ||
+                        id->name.find("::") != std::string::npos || ix->args.size() > 1) {
+                        std::string targs;
+                        for (size_t i = 0; i < ix->args.size(); ++i) {
+                            if (i) targs += ", ";
+                            targs += template_arg_str(*ix->args[i]);
+                        }
+                        return id->name + "<" + targs + ">(" + exprs_csv(c->args) + ")";
+                    }
+                }
+            std::string callee = expr_str(*c->callee, false);
+            // Variadic call: pack the tail args into a std::vector<T>.
+            std::string cname;
+            if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get())) cname = id->name;
+            else if (auto* m = dynamic_cast<MemberExpr*>(c->callee.get())) cname = m->member;
+            auto vit = cname.empty() ? variadic_params_.end() : variadic_params_.find(cname);
+            if (vit != variadic_params_.end() && c->args.size() >= vit->second.first) {
+                size_t fixed = vit->second.first;
+                std::string packed;
+                for (size_t i = 0; i < fixed; ++i) {
+                    if (i) packed += ", ";
+                    packed += expr_str(*c->args[i], false);
+                }
+                if (!packed.empty()) packed += ", ";
+                packed += "std::vector<" + type_to_str(vit->second.second->type) + ">{";
+                for (size_t i = fixed; i < c->args.size(); ++i) {
+                    if (i > fixed) packed += ", ";
+                    packed += expr_str(*c->args[i], false);
+                }
+                packed += "}";
+                return callee + "(" + packed + ")";
             }
-            if (!packed.empty()) packed += ", ";
-            packed += "std::vector<" + type_to_str(vit->second.second->type) + ">{";
-            for (size_t i = fixed; i < c->args.size(); ++i) {
-                if (i > fixed) packed += ", ";
-                packed += expr_str(*c->args[i], false);
-            }
-            packed += "}";
-            return callee + "(" + packed + ")";
+            return callee + "(" + exprs_csv(c->args) + ")";
+        };
+        std::string call = emit_call();
+        // Async propagation (best effort): inside a coroutine an unawaited call
+        // to an async function is awaited here. await_or keeps a plain value
+        // (an overload that is not a coroutine) working, and the contexts where
+        // an inserted co_await would be ill-formed are excluded.
+        if (async_func_ && !no_auto_await_ && !as_stmt) {
+            // Free functions only: a method name can collide with an unrelated
+            // call (e.g. a void container method named like an async func).
+            if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get()))
+                if (async_calls_.count(id->name))
+                    call = "co_await (ijr::await_or(" + call + "))";
         }
-        return callee + "(" + exprs_csv(c->args) + ")";
+        return call;
     }
     if (auto* tn = dynamic_cast<TypeNameExpr*>(&e))
         return "std::string(\"" + tn->type.to_str() + "\")";
@@ -1435,6 +1467,8 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     if (auto* el = dynamic_cast<ElseExpr*>(&e)) {
         // value else arm -> lambda so it can be an expression. await_value
         // drives a Task inside the try, so its exception reaches this arm.
+        // co_await is ill-formed in the lambda / catch below: no auto-await.
+        FlagGuard no_auto(no_auto_await_, true);
         std::string v = expr_str(*el->value, false);
         std::string av = "ijr::await_value(" + v + ")";
         std::string arm;
@@ -1860,6 +1894,30 @@ inline T await_wait(Task<T> t) { return t.get(); }
 // guarded region keeps its exception catchable by the else arm.
 template<class T>
 inline T await_value(Task<T> t) { return t.get(); }
+
+// ---- co_await on anything ----
+// Awaiting a value that is not a handle yields it unchanged: a call to an
+// async function that stayed on the blocking path already produced its value.
+template<class T>
+inline T await_wait(T v) { return v; }
+
+// A plain value (e.g. the result of a call that stayed on the blocking path)
+// is already done: this awaiter never suspends.
+template<class T>
+struct Ready {
+    T value;
+    bool await_ready() const noexcept { return true; }
+    void await_suspend(std::coroutine_handle<>) const noexcept {}
+    T await_resume() { return std::move(value); }
+};
+template<class T>
+inline Ready<T> await_or(T v) { return Ready<T>{std::move(v)}; }
+template<class T>
+inline Awaitable<T> await_or(Awaitable<T> aw) { return aw; }
+template<class T>
+inline Task<T> await_or(Task<T>&& t) { return std::move(t); }
+template<class T>
+inline Task<T> await_or(Task<T>& t) { return std::move(t); }
 }
 )CPP";
 }

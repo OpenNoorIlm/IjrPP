@@ -1,0 +1,35 @@
+` A caller that does not itself await an async call still gets a valid value:
+` Task<T> converts to T at the call site (the compiled backend drives the
+` task; the interpreter already ran it on the fiber). Covers the contexts the
+` compiler emits: declaration, assignment, comparison, arithmetic, argument,
+` return, ternary, and a discarded call.
+func later(int(n)) -> int:
+    return await ijr::after(1, n) + 10
+
+func takes_int(int(v)) -> int:
+    return v
+
+func ret() -> int:
+    return later(2)
+
+func judge(bool(b)) -> int:
+    return b ? 1 : 0
+
+func main() -> int:
+    int a = later(1)
+    if a != 11: return 1
+    if later(1) != 11: return 2
+    if ret() != 12: return 3
+    int s = later(1) + later(2)
+    if s != 23: return 4
+    if takes_int(later(3)) != 13: return 5
+    int t = 0
+    t = later(4)
+    if t != 14: return 6
+    if judge(later(1) == 11) != 1: return 7
+    later(5)                       ` discarded: runs, then the task is dropped
+    if later(1) == later(2): return 8
+    int c = later(1) > 5 ? 1 : 0
+    if c != 1: return 9
+    printl("prop ok")
+    return 0
