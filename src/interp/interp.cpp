@@ -1280,6 +1280,11 @@ struct InterpImpl {
             case VK::Bool: return a.b == b.b;
             case VK::Str: return a.s == b.s;
             case VK::Error: return a.s == b.s;
+            // Pointers compare by identity (the address), not by what they
+            // point at; non-pointer objects/arrays have no value equality.
+            case VK::Object: return a.ptr && b.ptr && a.obj == b.obj;
+            case VK::Array: return a.ptr && b.ptr && a.arr == b.arr;
+            case VK::Ref: return a.ref == b.ref;
             default: return false;
         }
     }
@@ -1446,6 +1451,17 @@ struct InterpImpl {
         if (auto* d = dynamic_cast<const DerefExpr*>(&target)) {
             Value pv = eval(*d->operand, env);
             if (pv.k == VK::Ref && pv.ref) { *pv.ref = cloneValue(v); return; }
+            // *p where p points at an object: C++ copy-assigns into the
+            // pointee, keeping its identity, so other aliases of p observe it.
+            if (pv.k == VK::Object && pv.obj && v.k == VK::Object && v.obj) {
+                if (pv.obj == v.obj) return;   // self-assignment
+                Value c = cloneValue(v);
+                for (auto& kv : c.obj->fields) {
+                    Cell dst = pv.obj->field(kv.first);
+                    *dst = *kv.second;
+                }
+                return;
+            }
             assign(*d->operand, v, env);
             return;
         }

@@ -136,5 +136,31 @@ func main() -> int:
     ptrs[0]->&value = 11
     if n6->&value != 11: return 28
 
+    ` 29-30: *p = x assigns into the pointee, keeping its identity
+    Node* n7 = new Node()
+    Node* n8 = n7
+    Node n9
+    n9.value = 13
+    *n7 = n9
+    if n8->&value != 13: return 29
+    if n7->&value != 13: return 30
+
+    ` 31-34: pointer equality compares the address, not the payload
+    Node* n10 = new Node()
+    Node* n11 = n10
+    if n10 != n11: return 31
+    Node* n12 = new Node()
+    if n10 == n12: return 32
+    n11 = n12
+    if n10 == n11: return 33
+    Node* n13 = null
+    if n13 != null: return 34
+
+    ` 35: pointers to a variable compare by address too
+    int addr = 1
+    int* pa = &addr
+    int* pb = pa
+    if pa != pb: return 35
+
     printl("object semantics ok")
     return 0
