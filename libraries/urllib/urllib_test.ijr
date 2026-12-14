@@ -1,0 +1,58 @@
+import ijr::urllib
+
+func main() -> int:
+    if url_quote("a b/c") != "a%20b/c": return 1
+    if url_quote("héllo") != "h%C3%A9llo": return 2
+    if url_quote_plus("a b&c") != "a+b%26c": return 3
+    if url_unquote("a%20b%2Fc") != "a b/c": return 4
+    if url_unquote("bad%zz") != "bad%zz": return 5
+    if url_unquote_plus("a+b%21") != "a b!": return 6
+
+    array[array[str]] pairs
+    array[str] p1 = ["a", "1 2"]
+    array[str] p2 = ["b", "&x"]
+    pairs.push_back(p1)
+    pairs.push_back(p2)
+    str enc = url_encode(pairs)
+    if enc != "a=1+2&b=%26x": return 7
+    array[array[str]] back = url_parse_qsl(enc)
+    if back.size() != 2: return 8
+    if url_query_get(back, "a") != "1 2": return 9
+    if url_query_get(back, "b") != "&x": return 10
+    if url_query_get(back, "z", "dflt") != "dflt": return 11
+    array[array[str]] raw = url_parse_qsl("x=1&flag&y=")
+    if raw.size() != 3: return 12
+    if raw[1][0] != "flag" or raw[2][1] != "": return 13
+
+    UrlParts u = url_parse("https://user@example.com:8080/a/b?q=1#frag")
+    if u.scheme != "https": return 14
+    if u.netloc != "user@example.com:8080": return 15
+    if u.path != "/a/b": return 16
+    if u.query != "q=1": return 17
+    if u.fragment != "frag": return 18
+    if u.hostname() != "example.com": return 19
+    if u.port() != 8080: return 20
+    if u.geturl() != "https://user@example.com:8080/a/b?q=1#frag": return 21
+
+    UrlParts rel = url_parse("mailto:me@x.org")
+    if rel.scheme != "mailto" or rel.path != "me@x.org": return 22
+    UrlParts params = url_parse("/p/a;x=1")
+    if params.path != "/p/a" or params.params != "x=1": return 23
+
+    if url_normpath("/a/./b/../c") != "/a/c": return 24
+    if url_normpath("a/b/../../c") != "c": return 25
+    if url_join("http://x/a/b/c", "d") != "http://x/a/b/d": return 26
+    if url_join("http://x/a/b/c", "/z") != "http://x/z": return 27
+    if url_join("http://x/a/b", "../c") != "http://x/c": return 28
+    if url_join("http://x/a", "https://y/z") != "https://y/z": return 29
+    if url_join("http://x/a?q=1", "") != "http://x/a?q=1": return 30
+    if url_join("http://x/a", "//cdn/y") != "http://cdn/y": return 31
+    if url_join("http://x/a/b?old=1", "c?new=2") != "http://x/a/c?new=2": return 32
+
+    array[str] segs = url_path_segments("/a/b/c.txt")
+    if segs.size() != 3 or segs[2] != "c.txt": return 33
+    array[str] ext = url_splitext("/a/b/c.txt")
+    if ext[0] != "/a/b/c" or ext[1] != ".txt": return 34
+    array[str] noext = url_splitext("/a.b/c")
+    if noext[1] != "": return 35
+    return 0

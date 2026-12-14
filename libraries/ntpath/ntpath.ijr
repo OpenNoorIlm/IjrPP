@@ -1,0 +1,261 @@
+` ijr::ntpath - Windows pathname manipulation (ported from Python 3.14's
+` ntpath).  Pure string operations on drive-relative, rooted and UNC paths
+` using both \ and / as separators.  Filesystem predicates are OS-bound and
+` not ported.
+` Names carry a npath_ prefix because imported modules share one namespace.
+
+func npath_sep() -> str:
+    return "\\"
+
+func npath_altsep() -> str:
+    return "/"
+
+` True for either separator.
+func npath_is_sep(int(c)) -> bool:
+    return c == 92 or c == 47
+
+` Split "C:" / "\\host\\share" from the rest: [drive, tail].
+func npath_splitdrive(str(p)) -> array[str]:
+    str drive = ""
+    str rest = p
+    if p.size() >= 2 and (p[1] & 255) == 58:
+        drive = p.substr(0, 2)
+        rest = p.substr(2)
+    else if p.size() >= 2 and npath_is_sep(p[0] & 255) and npath_is_sep(p[1] & 255):
+        ` UNC: \\host\share
+        int i = 2
+        while i < p.size() and not npath_is_sep(p[i] & 255):
+            i = i + 1
+        if i < p.size():
+            i = i + 1
+            while i < p.size() and not npath_is_sep(p[i] & 255):
+                i = i + 1
+        drive = p.substr(0, i)
+        rest = p.substr(i)
+    array[str] r
+    r.push_back(drive)
+    r.push_back(rest)
+    return r
+
+func npath_isabs(str(p)) -> bool:
+    if p.size() == 0: return false
+    array[str] d = npath_splitdrive(p)
+    str rest = d[1]
+    if rest.size() == 0: return false
+    if not npath_is_sep(rest[0] & 255): return false
+    ` a single leading backslash is rooted but not absolute without a drive
+    if d[0].size() == 0 and rest.size() > 0:
+        if rest.size() == 1: return false
+        if not npath_is_sep(rest[1] & 255): return false
+    return true
+
+func npath_join(array[str](parts)) -> str:
+    str result = ""
+    for p in parts:
+        if p.size() == 0: continue
+        if result.size() == 0:
+            result = p
+            continue
+        array[str] d = npath_splitdrive(p)
+        if d[0].size() > 0 or (p.size() > 0 and npath_is_sep(p[0] & 255)):
+            result = p
+            continue
+        if result.size() > 0 and npath_is_sep(result[result.size() - 1] & 255):
+            result = result + p
+        else:
+            result = result + "\\" + p
+    return result
+
+` [head, tail] where tail is the final component.
+func npath_split(str(p)) -> array[str]:
+    array[str] d = npath_splitdrive(p)
+    str rest = d[1]
+    int i = rest.size()
+    while i > 0 and not npath_is_sep(rest[i - 1] & 255):
+        i = i - 1
+    str head = rest.substr(0, i)
+    str tail = rest.substr(i)
+    if head.size() > 0:
+        bool all_sep = true
+        for (int k = 0; k < head.size(); k++):
+            if not npath_is_sep(head[k] & 255): all_sep = false
+        if not all_sep:
+            while head.size() > 0 and npath_is_sep(head[head.size() - 1] & 255):
+                head = head.substr(0, head.size() - 1)
+    array[str] r
+    r.push_back(d[0] + head)
+    r.push_back(tail)
+    return r
+
+func npath_basename(str(p)) -> str:
+    array[str] s = npath_split(p)
+    return s[1]
+
+func npath_dirname(str(p)) -> str:
+    array[str] s = npath_split(p)
+    return s[0]
+
+` (root, ext) with the dot in ext.
+func npath_splitext(str(p)) -> array[str]:
+    array[str] d = npath_splitdrive(p)
+    str rest = d[1]
+    int i = rest.size() - 1
+    while i >= 0 and not npath_is_sep(rest[i] & 255):
+        i = i - 1
+    int dot = rest.rfind(".")
+    array[str] r
+    if dot <= i or dot < 0:
+        r.push_back(p)
+        r.push_back("")
+        return r
+    r.push_back(d[0] + rest.substr(0, dot))
+    r.push_back(rest.substr(dot))
+    return r
+
+` Collapse . and .., unify separators, keep the drive and UNC prefix.
+func npath_normpath(str(p)) -> str:
+    if p.size() == 0: return "."
+    array[str] d = npath_splitdrive(p)
+    str drive = d[0]
+    str rest = d[1]
+    bool rooted = rest.size() > 0 and npath_is_sep(rest[0] & 255)
+    array[str] segs
+    int start = 0
+    while start <= rest.size():
+        int i = start
+        while i < rest.size() and not npath_is_sep(rest[i] & 255):
+            i = i + 1
+        str seg = rest.substr(start, i - start)
+        if seg == "..":
+            if segs.size() > 0 and segs[segs.size() - 1] != "..":
+                segs.pop_back()
+            else if not rooted:
+                segs.push_back(seg)
+        else if seg.size() > 0 and seg != ".":
+            segs.push_back(seg)
+        if i >= rest.size(): break
+        start = i + 1
+    str r = drive
+    if rooted: r = r + "\\"
+    for (int k = 0; k < segs.size(); k++):
+        if k > 0: r = r + "\\"
+        r = r + segs[k]
+    if r.size() == 0: return "."
+    return r
+
+` Longest common leading string of all inputs.
+func npath_commonprefix(array[str](xs)) -> str:
+    if xs.size() == 0: return ""
+    str first = xs[0]
+    int n = first.size()
+    for (int k = 1; k < xs.size(); k++):
+        int m = 0
+        while m < n and m < xs[k].size() and first.substr(m, 1) == xs[k].substr(m, 1):
+            m = m + 1
+        n = m
+    return first.substr(0, n)
+
+` Non-empty components of a path, separators normalized.
+func npath_segments(str(p)) -> array[str]:
+    array[str] r
+    array[str] d = npath_splitdrive(p)
+    str rest = d[1]
+    int start = 0
+    while start <= rest.size():
+        int i = start
+        while i < rest.size() and not npath_is_sep(rest[i] & 255):
+            i = i + 1
+        str seg = rest.substr(start, i - start)
+        if seg.size() > 0: r.push_back(seg)
+        if i >= rest.size(): break
+        start = i + 1
+    return r
+
+` The relative path from start to path.
+func npath_relpath(str(path), str(start)) -> str:
+    str p = npath_normpath(path)
+    str s = npath_normpath(start)
+    array[str] pseg = npath_segments(p)
+    array[str] sseg = npath_segments(s)
+    int common = 0
+    while common < pseg.size() and common < sseg.size() and pseg[common] == sseg[common]:
+        common = common + 1
+    str r = ""
+    for (int k = common; k < sseg.size(); k++):
+        if r.size() > 0: r = r + "\\"
+        r = r + ".."
+    for (int k = common; k < pseg.size(); k++):
+        if r.size() > 0: r = r + "\\"
+        r = r + pseg[k]
+    if r.size() == 0: return "."
+    return r
+
+` Percent-decode %XX (urllib-style).
+func npath_unquote(str(s)) -> str:
+    str r = ""
+    int k = 0
+    while k < s.size():
+        int c = s[k] & 255
+        if c == 37 and k + 2 < s.size():
+            int hi = hexval(s[k + 1] & 255)
+            int lo = hexval(s[k + 2] & 255)
+            if hi >= 0 and lo >= 0:
+                r.push_back(hi * 16 + lo)
+                k = k + 3
+            else:
+                r.push_back(c)
+                k = k + 1
+        else:
+            r.push_back(c)
+            k = k + 1
+    return r
+
+func hexval(int(c)) -> int:
+    if c >= 48 and c <= 57: return c - 48
+    if c >= 65 and c <= 70: return c - 55
+    if c >= 97 and c <= 102: return c - 87
+    return -1
+
+` nturl2path.url2pathname: "file:///C:/a/b%20c" style URL -> "C:\\a\\b c".
+func npath_url2pathname(str(url)) -> str:
+    str u = url
+    if u.size() >= 5 and u.substr(0, 5) == "file:":
+        u = u.substr(5)
+    if u.size() >= 2 and u.substr(0, 2) == "//":
+        u = u.substr(2)
+    if u.size() >= 3 and u.substr(0, 1) == "/" and (u.substr(2, 1) == ":" or u.substr(2, 1) == "|"):
+        u = u.substr(1)
+    str r = ""
+    for (int k = 0; k < u.size(); k++):
+        int c = u[k] & 255
+        if c == 47:
+            r.push_back(92)
+        else if c == 124:
+            r.push_back(58)
+        else:
+            r.push_back(c)
+    return npath_unquote(r)
+
+` nturl2path.pathname2url: "C:\\a\\b c" -> "////C:/a/b%20c" (file URL path).
+func npath_pathname2url(str(path)) -> str:
+    str r = ""
+    for (int k = 0; k < path.size(); k++):
+        int c = path[k] & 255
+        if c == 92:
+            r.push_back(47)
+        else if c == 58:
+            r.push_back(124)
+        else if c == 32:
+            r = r + "%20"
+        else if c == 37:
+            r = r + "%25"
+        else if c == 35:
+            r = r + "%23"
+        else if c == 63:
+            r = r + "%3F"
+        else:
+            r.push_back(c)
+    bool drive = r.size() > 1 and ((r[1] & 255) == 58 or (r[1] & 255) == 124)
+    if r.size() > 0 and (r[0] & 255) != 47: r = "/" + r
+    if drive: r = "/" + r
+    return r

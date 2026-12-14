@@ -1,0 +1,46 @@
+import ijr::getopt
+
+func main() -> int:
+    array[str] args = ["-a", "-b", "val", "--out=x", "--verbose", "file1", "file2"]
+    array[str] longs = ["out=", "verbose", "quiet"]
+    GetoptResult r = getopt_get(args, "ab:", longs)
+    if r.error.size() > 0: return 1
+    if r.opts.size() != 4: return 2
+    if r.rest.size() != 2 or r.rest[0] != "file1": return 3
+    if not getopt_has(r, "-a"): return 4
+    if getopt_value(r, "-b") != "val": return 5
+    if getopt_value(r, "--out") != "x": return 6
+    if not getopt_has(r, "--verbose"): return 7
+    if getopt_value(r, "-b", "dflt") != "val": return 8
+    if getopt_value(r, "--nope", "dflt") != "dflt": return 9
+
+    ` a long option taking the next argument
+    array[str] a2 = ["--out", "y"]
+    GetoptResult r2 = getopt_get(a2, "", longs)
+    if getopt_value(r2, "--out") != "y": return 10
+
+    ` short option with an attached value
+    array[str] a3 = ["-bfoo"]
+    GetoptResult r3 = getopt_get(a3, "ab:", longs)
+    if getopt_value(r3, "-b") != "foo": return 11
+
+    ` -- ends option parsing
+    array[str] a4 = ["-a", "--", "-b", "x"]
+    GetoptResult r4 = getopt_get(a4, "ab:", longs)
+    if r4.opts.size() != 1 or r4.rest.size() != 2: return 12
+
+    ` errors
+    array[str] bad = ["-z"]
+    GetoptResult r5 = getopt_get(bad, "ab:", longs)
+    if r5.error.size() == 0: return 13
+    array[str] bad2 = ["--unknown"]
+    GetoptResult r6 = getopt_get(bad2, "", longs)
+    if r6.error.size() == 0: return 14
+    array[str] bad3 = ["-b"]
+    GetoptResult r7 = getopt_get(bad3, "ab:", longs)
+    if r7.error.size() == 0: return 15
+    ` a flag given a value is an error
+    array[str] bad4 = ["--verbose=x"]
+    GetoptResult r8 = getopt_get(bad4, "", longs)
+    if r8.error.size() == 0: return 16
+    return 0

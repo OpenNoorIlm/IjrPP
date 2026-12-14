@@ -1,0 +1,256 @@
+` ijr::itertools - array-based versions of Python 3.14's itertools.
+` Ijr++ has no generators, so every function returns a materialized array
+` (infinite iterators take a count).  Predicate-taking functions accept a
+` func(T) -> bool value: because C++ deduces the template from it, pass a
+` typed variable (func(int) -> bool p = |x| x > 2) or a named function,
+` not a bare lambda.
+` Names carry an it_ prefix because imported modules share one namespace.
+
+` ---- infinite iterators, bounded ----
+
+` n values x, x+step, ...
+temp@type[T] func it_count(T(start), T(step), int(n)) -> array[T]:
+    array[T] r
+    T v = start
+    for (int k = 0; k < n; k++):
+        r.push_back(v)
+        v = v + step
+    return r
+
+` x repeated n times.
+temp@type[T] func it_repeat(T(x), int(n)) -> array[T]:
+    array[T] r
+    for (int k = 0; k < n; k++):
+        r.push_back(x)
+    return r
+
+` xs cycled until n elements have been produced.
+temp@type[T] func it_cycle_n(array[T](xs), int(n)) -> array[T]:
+    array[T] r
+    if xs.size() == 0: return r
+    for (int k = 0; k < n; k++):
+        r.push_back(xs[k % xs.size()])
+    return r
+
+` ---- terminating iterators ----
+
+` Concatenate two arrays.
+temp@type[T] func it_chain(array[T](a), array[T](b)) -> array[T]:
+    array[T] r
+    for x in a:
+        r.push_back(x)
+    for x in b:
+        r.push_back(x)
+    return r
+
+` Concatenate many arrays.
+temp@type[T] func it_chain_all(array[array[T]](xs)) -> array[T]:
+    array[T] r
+    for a in xs:
+        for x in a:
+            r.push_back(x)
+    return r
+
+` Elements of data where the matching selector is nonzero.
+temp@type[T] func it_compress(array[T](items), array[int](selectors)) -> array[T]:
+    array[T] r
+    for (int k = 0; k < items.size() and k < selectors.size(); k++):
+        if selectors[k] != 0:
+            r.push_back(items[k])
+    return r
+
+` Drop elements while pred is true, then keep the rest.
+temp@type[T] func it_dropwhile(array[T](xs), func(T) -> bool(pred)) -> array[T]:
+    array[T] r
+    int k = 0
+    while k < xs.size() and pred(xs[k]):
+        k = k + 1
+    while k < xs.size():
+        r.push_back(xs[k])
+        k = k + 1
+    return r
+
+` Keep elements while pred is true, then stop.
+temp@type[T] func it_takewhile(array[T](xs), func(T) -> bool(pred)) -> array[T]:
+    array[T] r
+    for x in xs:
+        if not pred(x):
+            return r
+        r.push_back(x)
+    return r
+
+` Elements where pred is false.
+temp@type[T] func it_filterfalse(array[T](xs), func(T) -> bool(pred)) -> array[T]:
+    array[T] r
+    for x in xs:
+        if not pred(x):
+            r.push_back(x)
+    return r
+
+` xs[start:stop:step]; stop < 0 means the end, step must be > 0.
+temp@type[T] func it_islice(array[T](xs), int(start), int(stop), int(step)) -> array[T]:
+    array[T] r
+    if step <= 0: return r
+    int end = stop < 0 ? xs.size() : stop
+    if end > xs.size(): end = xs.size()
+    int k = start
+    while k < end:
+        if k >= 0:
+            r.push_back(xs[k])
+        k = k + step
+    return r
+
+` Running totals: [x0, x0+x1, ...].
+temp@type[T] func it_accumulate(array[T](xs)) -> array[T]:
+    array[T] r
+    if xs.size() == 0: return r
+    T acc = xs[0]
+    r.push_back(acc)
+    for (int k = 1; k < xs.size(); k++):
+        acc = acc + xs[k]
+        r.push_back(acc)
+    return r
+
+` Running fold with a two-argument function.
+temp@type[T] func it_accumulate_fn(array[T](xs), func(T, T) -> T(f)) -> array[T]:
+    array[T] r
+    if xs.size() == 0: return r
+    T acc = xs[0]
+    r.push_back(acc)
+    for (int k = 1; k < xs.size(); k++):
+        acc = f(acc, xs[k])
+        r.push_back(acc)
+    return r
+
+` [x0, x1], [x1, x2], ...
+temp@type[T] func it_pairwise(array[T](xs)) -> array[array[T]]:
+    array[array[T]] r
+    for (int k = 0; k + 1 < xs.size(); k++):
+        r.push_back([xs[k], xs[k + 1]])
+    return r
+
+` Fixed-size chunks; the last chunk may be shorter.
+temp@type[T] func it_batched(array[T](xs), int(n)) -> array[array[T]]:
+    array[array[T]] r
+    if n <= 0: return r
+    array[T] cur
+    for x in xs:
+        cur.push_back(x)
+        if cur.size() == n:
+            r.push_back(cur)
+            cur.resize(0)
+    if cur.size() > 0:
+        r.push_back(cur)
+    return r
+
+` Pairs [a[i], b[i]] up to the shorter input.
+temp@type[T] func it_zip(array[T](a), array[T](b)) -> array[array[T]]:
+    array[array[T]] r
+    int n = a.size() < b.size() ? a.size() : b.size()
+    for (int k = 0; k < n; k++):
+        r.push_back([a[k], b[k]])
+    return r
+
+` Pairs up to the longer input, padding with fill.
+temp@type[T] func it_zip_longest(array[T](a), array[T](b), T(fill)) -> array[array[T]]:
+    array[array[T]] r
+    int n = a.size() > b.size() ? a.size() : b.size()
+    for (int k = 0; k < n; k++):
+        T x = k < a.size() ? a[k] : fill
+        T y = k < b.size() ? b[k] : fill
+        r.push_back([x, y])
+    return r
+
+` Cartesian product of two arrays as [a, b] pairs.
+temp@type[T] func it_product(array[T](a), array[T](b)) -> array[array[T]]:
+    array[array[T]] r
+    for x in a:
+        for y in b:
+            r.push_back([x, y])
+    return r
+
+` Consecutive runs of equal elements.
+temp@type[T] class ItGroup():
+    Public T key
+    Public array[T] items
+
+` Group adjacent equal elements; empty input gives an empty array.
+temp@type[T] func it_groupby(array[T](xs)) -> array[ItGroup[T]]:
+    array[ItGroup[T]] r
+    if xs.size() == 0: return r
+    ItGroup[T] cur
+    cur.key = xs[0]
+    cur.items.push_back(xs[0])
+    for (int k = 1; k < xs.size(); k++):
+        if xs[k] == cur.key:
+            cur.items.push_back(xs[k])
+        else:
+            r.push_back(cur)
+            cur = ItGroup[T]()
+            cur.key = xs[k]
+            cur.items.push_back(xs[k])
+    r.push_back(cur)
+    return r
+
+` Apply a two-argument function to each [a, b] pair.
+temp@type[T] func it_starmap(array[array[T]](pairs), func(T, T) -> T(f)) -> array[T]:
+    array[T] r
+    for p in pairs:
+        if p.size() >= 2:
+            r.push_back(f(p[0], p[1]))
+    return r
+
+` ---- combinatorics ----
+
+temp@type[T] func _it_perm(array[T](xs), int(r), array[int](used), array[T](cur), ref array[array[T]](res)) -> nothing:
+    if cur.size() == r:
+        res.push_back(cur)
+        return
+    for (int k = 0; k < xs.size(); k++):
+        if used[k] != 0: continue
+        used[k] = 1
+        cur.push_back(xs[k])
+        _it_perm(xs, r, used, cur, res)
+        cur.pop_back()
+        used[k] = 0
+
+` All r-length orderings (n! / (n-r)! of them).
+temp@type[T] func it_permutations(array[T](xs), int(r)) -> array[array[T]]:
+    array[array[T]] res
+    array[int] used
+    used.resize(xs.size())
+    array[T] cur
+    _it_perm(xs, r, used, cur, res)
+    return res
+
+temp@type[T] func _it_comb(array[T](xs), int(r), int(start), array[T](cur), ref array[array[T]](res)) -> nothing:
+    if cur.size() == r:
+        res.push_back(cur)
+        return
+    for (int k = start; k < xs.size(); k++):
+        cur.push_back(xs[k])
+        _it_comb(xs, r, k + 1, cur, res)
+        cur.pop_back()
+
+` r-length subsets in input order, no repeats.
+temp@type[T] func it_combinations(array[T](xs), int(r)) -> array[array[T]]:
+    array[array[T]] res
+    array[T] cur
+    _it_comb(xs, r, 0, cur, res)
+    return res
+
+temp@type[T] func _it_comb_rep(array[T](xs), int(r), int(start), array[T](cur), ref array[array[T]](res)) -> nothing:
+    if cur.size() == r:
+        res.push_back(cur)
+        return
+    for (int k = start; k < xs.size(); k++):
+        cur.push_back(xs[k])
+        _it_comb_rep(xs, r, k, cur, res)
+        cur.pop_back()
+
+` r-length subsets allowing repeats.
+temp@type[T] func it_combinations_with_replacement(array[T](xs), int(r)) -> array[array[T]]:
+    array[array[T]] res
+    array[T] cur
+    _it_comb_rep(xs, r, 0, cur, res)
+    return res

@@ -1,0 +1,136 @@
+` ijr::errno - error number constants and messages (ported from Python
+` 3.14's errno, Linux values).  No global constants in Ijr++ modules, so
+` each name is a function; errno_name / errno_str map a number back to text.
+` Names carry an errno_ prefix because imported modules share one namespace.
+
+func errno_eperm() -> int: return 1
+func errno_enoent() -> int: return 2
+func errno_esrch() -> int: return 3
+func errno_eintr() -> int: return 4
+func errno_eio() -> int: return 5
+func errno_enxio() -> int: return 6
+func errno_e2big() -> int: return 7
+func errno_enoexec() -> int: return 8
+func errno_ebadf() -> int: return 9
+func errno_echild() -> int: return 10
+func errno_eagain() -> int: return 11
+func errno_enomem() -> int: return 12
+func errno_eacces() -> int: return 13
+func errno_efault() -> int: return 14
+func errno_ebusy() -> int: return 16
+func errno_eexist() -> int: return 17
+func errno_exdev() -> int: return 18
+func errno_enodev() -> int: return 19
+func errno_enotdir() -> int: return 20
+func errno_eisdir() -> int: return 21
+func errno_einval() -> int: return 22
+func errno_enfile() -> int: return 23
+func errno_emfile() -> int: return 24
+func errno_enotty() -> int: return 25
+func errno_efbig() -> int: return 27
+func errno_enospc() -> int: return 28
+func errno_espipe() -> int: return 29
+func errno_erofs() -> int: return 30
+func errno_epipe() -> int: return 32
+func errno_edom() -> int: return 33
+func errno_erange() -> int: return 34
+func errno_enametoolong() -> int: return 36
+func errno_enosys() -> int: return 38
+func errno_enotempty() -> int: return 39
+func errno_eloop() -> int: return 40
+func errno_ewouldblock() -> int: return 11
+func errno_eaddrnotavail() -> int: return 99
+func errno_eaddrinuse() -> int: return 98
+func errno_econnrefused() -> int: return 111
+func errno_etimedout() -> int: return 110
+
+` The symbolic name ("ENOENT") or "EUNKNOWN".
+func errno_name(int(e)) -> str:
+    if e == 1: return "EPERM"
+    if e == 2: return "ENOENT"
+    if e == 3: return "ESRCH"
+    if e == 4: return "EINTR"
+    if e == 5: return "EIO"
+    if e == 6: return "ENXIO"
+    if e == 7: return "E2BIG"
+    if e == 8: return "ENOEXEC"
+    if e == 9: return "EBADF"
+    if e == 10: return "ECHILD"
+    if e == 11: return "EAGAIN"
+    if e == 12: return "ENOMEM"
+    if e == 13: return "EACCES"
+    if e == 14: return "EFAULT"
+    if e == 16: return "EBUSY"
+    if e == 17: return "EEXIST"
+    if e == 18: return "EXDEV"
+    if e == 19: return "ENODEV"
+    if e == 20: return "ENOTDIR"
+    if e == 21: return "EISDIR"
+    if e == 22: return "EINVAL"
+    if e == 23: return "ENFILE"
+    if e == 24: return "EMFILE"
+    if e == 25: return "ENOTTY"
+    if e == 27: return "EFBIG"
+    if e == 28: return "ENOSPC"
+    if e == 29: return "ESPIPE"
+    if e == 30: return "EROFS"
+    if e == 32: return "EPIPE"
+    if e == 33: return "EDOM"
+    if e == 34: return "ERANGE"
+    if e == 36: return "ENAMETOOLONG"
+    if e == 38: return "ENOSYS"
+    if e == 39: return "ENOTEMPTY"
+    if e == 40: return "ELOOP"
+    if e == 98: return "EADDRINUSE"
+    if e == 99: return "EADDRNOTAVAIL"
+    if e == 110: return "ETIMEDOUT"
+    if e == 111: return "ECONNREFUSED"
+    return "EUNKNOWN"
+
+` The strerror text ("No such file or directory") or "Unknown error".
+func errno_str(int(e)) -> str:
+    if e == 0: return "Success"
+    if e == 1: return "Operation not permitted"
+    if e == 2: return "No such file or directory"
+    if e == 3: return "No such process"
+    if e == 4: return "Interrupted system call"
+    if e == 5: return "Input/output error"
+    if e == 6: return "No such device or address"
+    if e == 7: return "Argument list too long"
+    if e == 8: return "Exec format error"
+    if e == 9: return "Bad file descriptor"
+    if e == 10: return "No child processes"
+    if e == 11: return "Resource temporarily unavailable"
+    if e == 12: return "Cannot allocate memory"
+    if e == 13: return "Permission denied"
+    if e == 14: return "Bad address"
+    if e == 16: return "Device or resource busy"
+    if e == 17: return "File exists"
+    if e == 18: return "Invalid cross-device link"
+    if e == 19: return "No such device"
+    if e == 20: return "Not a directory"
+    if e == 21: return "Is a directory"
+    if e == 22: return "Invalid argument"
+    if e == 23: return "Too many open files in system"
+    if e == 24: return "Too many open files"
+    if e == 25: return "Inappropriate ioctl for device"
+    if e == 27: return "File too large"
+    if e == 28: return "No space left on device"
+    if e == 29: return "Illegal seek"
+    if e == 30: return "Read-only file system"
+    if e == 32: return "Broken pipe"
+    if e == 33: return "Numerical argument out of domain"
+    if e == 34: return "Numerical result out of range"
+    if e == 36: return "File name too long"
+    if e == 38: return "Function not implemented"
+    if e == 39: return "Directory not empty"
+    if e == 40: return "Too many levels of symbolic links"
+    if e == 98: return "Address already in use"
+    if e == 99: return "Cannot assign requested address"
+    if e == 110: return "Connection timed out"
+    if e == 111: return "Connection refused"
+    return "Unknown error"
+
+` "ENOENT (2): No such file or directory"
+func errno_describe(int(e)) -> str:
+    return errno_name(e) + " (" + str(e) + "): " + errno_str(e)

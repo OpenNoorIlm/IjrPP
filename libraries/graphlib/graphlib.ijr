@@ -1,0 +1,92 @@
+` ijr::graphlib - topological sorting of dependency graphs (ported from
+` Python 3.14's graphlib).  GraphlibTopo mirrors TopologicalSorter: add()
+` nodes with their predecessors, then either static_order() or the
+` incremental prepare() / get_ready() / done() / is_active() protocol.
+` A cycle sets error and leaves the nodes involved out of the order.
+` Names carry a graphlib_ prefix because imported modules share one namespace.
+
+func graphlib_index(array[str](xs), str(v)) -> int:
+    for (int k = 0; k < xs.size(); k++):
+        if xs[k] == v: return k
+    return -1
+
+class GraphlibTopo():
+    Public array[str] nodes
+    Public array[array[str]] preds
+    Public array[int] indegree
+    Public array[str] ready
+    Public array[str] order
+    Public str error = ""
+
+    Public func index(child: self, str(v)) -> int:
+        return graphlib_index(self.nodes, v)
+
+    ` Ensure node exists and return its index.
+    Public func ensure(child: self, str(v)) -> int:
+        int at = self.index(v)
+        if at >= 0: return at
+        self.nodes.push_back(v)
+        array[str] empty
+        self.preds.push_back(empty)
+        return self.nodes.size() - 1
+
+    ` Add node with the given predecessors (all of them become nodes).
+    Public func add(child: self, str(node), array[str](deps)) -> nothing:
+        int at = self.ensure(node)
+        for d in deps:
+            if graphlib_index(self.preds[at], d) >= 0: continue
+            self.ensure(d)
+            self.preds[at].push_back(d)
+
+    ` add() with a single predecessor.
+    Public func add_one(child: self, str(node), str(dep)) -> nothing:
+        array[str] ds = [dep]
+        self.add(node, ds)
+
+    ` Compute indegrees and the initial ready set.
+    Public func prepare(child: self) -> nothing:
+        self.error = ""
+        self.order.resize(0)
+        self.ready.resize(0)
+        self.indegree.resize(0)
+        for (int k = 0; k < self.nodes.size(); k++):
+            self.indegree.push_back(self.preds[k].size())
+        for (int k = 0; k < self.nodes.size(); k++):
+            if self.indegree[k] == 0:
+                self.ready.push_back(self.nodes[k])
+
+    Public func is_active(child: self) -> bool:
+        return self.ready.size() > 0
+
+    ` Nodes that are ready now; they move to the processing set.
+    Public func get_ready(child: self) -> array[str]:
+        array[str] r = self.ready
+        self.ready.resize(0)
+        return r
+
+    ` Mark nodes finished, releasing their successors.
+    Public func done(child: self, array[str](finished)) -> nothing:
+        for f in finished:
+            for (int k = 0; k < self.nodes.size(); k++):
+                if self.preds[k].size() == 0: continue
+                int pi = graphlib_index(self.preds[k], f)
+                if pi < 0: continue
+                for (int m = pi; m + 1 < self.preds[k].size(); m++):
+                    self.preds[k][m] = self.preds[k][m + 1]
+                self.preds[k].pop_back()
+                self.indegree[k] = self.indegree[k] - 1
+                if self.indegree[k] == 0:
+                    self.ready.push_back(self.nodes[k])
+
+    ` The full order in one call; on a cycle error is set and the order is
+    ` the part that could be sorted.
+    Public func static_order(child: self) -> array[str]:
+        self.prepare()
+        while self.is_active():
+            array[str] now = self.get_ready()
+            for n in now:
+                self.order.push_back(n)
+            self.done(now)
+        if self.order.size() != self.nodes.size():
+            self.error = "cycle detected"
+        return self.order

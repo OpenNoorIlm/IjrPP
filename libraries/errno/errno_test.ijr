@@ -1,0 +1,14 @@
+import ijr::errno
+
+func main() -> int:
+    if errno_enoent() != 2 or errno_eacces() != 13: return 1
+    if errno_eexist() != 17 or errno_einval() != 22: return 2
+    if errno_econnrefused() != 111: return 3
+    if errno_name(2) != "ENOENT" or errno_name(13) != "EACCES": return 4
+    if errno_name(9999) != "EUNKNOWN": return 5
+    if errno_str(2) != "No such file or directory": return 6
+    if errno_str(0) != "Success": return 7
+    if errno_str(9999) != "Unknown error": return 8
+    if errno_describe(2) != "ENOENT (2): No such file or directory": return 9
+    if errno_ewouldblock() != errno_eagain(): return 10
+    return 0

@@ -1,0 +1,58 @@
+import ijr::queue
+
+func main() -> int:
+    FifoQueue[int] q
+    q.put(1)
+    q.put(2)
+    q.put(3)
+    if q.size() != 3: return 1
+    if q.peek() != 1: return 2
+    if q.get() != 1 or q.get() != 2: return 3
+    if q.size() != 1: return 4
+    q.put(4)
+    if q.get() != 3 or q.get() != 4: return 5
+    if not q.empty(): return 6
+    if q.get() != 0: return 7
+
+    ` the head index is compacted for long-lived queues
+    FifoQueue[int] big
+    for (int k = 0; k < 200; k++):
+        big.put(k)
+    for (int k = 0; k < 150; k++):
+        if big.get() != k: return 8
+    if big.size() != 50: return 9
+    if big.peek() != 150: return 10
+
+    LifoQueue[str] st
+    st.put("a")
+    st.put("b")
+    if st.peek() != "b": return 11
+    if st.get() != "b" or st.get() != "a": return 12
+    if not st.empty(): return 13
+
+    PriorityQueue[str] pq
+    pq.put("low", 10)
+    pq.put("high", 1)
+    pq.put("mid", 5)
+    pq.put("high2", 1)
+    if pq.size() != 4: return 14
+    if pq.peek() != "high": return 15
+    if pq.peek_priority() != 1: return 16
+    str a = pq.get()
+    str b = pq.get()
+    if a != "high" or b != "high2": return 17
+    if pq.get() != "mid": return 18
+    if pq.get() != "low": return 19
+    if not pq.empty(): return 20
+
+    ` heap ordering across many pushes
+    PriorityQueue[int] nums
+    array[int] order = [7, 3, 9, 1, 5, 8, 2, 6, 4, 0]
+    for x in order:
+        nums.put(x, x)
+    int prev = -1
+    while not nums.empty():
+        int v = nums.get()
+        if v < prev: return 21
+        prev = v
+    return 0

@@ -1,0 +1,108 @@
+` ijr::getopt - C-style command line parsing (ported from Python 3.14's
+` getopt).  Short options: "ab:c" ('b' takes a value).  Long options:
+` ["help", "output="] ('=' means it takes a value).
+` Names carry a getopt_ prefix (class GetoptResult) because imported modules
+` share one namespace.
+
+class GetoptResult():
+    Public array[array[str]] opts   ` [option, value] pairs
+    Public array[str] rest         ` non-option arguments
+    Public str error = ""
+
+func getopt_short_takes_arg(str(shortopts), str(c)) -> bool:
+    int at = shortopts.find(c, 0)
+    if at < 0: return false
+    if at + 1 >= shortopts.size(): return false
+    return shortopts.substr(at + 1, 1) == ":"
+
+func getopt_long_spec(array[str](longopts), str(name)) -> str:
+    for spec in longopts:
+        str bare = spec
+        if spec.size() > 0 and spec.substr(spec.size() - 1, 1) == "=":
+            bare = spec.substr(0, spec.size() - 1)
+        if bare == name: return spec
+    return ""
+
+` Parse args.  On error result.error is set and parsing stops.
+func getopt_get(array[str](args), str(shortopts), array[str](longopts)) -> GetoptResult:
+    GetoptResult res
+    int k = 0
+    while k < args.size():
+        str a = args[k]
+        k = k + 1
+        if a == "--":
+            while k < args.size():
+                res.rest.push_back(args[k])
+                k = k + 1
+            break
+        if a.size() >= 2 and a.substr(0, 2) == "--":
+            str body = a.substr(2)
+            str name = body
+            str value = ""
+            bool has_value = false
+            int eq = body.find("=", 0)
+            if eq >= 0:
+                name = body.substr(0, eq)
+                value = body.substr(eq + 1)
+                has_value = true
+            str spec = getopt_long_spec(longopts, name)
+            if spec.size() == 0:
+                res.error = "option --" + name + " not recognized"
+                return res
+            bool wants = spec.size() > 0 and spec.substr(spec.size() - 1, 1) == "="
+            if wants:
+                if not has_value:
+                    if k < args.size():
+                        value = args[k]
+                        k = k + 1
+                    else:
+                        res.error = "option --" + name + " requires argument"
+                        return res
+                array[str] pair = ["--" + name, value]
+                res.opts.push_back(pair)
+            else:
+                if has_value:
+                    res.error = "option --" + name + " must not have an argument"
+                    return res
+                array[str] pair = ["--" + name, ""]
+                res.opts.push_back(pair)
+        else if a.size() >= 2 and a.substr(0, 1) == "-":
+            int j = 1
+            bool stop = false
+            while j < a.size() and not stop:
+                str c = a.substr(j, 1)
+                if shortopts.find(c, 0) == -1:
+                    res.error = "option -" + c + " not recognized"
+                    return res
+                if getopt_short_takes_arg(shortopts, c):
+                    str value = ""
+                    if j + 1 < a.size():
+                        value = a.substr(j + 1)
+                    else if k < args.size():
+                        value = args[k]
+                        k = k + 1
+                    else:
+                        res.error = "option -" + c + " requires argument"
+                        return res
+                    array[str] pair = ["-" + c, value]
+                    res.opts.push_back(pair)
+                    stop = true
+                else:
+                    array[str] pair = ["-" + c, ""]
+                    res.opts.push_back(pair)
+                j = j + 1
+        else:
+            res.rest.push_back(a)
+    return res
+
+` Value of an option in the result, or fallback.
+func getopt_value(GetoptResult(res), str(name), str(fallback = "")) -> str:
+    for pair in res.opts:
+        if pair[0] == name: return pair[1]
+    return fallback
+
+` True when the flag appeared.
+func getopt_has(GetoptResult(res), str(name)) -> bool:
+    for pair in res.opts:
+        if pair[0] == name: return true
+    return false

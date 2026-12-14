@@ -15,6 +15,6 @@ func main() -> int:
     if day_name(0) != "Monday": return 11
     if month_abbr(12) != "Dec": return 12
     str grid = month(2026, 12)
-    if grid.find("December 2026") < 0: return 13
+    if grid.find("December 2026") == -1: return 13
     printl("calendar ok")
     return 0

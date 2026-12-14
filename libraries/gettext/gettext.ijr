@@ -1,0 +1,112 @@
+` ijr::gettext - GNU gettext .mo catalogs (ported from Python 3.14's
+` gettext).  Load a compiled catalog from its bytes (read the file yourself),
+` then translate msgids, with plural forms and context (msgctxt) support.
+` Metadata entries ("") give the header (charset, plural formula count).
+` Names carry a gettext_ prefix (class Gettext) because imported modules
+` share one namespace.
+
+` Read a little-endian 32-bit word from raw bytes.
+func gettext_word(str(raw), int(off), bool(big)) -> int:
+    if off + 3 >= raw.size(): return 0
+    int b0 = raw[off] & 255
+    int b1 = raw[off + 1] & 255
+    int b2 = raw[off + 2] & 255
+    int b3 = raw[off + 3] & 255
+    if big:
+        return (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+    return b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+
+class Gettext():
+    Public array[str] ids
+    Public array[str] strs
+    Public bool big_endian = false
+    Public bool loaded = false
+    Public str error = ""
+
+    ` Parse a .mo image.  Returns false on a bad magic.
+    Public func load(child: self, str(raw)) -> bool:
+        self.ids.resize(0)
+        self.strs.resize(0)
+        self.error = ""
+        if raw.size() < 20:
+            self.error = "catalog too short"
+            return false
+        int magic = gettext_word(raw, 0, false)
+        self.big_endian = false
+        if magic == -569244523:
+            self.big_endian = true
+        else if magic != -1795814178:
+            self.error = "bad magic"
+            return false
+        int count = gettext_word(raw, 8, self.big_endian)
+        int orig_off = gettext_word(raw, 12, self.big_endian)
+        int trans_off = gettext_word(raw, 16, self.big_endian)
+        for (int k = 0; k < count; k++):
+            int id_len = gettext_word(raw, orig_off + k * 8, self.big_endian)
+            int id_off = gettext_word(raw, orig_off + k * 8 + 4, self.big_endian)
+            int tr_len = gettext_word(raw, trans_off + k * 8, self.big_endian)
+            int tr_off = gettext_word(raw, trans_off + k * 8 + 4, self.big_endian)
+            str id = ""
+            for (int n = 0; n < id_len and id_off + n < raw.size(); n++):
+                int c = raw[id_off + n] & 255
+                if not (c == 0 and n == id_len - 1): id.push_back(c)
+            str tr = ""
+            for (int n = 0; n < tr_len and tr_off + n < raw.size(); n++):
+                int c = raw[tr_off + n] & 255
+                if not (c == 0 and n == tr_len - 1): tr.push_back(c)
+            self.ids.push_back(id)
+            self.strs.push_back(tr)
+        self.loaded = true
+        return true
+
+    Public func index_of(child: self, str(msgid)) -> int:
+        for (int k = 0; k < self.ids.size(); k++):
+            if self.ids[k] == msgid: return k
+        return -1
+
+    ` Translation of msgid (msgid itself when missing).
+    Public func gettext(child: self, str(msgid)) -> str:
+        int at = self.index_of(msgid)
+        if at < 0: return msgid
+        if self.strs[at].size() == 0: return msgid
+        return self.strs[at]
+
+    ` Translation with a context ("ctx" + char 4 + msgid is the catalog key).
+    Public func pgettext(child: self, str(context), str(msgid)) -> str:
+        str key = context + "\u0004" + msgid
+        int at = self.index_of(key)
+        if at < 0: return msgid
+        return self.strs[at]
+
+    ` Plural form: the catalog entry holds singular \0 plural \0 forms...
+    Public func ngettext(child: self, str(singular), str(plural), int(n)) -> str:
+        str lookup = singular
+        lookup.push_back(0)
+        lookup = lookup + plural
+        int at = self.index_of(lookup)
+        if at < 0:
+            return n == 1 ? singular : plural
+        array[str] forms
+        str cur = ""
+        str tr = self.strs[at]
+        for (int k = 0; k < tr.size(); k++):
+            int c = tr[k] & 255
+            if c == 0:
+                forms.push_back(cur)
+                cur = ""
+            else:
+                cur.push_back(c)
+        forms.push_back(cur)
+        int idx = 0
+        if forms.size() > 1:
+            idx = n == 1 ? 0 : 1
+        if forms.size() > 2:
+            idx = n % forms.size()
+        if idx >= forms.size(): idx = 0
+        return forms[idx]
+
+    ` The header entry (msgid "") if present.
+    Public func header(child: self) -> str:
+        int at = self.index_of("")
+        if at < 0: return ""
+        return self.strs[at]

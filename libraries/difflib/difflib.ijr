@@ -1,0 +1,402 @@
+` ijr::difflib - sequence matching and text diffs (ported from Python 3.14's
+` difflib).  Sequences are array[str] (lines, words, or single characters).
+` DifflibSeqMatcher mirrors SequenceMatcher; unified_diff/ndiff produce the
+` familiar patch text.  Autojunk and the fancy intraline "? " hints are not
+` implemented.
+` Names carry a difflib_ prefix (classes Difflib*) because imported modules
+` share one namespace.
+
+` One opcode: (tag, i1, i2, j1, j2) with tag equal/replace/delete/insert.
+class DifflibOp():
+    Public str tag = ""
+    Public int i1 = 0
+    Public int i2 = 0
+    Public int j1 = 0
+    Public int j2 = 0
+
+` A tiny int -> int hash map (parallel arrays) used by the matcher.
+class DifflibIntMap():
+    Public array[int] keys
+    Public array[int] vals
+
+    Public func find(child: self, int(k)) -> int:
+        for (int n = 0; n < self.keys.size(); n++):
+            if self.keys[n] == k: return n
+        return -1
+
+    Public func get(child: self, int(k), int(dflt)) -> int:
+        int at = self.find(k)
+        if at < 0: return dflt
+        return self.vals[at]
+
+    Public func put(child: self, int(k), int(v)) -> nothing:
+        int at = self.find(k)
+        if at >= 0:
+            self.vals[at] = v
+            return
+        self.keys.push_back(k)
+        self.vals.push_back(v)
+
+` Sequence matcher over two array[str] sequences.
+class DifflibSeqMatcher():
+    Public array[str] a
+    Public array[str] b
+    Public array[str] bkeys
+    Public array[array[int]] bpos
+    Public int autojunk_cut = 0
+
+    Public func set_seq1(child: self, array[str](x)) -> nothing:
+        self.a = x
+
+    Public func set_seq2(child: self, array[str](x)) -> nothing:
+        self.b = x
+        self.chain_b()
+
+    Public func set_seqs(child: self, array[str](x), array[str](y)) -> nothing:
+        self.a = x
+        self.b = y
+        self.chain_b()
+
+    ` Index lists for every element of b.
+    Public func chain_b(child: self) -> nothing:
+        self.bkeys.resize(0)
+        self.bpos.resize(0)
+        for (int k = 0; k < self.b.size(); k++):
+            int at = -1
+            for (int n = 0; n < self.bkeys.size(); n++):
+                if self.bkeys[n] == self.b[k]:
+                    at = n
+                    break
+            if at < 0:
+                self.bkeys.push_back(self.b[k])
+                array[int] fresh
+                self.bpos.push_back(fresh)
+                at = self.bkeys.size() - 1
+            self.bpos[at].push_back(k)
+
+    ` Positions of element x in b.
+    Public func positions(child: self, str(x)) -> array[int]:
+        for (int n = 0; n < self.bkeys.size(); n++):
+            if self.bkeys[n] == x: return self.bpos[n]
+        array[int] empty
+        return empty
+
+    ` Longest matching block inside a[alo:ahi] and b[blo:bhi]:
+    ` [i, j, size].
+    Public func longest_match(child: self, int(alo), int(ahi), int(blo), int(bhi)) -> array[int]:
+        int besti = alo
+        int bestj = blo
+        int bestsize = 0
+        DifflibIntMap prev
+        for (int i = alo; i < ahi; i++):
+            DifflibIntMap cur
+            array[int] js = self.positions(self.a[i])
+            for j in js:
+                if j < blo: continue
+                if j >= bhi: break
+                int k = prev.get(j - 1, 0) + 1
+                cur.put(j, k)
+                if k > bestsize:
+                    besti = i - k + 1
+                    bestj = j - k + 1
+                    bestsize = k
+            prev = cur
+        return [besti, bestj, bestsize]
+
+    ` Matching blocks [i, j, size], sorted, ending with a zero-size block.
+    Public func matching_blocks(child: self) -> array[array[int]]:
+        array[array[int]] found
+        array[array[int]] queue
+        array[int] whole = [0, self.a.size(), 0, self.b.size()]
+        queue.push_back(whole)
+        while queue.size() > 0:
+            array[int] q = queue[queue.size() - 1]
+            queue.pop_back()
+            int alo = q[0]
+            int ahi = q[1]
+            int blo = q[2]
+            int bhi = q[3]
+            array[int] m = self.longest_match(alo, ahi, blo, bhi)
+            int i = m[0]
+            int j = m[1]
+            int k = m[2]
+            if k > 0:
+                array[int] hit = [i, j, k]
+                found.push_back(hit)
+                if alo < i and blo < j:
+                    array[int] left = [alo, i, blo, j]
+                    queue.push_back(left)
+                if i + k < ahi and j + k < bhi:
+                    array[int] right = [i + k, ahi, j + k, bhi]
+                    queue.push_back(right)
+        array[int] tail = [self.a.size(), self.b.size(), 0]
+        found.push_back(tail)
+        ` insertion sort by i then j
+        for (int p = 1; p < found.size(); p++):
+            array[int] cur = found[p]
+            int q = p - 1
+            while q >= 0 and (found[q][0] > cur[0] or (found[q][0] == cur[0] and found[q][1] > cur[1])):
+                found[q + 1] = found[q]
+                q = q - 1
+            found[q + 1] = cur
+        ` merge adjacent blocks
+        array[array[int]] merged
+        for blk in found:
+            if merged.size() > 0:
+                array[int] last = merged[merged.size() - 1]
+                if last[0] + last[2] == blk[0] and last[1] + last[2] == blk[1]:
+                    merged[merged.size() - 1][2] = last[2] + blk[2]
+                    continue
+            merged.push_back(blk)
+        return merged
+
+    ` Similarity in [0, 1]: 2 * matched / (len(a) + len(b)).
+    Public func ratio(child: self) -> double:
+        int total = self.a.size() + self.b.size()
+        if total == 0: return 1.0
+        int m = 0
+        for blk in self.matching_blocks():
+            m = m + blk[2]
+        return 2.0 * float(m) / float(total)
+
+    ` Upper bound on ratio using element counts.
+    Public func quick_ratio(child: self) -> double:
+        int total = self.a.size() + self.b.size()
+        if total == 0: return 1.0
+        int common = 0
+        for (int n = 0; n < self.bkeys.size(); n++):
+            int in_a = 0
+            for x in self.a:
+                if x == self.bkeys[n]:
+                    in_a = in_a + 1
+            int in_b = self.bpos[n].size()
+            common = common + (in_a < in_b ? in_a : in_b)
+        return 2.0 * float(common) / float(total)
+
+    ` Opcodes covering the whole sequences.
+    Public func get_opcodes(child: self) -> array[DifflibOp]:
+        array[DifflibOp] ops
+        int i = 0
+        int j = 0
+        for blk in self.matching_blocks():
+            int ai = blk[0]
+            int bj = blk[1]
+            int size = blk[2]
+            str tag = ""
+            if i < ai and j < bj:
+                tag = "replace"
+            else if i < ai:
+                tag = "delete"
+            else if j < bj:
+                tag = "insert"
+            if tag.size() > 0:
+                DifflibOp op
+                op.tag = tag
+                op.i1 = i
+                op.i2 = ai
+                op.j1 = j
+                op.j2 = bj
+                ops.push_back(op)
+            if size > 0:
+                DifflibOp op
+                op.tag = "equal"
+                op.i1 = ai
+                op.i2 = ai + size
+                op.j1 = bj
+                op.j2 = bj + size
+                ops.push_back(op)
+            i = ai + size
+            j = bj + size
+        return ops
+
+` ---- text diffs ----
+
+` Split a text into lines without their line breaks.
+func difflib_splitlines(str(s)) -> array[str]:
+    array[str] r
+    str cur = ""
+    for (int k = 0; k < s.size(); k++):
+        int c = s[k]
+        if c == 10:
+            r.push_back(cur)
+            cur = ""
+        else if c != 13:
+            cur.push_back(c)
+    if cur.size() > 0:
+        r.push_back(cur)
+    return r
+
+` Join lines with "\n" (and a trailing newline when the input had one).
+func difflib_joinlines(array[str](xs)) -> str:
+    str r = ""
+    for (int k = 0; k < xs.size(); k++):
+        if k > 0: r = r + "\n"
+        r = r + xs[k]
+    return r
+
+` One flat diff line: prefix (" ", "-", "+"), text, and the a/b cursors
+` before it.
+class DifflibLine():
+    Public str prefix = " "
+    Public str text = ""
+    Public int a_before = 0
+    Public int b_before = 0
+
+` Flatten opcodes into prefixed lines with cursor bookkeeping.
+func difflib_flatten(array[DifflibOp](ops)) -> array[DifflibLine]:
+    array[DifflibLine] r
+    for op in ops:
+        if op.tag == "equal":
+            for (int k = op.i1; k < op.i2; k++):
+                DifflibLine ln
+                ln.prefix = " "
+                ln.text = ""
+                ` text is filled by the caller through the line index
+                ln.a_before = k
+                ln.b_before = op.j1 + (k - op.i1)
+                r.push_back(ln)
+        else if op.tag == "delete":
+            for (int k = op.i1; k < op.i2; k++):
+                DifflibLine ln
+                ln.prefix = "-"
+                ln.a_before = k
+                ln.b_before = op.j1
+                r.push_back(ln)
+        else if op.tag == "insert":
+            for (int k = op.j1; k < op.j2; k++):
+                DifflibLine ln
+                ln.prefix = "+"
+                ln.a_before = op.i1
+                ln.b_before = k
+                r.push_back(ln)
+        else:
+            for (int k = op.i1; k < op.i2; k++):
+                DifflibLine ln
+                ln.prefix = "-"
+                ln.a_before = k
+                ln.b_before = op.j1
+                r.push_back(ln)
+            for (int k = op.j1; k < op.j2; k++):
+                DifflibLine ln
+                ln.prefix = "+"
+                ln.a_before = op.i2
+                ln.b_before = k
+                r.push_back(ln)
+    return r
+
+` A unified diff of two line arrays as lines (no trailing newline).
+func difflib_unified_diff(array[str](a), array[str](b), str(fromfile), str(tofile), int(context = 3)) -> array[str]:
+    DifflibSeqMatcher sm
+    sm.set_seqs(a, b)
+    array[DifflibOp] ops = sm.get_opcodes()
+    array[DifflibLine] flat = difflib_flatten(ops)
+    ` fill the text of each flat line
+    for (int k = 0; k < flat.size(); k++):
+        if flat[k].prefix == "+":
+            flat[k].text = b[flat[k].b_before]
+        else:
+            flat[k].text = a[flat[k].a_before]
+    array[str] res
+    res.push_back("--- " + fromfile)
+    res.push_back("+++ " + tofile)
+    ` hunk boundaries: changed lines plus context
+    array[int] changed
+    for (int k = 0; k < flat.size(); k++):
+        if flat[k].prefix != " ":
+            changed.push_back(k)
+    if changed.size() == 0:
+        return res
+    ` group changed indexes whose gap is at most 2*context
+    array[array[int]] hunks
+    array[int] cur = [changed[0], changed[0]]
+    for (int n = 1; n < changed.size(); n++):
+        if changed[n] - cur[1] <= 2 * context + 1:
+            cur[1] = changed[n]
+        else:
+            hunks.push_back(cur)
+            cur = [changed[n], changed[n]]
+    hunks.push_back(cur)
+    for h in hunks:
+        int start = h[0] - context
+        if start < 0: start = 0
+        int end = h[1] + context + 1
+        if end > flat.size(): end = flat.size()
+        int a1 = flat[start].a_before
+        int b1 = flat[start].b_before
+        int acount = 0
+        int bcount = 0
+        for (int k = start; k < end; k++):
+            if flat[k].prefix != "+": acount = acount + 1
+            if flat[k].prefix != "-": bcount = bcount + 1
+        str head = "@@ -"
+        if acount == 0:
+            head = head + str(a1) + ",0"
+        else if acount == 1:
+            head = head + str(a1 + 1)
+        else:
+            head = head + str(a1 + 1) + "," + str(acount)
+        head = head + " +"
+        if bcount == 0:
+            head = head + str(b1) + ",0"
+        else if bcount == 1:
+            head = head + str(b1 + 1)
+        else:
+            head = head + str(b1 + 1) + "," + str(bcount)
+        head = head + " @@"
+        res.push_back(head)
+        for (int k = start; k < end; k++):
+            res.push_back(flat[k].prefix + flat[k].text)
+    return res
+
+` A side-by-side style diff: "  " unchanged, "- " removed, "+ " added.
+func difflib_ndiff(array[str](a), array[str](b)) -> array[str]:
+    DifflibSeqMatcher sm
+    sm.set_seqs(a, b)
+    array[str] res
+    for op in sm.get_opcodes():
+        if op.tag == "equal":
+            for (int k = op.i1; k < op.i2; k++):
+                res.push_back("  " + a[k])
+        else if op.tag == "delete":
+            for (int k = op.i1; k < op.i2; k++):
+                res.push_back("- " + a[k])
+        else if op.tag == "insert":
+            for (int k = op.j1; k < op.j2; k++):
+                res.push_back("+ " + b[k])
+        else:
+            for (int k = op.i1; k < op.i2; k++):
+                res.push_back("- " + a[k])
+            for (int k = op.j1; k < op.j2; k++):
+                res.push_back("+ " + b[k])
+    return res
+
+` The n closest strings in possibilities to word (ratio >= cutoff), best first.
+func difflib_get_close_matches(str(word), array[str](possibilities), int(n = 3), double(cutoff = 0.6)) -> array[str]:
+    array[str] words
+    array[double] scores
+    for w in possibilities:
+        DifflibSeqMatcher sm
+        array[str] ca
+        array[str] cb
+        for (int k = 0; k < word.size(); k++):
+            ca.push_back(word.substr(k, 1))
+        for (int k = 0; k < w.size(); k++):
+            cb.push_back(w.substr(k, 1))
+        sm.set_seqs(ca, cb)
+        double sc = sm.ratio()
+        if sc < cutoff: continue
+        words.push_back(w)
+        scores.push_back(sc)
+        int at = words.size() - 1
+        while at > 0 and scores[at - 1] < sc:
+            str tw = words[at - 1]
+            double ts = scores[at - 1]
+            words[at - 1] = words[at]
+            scores[at - 1] = scores[at]
+            words[at] = tw
+            scores[at] = ts
+            at = at - 1
+    array[str] r
+    for (int k = 0; k < words.size() and k < n; k++):
+        r.push_back(words[k])
+    return r

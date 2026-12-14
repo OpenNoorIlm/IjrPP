@@ -1,0 +1,166 @@
+` ijr::functools - higher-order helpers (ported from Python 3.14's functools).
+` Ijr++ lambdas capture by reference in C++, so functools cannot return a
+` new function that closes over its arguments (no partial/compose here);
+` what it can do is consume functions: folds, maps, filters and caches.
+` Pass a typed func variable or a named function - a bare lambda is a C++
+` generic lambda and does not deduce against func(T) parameters.
+` Names carry an ft_ prefix because imported modules share one namespace.
+
+` Left fold: (((x0 op x1) op x2) ...).  Empty input returns the default T.
+temp@type[T] func ft_reduce(array[T](xs), func(T, T) -> T(f)) -> T:
+    T acc
+    if xs.size() == 0: return acc
+    acc = xs[0]
+    for (int k = 1; k < xs.size(); k++):
+        acc = f(acc, xs[k])
+    return acc
+
+` Left fold with an explicit initial value.
+temp@type[T] func ft_reduce_init(T(init), array[T](xs), func(T, T) -> T(f)) -> T:
+    T acc = init
+    for x in xs:
+        acc = f(acc, x)
+    return acc
+
+` Stable insertion sort using a three-way comparator (<0, 0, >0).
+temp@type[T] func ft_sorted_cmp(array[T](xs), func(T, T) -> int(cmp)) -> array[T]:
+    array[T] r
+    for x in xs:
+        r.push_back(x)
+        int at = r.size() - 1
+        while at > 0 and cmp(r[at - 1], x) > 0:
+            r[at] = r[at - 1]
+            at = at - 1
+        r[at] = x
+    return r
+
+` Stable insertion sort by an int key.
+temp@type[T] func ft_sorted_key(array[T](xs), func(T) -> int(key)) -> array[T]:
+    array[T] r
+    for x in xs:
+        int kx = key(x)
+        r.push_back(x)
+        int at = r.size() - 1
+        while at > 0 and key(r[at - 1]) > kx:
+            r[at] = r[at - 1]
+            at = at - 1
+        r[at] = x
+    return r
+
+` Map over ints.
+func ft_map_int(array[int](xs), func(int) -> int(f)) -> array[int]:
+    array[int] r
+    for x in xs:
+        r.push_back(f(x))
+    return r
+
+` Map over strings.
+func ft_map_str(array[str](xs), func(str) -> str(f)) -> array[str]:
+    array[str] r
+    for x in xs:
+        r.push_back(f(x))
+    return r
+
+` Keep ints where pred is true.
+func ft_filter_int(array[int](xs), func(int) -> bool(pred)) -> array[int]:
+    array[int] r
+    for x in xs:
+        if pred(x):
+            r.push_back(x)
+    return r
+
+` Keep strings where pred is true.
+func ft_filter_str(array[str](xs), func(str) -> bool(pred)) -> array[str]:
+    array[str] r
+    for x in xs:
+        if pred(x):
+            r.push_back(x)
+    return r
+
+` Largest int in xs (0 when empty).
+func ft_max_int(array[int](xs)) -> int:
+    if xs.size() == 0: return 0
+    int m = xs[0]
+    for x in xs:
+        if x > m: m = x
+    return m
+
+` Smallest int in xs (0 when empty).
+func ft_min_int(array[int](xs)) -> int:
+    if xs.size() == 0: return 0
+    int m = xs[0]
+    for x in xs:
+        if x < m: m = x
+    return m
+
+` True when every int is nonzero.
+func ft_all_int(array[int](xs)) -> bool:
+    for x in xs:
+        if x == 0: return false
+    return true
+
+` True when any int is nonzero.
+func ft_any_int(array[int](xs)) -> bool:
+    for x in xs:
+        if x != 0: return true
+    return false
+
+` Memoizing cache for int -> int functions (the class holds the table so
+` the cache outlives the call).
+class FtCache():
+    Public array[int] keys
+    Public array[int] vals
+
+    Public func find(child: self, int(k)) -> int:
+        for (int n = 0; n < self.keys.size(); n++):
+            if self.keys[n] == k: return n
+        return -1
+
+    ` f(k), computed once per distinct key.
+    Public func compute(child: self, func(int) -> int(f), int(k)) -> int:
+        int at = self.find(k)
+        if at >= 0: return self.vals[at]
+        int v = f(k)
+        self.keys.push_back(k)
+        self.vals.push_back(v)
+        return v
+
+    Public func size(child: self) -> int:
+        return self.keys.size()
+
+` Least-recently-used cache for int -> int functions.
+class FtLru():
+    Public int capacity = 4
+    Public array[int] keys
+    Public array[int] vals
+
+    Public func find(child: self, int(k)) -> int:
+        for (int n = 0; n < self.keys.size(); n++):
+            if self.keys[n] == k: return n
+        return -1
+
+    Public func drop(child: self, int(at)) -> nothing:
+        for (int n = at; n + 1 < self.keys.size(); n++):
+            self.keys[n] = self.keys[n + 1]
+            self.vals[n] = self.vals[n + 1]
+        self.keys.pop_back()
+        self.vals.pop_back()
+
+    ` f(k), evicting the oldest entry when full.
+    Public func compute(child: self, func(int) -> int(f), int(k)) -> int:
+        int at = self.find(k)
+        if at >= 0:
+            int v = self.vals[at]
+            self.drop(at)
+            self.keys.push_back(k)
+            self.vals.push_back(v)
+            return v
+        int nv = f(k)
+        if self.capacity > 0 and self.keys.size() >= self.capacity:
+            self.drop(0)
+        self.keys.push_back(k)
+        self.vals.push_back(nv)
+        return nv
+
+    Public func size(child: self) -> int:
+        return self.keys.size()

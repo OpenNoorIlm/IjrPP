@@ -1,0 +1,256 @@
+` ijr::argparse - command-line option parsing (ported from Python 3.14's
+` argparse).  An Argparse holds an ordered list of ArgparseArg entries; add
+` them with add/add_flag/add_int/add_count/add_append/add_choice/add_positional,
+` then parse(argv) and read the results with get_str/get_int/get_bool/count_of/
+` values_of.  Parsing never exits: it records error (and sets help_requested
+` for -h/--help), so the caller decides what to do.
+` Names carry an argparse_ prefix (classes Argparse*) because imported
+` modules share one namespace.
+
+func argparse_has_choice(array[str](choices), str(v)) -> bool:
+    for c in choices:
+        if c == v: return true
+    return false
+
+func argparse_dest(str(name)) -> str:
+    str s = name
+    while s.size() > 0 and s.substr(0, 1) == "-":
+        s = s.substr(1)
+    str r = ""
+    for (int k = 0; k < s.size(); k++):
+        str c = s.substr(k, 1)
+        if c == "-":
+            r = r + "_"
+        else:
+            r = r + c
+    return r
+
+` argument kinds
+func argparse_store() -> int: return 0
+func argparse_flag() -> int: return 1
+func argparse_int() -> int: return 2
+func argparse_count() -> int: return 3
+func argparse_append() -> int: return 4
+func argparse_positional() -> int: return 5
+func argparse_choice() -> int: return 6
+
+class ArgparseArg():
+    Public str name = ""
+    Public str dest = ""
+    Public str help = ""
+    Public int kind = 0
+    Public str dflt = ""
+    Public int dflt_int = 0
+    Public bool required = false
+    Public array[str] choices
+    Public array[str] values
+    Public int count = 0
+
+    Public func takes_value(child: self) -> bool:
+        return self.kind == 0 or self.kind == 2 or self.kind == 4 or self.kind == 6
+
+    Public func is_positional(child: self) -> bool:
+        return self.kind == 5
+
+    Public func value(child: self) -> str:
+        if self.values.size() == 0: return self.dflt
+        return self.values[self.values.size() - 1]
+
+class Argparse():
+    Public str prog = "program"
+    Public str description = ""
+    Public array[ArgparseArg] args
+    Public array[str] positionals
+    Public str error = ""
+    Public bool help_requested = false
+    Public bool parsed = false
+
+    Public func index_of(child: self, str(name)) -> int:
+        for (int k = 0; k < self.args.size(); k++):
+            if self.args[k].name == name or self.args[k].dest == argparse_dest(name):
+                return k
+        return -1
+
+    ` Register an option taking a string value.
+    Public func add(child: self, str(name), str(help = "")) -> int:
+        ArgparseArg a
+        a.name = name
+        a.dest = argparse_dest(name)
+        a.help = help
+        a.kind = 0
+        self.args.push_back(a)
+        return self.args.size() - 1
+
+    ` Register a true/false flag.
+    Public func add_flag(child: self, str(name), str(help = "")) -> int:
+        int at = self.add(name, help)
+        self.args[at].kind = 1
+        return at
+
+    ` Register an option taking an integer value.
+    Public func add_int(child: self, str(name), str(help = ""), int(dflt = 0)) -> int:
+        int at = self.add(name, help)
+        self.args[at].kind = 2
+        self.args[at].dflt_int = dflt
+        return at
+
+    ` Register a flag that counts how many times it appears (-v -v).
+    Public func add_count(child: self, str(name), str(help = "")) -> int:
+        int at = self.add(name, help)
+        self.args[at].kind = 3
+        return at
+
+    ` Register an option that appends every value it gets.
+    Public func add_append(child: self, str(name), str(help = "")) -> int:
+        int at = self.add(name, help)
+        self.args[at].kind = 4
+        return at
+
+    ` Register an option restricted to one of choices.
+    Public func add_choice(child: self, str(name), array[str](choices), str(help = "")) -> int:
+        int at = self.add(name, help)
+        self.args[at].kind = 6
+        self.args[at].choices = choices
+        return at
+
+    ` Register a positional argument (consumes bare words in order).
+    Public func add_positional(child: self, str(name), str(help = "")) -> int:
+        ArgparseArg a
+        a.name = name
+        a.dest = argparse_dest(name)
+        a.help = help
+        a.kind = 5
+        self.args.push_back(a)
+        return self.args.size() - 1
+
+    Public func warn(child: self, str(msg)) -> nothing:
+        if self.error.size() == 0:
+            self.error = msg
+
+    Public func find_option(child: self, str(name)) -> int:
+        for (int k = 0; k < self.args.size(); k++):
+            if self.args[k].is_positional(): continue
+            if self.args[k].name == name: return k
+        return -1
+
+    ` Parse argv (without the program name).  Returns false on error.
+    Public func parse(child: self, array[str](argv)) -> bool:
+        self.error = ""
+        self.help_requested = false
+        self.parsed = true
+        self.positionals.resize(0)
+        for (int k = 0; k < self.args.size(); k++):
+            self.args[k].values.resize(0)
+            self.args[k].count = 0
+        int pos_at = 0
+        int k = 0
+        while k < argv.size():
+            str tok = argv[k]
+            k = k + 1
+            if tok == "-h" or tok == "--help":
+                self.help_requested = true
+                continue
+            str name = tok
+            str inline_val = ""
+            bool has_inline = false
+            if tok.size() > 2 and tok.substr(0, 2) == "--":
+                int eq = tok.find("=", 0)
+                if eq >= 0:
+                    name = tok.substr(0, eq)
+                    inline_val = tok.substr(eq + 1)
+                    has_inline = true
+            if name.size() > 1 and name.substr(0, 1) == "-":
+                int at = self.find_option(name)
+                if at < 0:
+                    self.warn("unrecognized argument: " + name)
+                    continue
+                ArgparseArg a = self.args[at]
+                if a.kind == 1 or a.kind == 3:
+                    if has_inline:
+                        self.warn(name + " does not take a value")
+                    self.args[at].count = self.args[at].count + 1
+                    continue
+                str val = inline_val
+                if not has_inline:
+                    if k >= argv.size():
+                        self.warn(name + " expects a value")
+                        continue
+                    val = argv[k]
+                    k = k + 1
+                if a.kind == 6 and not argparse_has_choice(a.choices, val):
+                    self.warn(a.name + ": invalid choice: " + val)
+                self.args[at].values.push_back(val)
+                self.args[at].count = self.args[at].count + 1
+            else:
+                self.positionals.push_back(tok)
+                ` fill positional args in declaration order
+                int pcount = 0
+                for (int n = 0; n < self.args.size(); n++):
+                    if self.args[n].is_positional(): pcount = pcount + 1
+                if pos_at < pcount:
+                    int seen = 0
+                    for (int n = 0; n < self.args.size(); n++):
+                        if not self.args[n].is_positional(): continue
+                        if seen == pos_at:
+                            self.args[n].values.push_back(tok)
+                            break
+                        seen = seen + 1
+                    pos_at = pos_at + 1
+        for (int n = 0; n < self.args.size(); n++):
+            if self.args[n].required and self.args[n].count == 0:
+                self.warn("the following argument is required: " + self.args[n].name)
+        return self.error.size() == 0
+
+    Public func get_str(child: self, str(name)) -> str:
+        int at = self.index_of(name)
+        if at < 0: return ""
+        return self.args[at].value()
+
+    Public func get_int(child: self, str(name)) -> int:
+        int at = self.index_of(name)
+        if at < 0: return 0
+        if self.args[at].values.size() == 0: return self.args[at].dflt_int
+        return std::stoi(self.args[at].value())
+
+    Public func get_bool(child: self, str(name)) -> bool:
+        int at = self.index_of(name)
+        if at < 0: return false
+        if self.args[at].kind == 3: return self.args[at].count > 0
+        return self.args[at].count > 0
+
+    Public func count_of(child: self, str(name)) -> int:
+        int at = self.index_of(name)
+        if at < 0: return 0
+        return self.args[at].count
+
+    Public func values_of(child: self, str(name)) -> array[str]:
+        int at = self.index_of(name)
+        if at < 0:
+            array[str] empty
+            return empty
+        return self.args[at].values
+
+    ` "usage: prog [options]" plus the option names.
+    Public func usage(child: self) -> str:
+        str r = "usage: " + self.prog
+        for a in self.args:
+            if a.is_positional():
+                r = r + " " + a.name
+            else:
+                r = r + " [" + a.name + "]"
+        return r
+
+    ` A plain --help text.
+    Public func help_text(child: self) -> str:
+        str r = self.usage() + "\n"
+        if self.description.size() > 0:
+            r = r + "\n" + self.description + "\n"
+        r = r + "\noptions:\n"
+        for a in self.args:
+            str left = "  " + a.name
+            if a.takes_value():
+                left = left + " VALUE"
+            while left.size() < 24:
+                left = left + " "
+            r = r + left + a.help + "\n"
+        return r

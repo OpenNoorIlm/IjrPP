@@ -1,0 +1,94 @@
+` ijr::enum - named integer constants and flag sets (ported from Python 3.14's
+` enum).  Ijr++ has no metaclasses, so instead of a declarative Enum base
+` class there is an Enum registry object (name <-> value) and an EnumSet
+` bitmask for the IntFlag style.
+` Names carry an enum_ prefix because imported modules share one namespace.
+
+` A name/value table; values default to 0, 1, 2, ... in declaration order.
+class Enum():
+    Public array[str] names
+    Public array[int] values
+
+    ` Add a member; the first free value is used when value < 0.
+    Public func add(child: self, str(name), int(value = -1)) -> int:
+        int v = value
+        if v < 0:
+            v = 0
+            if self.values.size() > 0:
+                v = self.values[self.values.size() - 1] + 1
+        self.names.push_back(name)
+        self.values.push_back(v)
+        return v
+
+    Public func size(child: self) -> int:
+        return self.names.size()
+
+    Public func index_of(child: self, str(name)) -> int:
+        for (int k = 0; k < self.names.size(); k++):
+            if self.names[k] == name: return k
+        return -1
+
+    ` Value of a member, or -1 when unknown.
+    Public func value_of(child: self, str(name)) -> int:
+        int at = self.index_of(name)
+        if at < 0: return -1
+        return self.values[at]
+
+    ` Name of the first member with this value, or "" when unknown.
+    Public func name_of(child: self, int(value)) -> str:
+        for (int k = 0; k < self.values.size(); k++):
+            if self.values[k] == value: return self.names[k]
+        return ""
+
+    Public func has_name(child: self, str(name)) -> bool:
+        return self.index_of(name) >= 0
+
+    Public func has_value(child: self, int(value)) -> bool:
+        return self.name_of(value).size() > 0
+
+    ` All names, in declaration order.
+    Public func all_names(child: self) -> array[str]:
+        return self.names
+
+    ` Bitmask with every member's bit set.
+    Public func all_bits(child: self) -> int:
+        int m = 0
+        for v in self.values:
+            m = m | v
+        return m
+
+` A set of enum bits (IntFlag style).
+class EnumSet():
+    Public int mask = 0
+
+    Public func add(child: self, int(flag)) -> nothing:
+        self.mask = self.mask | flag
+
+    Public func discard(child: self, int(flag)) -> nothing:
+        self.mask = self.mask & ~flag
+
+    Public func has(child: self, int(flag)) -> bool:
+        return (self.mask & flag) != 0
+
+    Public func plus(child: self, EnumSet(o)) -> EnumSet:
+        EnumSet r
+        r.mask = self.mask | o.mask
+        return r
+
+    Public func intersect(child: self, EnumSet(o)) -> EnumSet:
+        EnumSet r
+        r.mask = self.mask & o.mask
+        return r
+
+    Public func minus(child: self, EnumSet(o)) -> EnumSet:
+        EnumSet r
+        r.mask = self.mask & ~o.mask
+        return r
+
+    ` Names of the members present in the set.
+    Public func names_of(child: self, Enum(e)) -> array[str]:
+        array[str] r
+        for (int k = 0; k < e.names.size(); k++):
+            if (self.mask & e.values[k]) != 0:
+                r.push_back(e.names[k])
+        return r

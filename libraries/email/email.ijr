@@ -1,0 +1,110 @@
+` ijr::email - address utilities (ported from Python 3.14's email.utils).
+` parseaddr / formataddr / getaddresses / quote / unquote work on RFC 5322
+` address text.  The date functions need a clock and are not ported, nor is
+` the message parser (use ijr::xml or write your own header split).
+` Names carry an email_ prefix because imported modules share one namespace.
+
+` Trim spaces/tabs.
+func email_strip(str(s)) -> str:
+    int a = 0
+    int b = s.size()
+    while a < b and (s[a] == 32 or s[a] == 9): a = a + 1
+    while b > a and (s[b - 1] == 32 or s[b - 1] == 9): b = b - 1
+    return s.substr(a, b - a)
+
+` Escape backslashes and double quotes.
+func email_quote(str(s)) -> str:
+    str r = ""
+    for (int k = 0; k < s.size(); k++):
+        int c = s[k] & 255
+        if c == 92 or c == 34:
+            r = r + "\\"
+        r.push_back(c)
+    return r
+
+` Remove backslash escapes.
+func email_unquote(str(s)) -> str:
+    str r = ""
+    int k = 0
+    while k < s.size():
+        int c = s[k] & 255
+        if c == 92 and k + 1 < s.size():
+            r.push_back(s[k + 1] & 255)
+            k = k + 2
+        else:
+            r.push_back(c)
+            k = k + 1
+    return r
+
+` [realname, address] from "Name <user@host>" (either may be "").
+func email_parseaddr(str(addr)) -> array[str]:
+    str name = ""
+    str address = email_strip(addr)
+    int lt = address.rfind("<")
+    if lt >= 0:
+        int gt = address.find(">", lt)
+        if gt < 0: gt = address.size()
+        name = email_strip(address.substr(0, lt))
+        address = email_strip(address.substr(lt + 1, gt - lt - 1))
+        if name.size() >= 2 and name.substr(0, 1) == "\"" and name.substr(name.size() - 1, 1) == "\"":
+            name = email_unquote(name.substr(1, name.size() - 2))
+        else if name.size() >= 2 and name.substr(0, 1) == "'" and name.substr(name.size() - 1, 1) == "'":
+            name = name.substr(1, name.size() - 2)
+    array[str] r
+    r.push_back(name)
+    r.push_back(address)
+    return r
+
+` "Name <user@host>", quoting the name when it has specials.
+func email_formataddr(array[str](pair)) -> str:
+    if pair.size() < 2: return ""
+    str name = pair[0]
+    str address = pair[1]
+    if name.size() == 0: return address
+    bool special = false
+    for (int k = 0; k < name.size(); k++):
+        int c = name[k] & 255
+        if c == 34 or c == 92: special = true
+        if c == 60 or c == 62 or c == 44 or c == 64: special = true
+    str shown = special ? "\"" + email_quote(name) + "\"" : name
+    return shown + " <" + address + ">"
+
+` Split an address list on commas outside quotes and angle brackets.
+func email_split_list(str(s)) -> array[str]:
+    array[str] r
+    str cur = ""
+    bool in_quote = false
+    int depth = 0
+    for (int k = 0; k < s.size(); k++):
+        int c = s[k] & 255
+        if c == 34 and not in_quote:
+            in_quote = true
+        else if c == 34 and in_quote:
+            in_quote = false
+        else if c == 60 and not in_quote:
+            depth = depth + 1
+        else if c == 62 and not in_quote:
+            depth = depth - 1
+        if c == 44 and not in_quote and depth <= 0:
+            if email_strip(cur).size() > 0: r.push_back(email_strip(cur))
+            cur = ""
+        else:
+            cur.push_back(c)
+    if email_strip(cur).size() > 0: r.push_back(email_strip(cur))
+    return r
+
+` [name, address] pairs from one or more comma-separated address lines.
+func email_getaddresses(array[str](lines)) -> array[array[str]]:
+    array[array[str]] r
+    for line in lines:
+        for piece in email_split_list(line):
+            r.push_back(email_parseaddr(piece))
+    return r
+
+` The bare addresses from a header line.
+func email_addresses(str(line)) -> array[str]:
+    array[str] r
+    array[str] lines = [line]
+    for p in email_getaddresses(lines):
+        if p[1].size() > 0: r.push_back(p[1])
+    return r

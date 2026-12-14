@@ -1,0 +1,22 @@
+import ijr::binascii
+
+func main() -> int:
+    if binascii_hexlify("Hi") != "4869": return 1
+    if binascii_hexlify("") != "": return 2
+    if binascii_unhexlify("4869") != "Hi": return 3
+    if binascii_unhexlify("zz") != "": return 4
+    if not binascii_is_hex("00ff"): return 5
+    if binascii_is_hex("0f0"): return 6
+    if binascii_is_hex("gg"): return 7
+    str enc = binascii_b2a_base64("hello")
+    if enc != "aGVsbG8=\n": return 8
+    if binascii_a2b_base64(enc) != "hello": return 9
+    if binascii_b2a_base64("ab", false) != "YWI=": return 10
+    if binascii_a2b_base64("YQ==") != "a": return 11
+    if binascii_a2b_base64("YWJj") != "abc": return 12
+    ` crc32 of "123456789" is 0xCBF43926 = -873187034 as signed
+    if binascii_crc32("123456789") != -873187034: return 13
+    if binascii_crc32("") != 0: return 14
+    ` crc_hqx("123456789", 0) = 0x31C3
+    if binascii_crc_hqx("123456789", 0) != 12739: return 15
+    return 0

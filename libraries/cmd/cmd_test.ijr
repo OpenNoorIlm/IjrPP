@@ -1,0 +1,31 @@
+import ijr::cmd
+
+func main() -> int:
+    Cmd c
+    int total = 0
+    func(array[str]) -> nothing add_handler = |args| total = total + std::stoi(args[0])
+    func(array[str]) -> nothing noop_handler = |args| total = total
+    c.add_command("add", add_handler, "add a number")
+    c.add_command("noop", noop_handler, "do nothing")
+    if not c.onecmd("add 5"): return 1
+    if total != 5: return 2
+    if not c.onecmd("  add   7  "): return 3
+    if total != 12: return 4
+    if not c.onecmd(""): return 5
+    if total != 12: return 6
+    if not c.onecmd("noop"): return 7
+    ` unknown command does not stop the loop
+    if not c.onecmd("wat 1 2"): return 8
+    if c.last_line != "wat 1 2": return 9
+    ` help text lists the commands
+    str h = c.help_text()
+    if h.find("add", 0) == -1 or h.find("add a number", 0) == -1: return 10
+    ` quit stops it
+    if c.onecmd("quit"): return 11
+    if c.running: return 12
+    ` parseline splits the command and its arguments
+    str command = ""
+    array[str] args
+    c.parseline("go one two", command, args)
+    if command != "go" or args.size() != 2 or args[1] != "two": return 13
+    return 0

@@ -1,0 +1,48 @@
+import ijr::cmath
+
+func main() -> int:
+    Complex z = complex_make(3.0, 4.0)
+    if cmath_abs(z) != 5.0: return 1
+    if cmath_isnan(z) or cmath_isinf(z): return 2
+    array[double] pol = cmath_polar(z)
+    if pol[0] != 5.0: return 3
+    Complex back = cmath_rect(pol[0], pol[1])
+    if cmath_abs(back - z) > 0.000001: return 4
+
+    Complex sum = complex_make(1.0, 2.0) + complex_make(3.0, -1.0)
+    if sum.real != 4.0 or sum.imag != 1.0: return 5
+    Complex diff = complex_make(1.0, 2.0) - complex_make(3.0, 5.0)
+    if diff.real != -2.0 or diff.imag != -3.0: return 6
+    Complex prod = complex_make(1.0, 2.0) * complex_make(3.0, 4.0)
+    if prod.real != -5.0 or prod.imag != 10.0: return 7
+    Complex quot = complex_make(-5.0, 10.0) / complex_make(1.0, 2.0)
+    if quot.real != 3.0 or quot.imag != 4.0: return 8
+    Complex neg = -complex_make(1.0, -2.0)
+    if neg.real != -1.0 or neg.imag != 2.0: return 9
+
+    Complex sq = cmath_sqrt(complex_make(-4.0, 0.0))
+    if sq.real != 0.0 or sq.imag != 2.0: return 10
+    Complex e = cmath_exp(complex_make(0.0, 0.0))
+    if e.real != 1.0 or e.imag != 0.0: return 11
+    Complex l = cmath_log(cmath_exp(complex_make(1.0, 1.0)))
+    if cmath_abs(l - complex_make(1.0, 1.0)) > 0.000001: return 12
+    Complex s = cmath_sin(complex_make(0.0, 0.0))
+    if s.real != 0.0 or s.imag != 0.0: return 13
+    Complex c = cmath_cos(complex_make(0.0, 0.0))
+    if c.real != 1.0 or c.imag != 0.0: return 14
+    Complex sh = cmath_sinh(complex_make(0.0, 0.0))
+    if sh.real != 0.0: return 15
+
+    ` to_str shapes
+    if complex_make(1.0, 2.0).to_str() != "1+2j": return 16
+    if complex_make(1.0, -2.0).to_str() != "1-2j": return 17
+    if complex_make(0.0, 2.0).to_str() != "2j": return 18
+    if complex_make(2.0, 0.0).to_str() != "2": return 19
+    if complex_make(1.5, 0.5).to_str() != "1.5+0.5j": return 20
+    if complex_make(0.0, 1.0).to_str() != "j": return 21
+
+    ` equality
+    if not (complex_make(1.0, 2.0) == complex_make(1.0, 2.0)): return 22
+    if complex_make(1.0, 2.0) == complex_make(1.0, 3.0): return 23
+    if not (complex_make(1.0, 2.0) != complex_make(1.0, 3.0)): return 24
+    return 0

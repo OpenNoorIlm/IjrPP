@@ -1,0 +1,93 @@
+import ijr::decimal
+
+func main() -> int:
+    Decimal d = decimal_parse("3.14")
+    if d.invalid: return 1
+    if d.to_str() != "3.14": return 2
+    if d.exp != -2: return 3
+
+    ` parsing forms
+    if decimal_parse("-12").to_str() != "-12": return 4
+    if decimal_parse("+7").to_str() != "7": return 5
+    if decimal_parse("1.50").to_str() != "1.50": return 6
+    if decimal_parse("1e3").to_str() != "1000": return 7
+    if decimal_parse("2.5e-3").to_str() != "0.0025": return 8
+    if decimal_parse(".5").to_str() != "0.5": return 9
+    if decimal_parse("5.").to_str() != "5": return 10
+    if decimal_parse("").invalid == false: return 11
+    if decimal_parse("abc").invalid == false: return 12
+    if decimal_parse("1.2.3").invalid == false: return 13
+    if decimal_parse("1e").invalid == false: return 14
+
+    ` equality ignores the written scale
+    if not (decimal_parse("1.0") == decimal_parse("1")): return 15
+    if decimal_parse("1.0") != decimal_parse("1.00"): return 16
+    if decimal_parse("2") <= decimal_parse("1"): return 17
+    if not (decimal_parse("2") > decimal_parse("1")): return 18
+    if not (decimal_parse("-1") < decimal_parse("0")): return 19
+    if decimal_parse("1") >= decimal_parse("1.1"): return 20
+    if not (decimal_parse("1") <= decimal_parse("1.1")): return 21
+    if decimal_parse("0.5").sign() != 1: return 22
+    if decimal_parse("-0.5").sign() != -1: return 23
+    if decimal_parse("0").sign() != 0: return 24
+    if not decimal_parse("0").is_zero(): return 25
+    if not decimal_parse("-2").is_negative(): return 26
+
+    ` arithmetic
+    Decimal a = decimal_parse("1.10")
+    Decimal b = decimal_parse("2.05")
+    if (a + b).to_str() != "3.15": return 27
+    if (a - b).to_str() != "-0.95": return 28
+    if (a * b).to_str() != "2.2550": return 29
+    if (decimal_parse("1") - decimal_parse("1")).is_zero() == false: return 30
+
+    ` division keeps 28 fractional digits
+    Decimal q = decimal_parse("1") / decimal_parse("3")
+    if q.to_str() != "0.3333333333333333333333333333": return 31
+    if q * decimal_parse("3") > decimal_parse("1"): return 32
+    if decimal_parse("10") / decimal_parse("4") != decimal_parse("2.5"): return 33
+    Decimal dz = decimal_parse("1") / decimal_parse("0")
+    if not dz.invalid: return 34
+    if dz.error.size() == 0: return 35
+
+    ` remainder
+    if decimal_parse("7").rem(decimal_parse("3")) != decimal_parse("1"): return 36
+    if decimal_parse("-7").rem(decimal_parse("3")) != decimal_parse("-1"): return 37
+
+    ` abs / neg
+    if decimal_parse("-2.5").abs().to_str() != "2.5": return 38
+    if decimal_parse("2.5").neg().to_str() != "-2.5": return 39
+    if decimal_parse("-2.5").neg().to_str() != "2.5": return 40
+
+    ` quantize / round / floor / ceiling
+    if decimal_parse("1.2345").round(2).to_str() != "1.23": return 41
+    if decimal_parse("1.2355").round(2).to_str() != "1.24": return 42
+    if decimal_parse("1.999").round(2).to_str() != "2.00": return 43
+    if decimal_parse("2.5").quantize(0).to_str() != "3": return 44
+    if decimal_parse("-2.5").quantize(0).to_str() != "-3": return 45
+    if decimal_parse("2.1").floor().to_str() != "2": return 46
+    if decimal_parse("-2.1").floor().to_str() != "-3": return 47
+    if decimal_parse("2.1").ceiling().to_str() != "3": return 48
+    if decimal_parse("-2.1").ceiling().to_str() != "-2": return 49
+    if decimal_parse("2.1").to_int() != 2: return 50
+    if decimal_parse("-2.9").to_int() != -2: return 51
+    if decimal_parse("2.5").to_double() != 2.5: return 52
+
+    ` normalize drops trailing zeros
+    Decimal n = decimal_parse("1.500")
+    n.normalize()
+    if n.to_str() != "1.5": return 53
+
+    ` big values beyond int
+    Decimal big = decimal_parse("123456789012345678901234567890")
+    Decimal big2 = big + decimal_parse("1")
+    if big2.to_str() != "123456789012345678901234567891": return 54
+    if not (big != big2): return 55
+
+    ` sum
+    array[Decimal] xs
+    xs.push_back(decimal_parse("1.5"))
+    xs.push_back(decimal_parse("2.25"))
+    xs.push_back(decimal_parse("-0.75"))
+    if decimal_sum(xs).to_str() != "3.00": return 56
+    return 0

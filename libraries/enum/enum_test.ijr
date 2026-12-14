@@ -1,0 +1,42 @@
+import ijr::enum
+
+func main() -> int:
+    Enum color
+    int red = color.add("RED", 1)
+    int green = color.add("GREEN", 2)
+    int blue = color.add("BLUE", 4)
+    if red != 1 or green != 2 or blue != 4: return 1
+    if color.size() != 3: return 2
+    if color.value_of("GREEN") != 2: return 3
+    if color.value_of("NOPE") != -1: return 4
+    if color.name_of(4) != "BLUE" or color.name_of(9) != "": return 5
+    if not color.has_name("RED") or color.has_name("PINK"): return 6
+    if not color.has_value(2) or color.has_value(3): return 7
+    if color.all_bits() != 7: return 8
+    if color.all_names().size() != 3: return 9
+
+    ` auto-numbering
+    Enum nums
+    if nums.add("A") != 0: return 10
+    if nums.add("B") != 1: return 11
+    if nums.add("C") != 2: return 12
+
+    ` flags
+    EnumSet fs
+    fs.add(red)
+    fs.add(blue)
+    if not fs.has(red) or fs.has(green): return 13
+    fs.discard(blue)
+    if fs.has(blue): return 14
+    EnumSet other
+    other.add(green)
+    EnumSet both = fs.plus(other)
+    if both.mask != 3: return 15
+    EnumSet inter = both.intersect(fs)
+    if inter.mask != 1: return 16
+    EnumSet rest = both.minus(fs)
+    if rest.mask != 2: return 17
+    fs.add(blue)
+    array[str] present = fs.names_of(color)
+    if present.size() != 2 or present[0] != "RED" or present[1] != "BLUE": return 18
+    return 0

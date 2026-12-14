@@ -1,0 +1,80 @@
+import ijr::difflib
+
+func main() -> int:
+    DifflibSeqMatcher sm
+    sm.set_seqs(["a", "b", "c", "d"], ["a", "x", "c", "d", "e"])
+    array[array[int]] blocks = sm.matching_blocks()
+    if blocks.size() != 3: return 1
+    if blocks[0][0] != 0 or blocks[0][1] != 0 or blocks[0][2] != 1: return 2
+    if blocks[1][2] != 2: return 3
+    if blocks[2][2] != 0: return 4
+    double r = sm.ratio()
+    if r < 0.6 or r > 0.7: return 5
+
+    array[DifflibOp] ops = sm.get_opcodes()
+    if ops[0].tag != "equal": return 6
+    bool saw_replace = false
+    bool saw_insert = false
+    for op in ops:
+        if op.tag == "replace": saw_replace = true
+        if op.tag == "insert": saw_insert = true
+    if not saw_replace or not saw_insert: return 7
+
+    ` identical sequences
+    DifflibSeqMatcher same
+    same.set_seqs(["x", "y"], ["x", "y"])
+    if same.ratio() != 1.0: return 8
+    if same.get_opcodes().size() != 1: return 9
+
+    ` characters of two words
+    DifflibSeqMatcher chars
+    array[str] ca
+    array[str] cb
+    str w1 = "kitten"
+    str w2 = "sitting"
+    for (int k = 0; k < w1.size(); k++):
+        ca.push_back(w1.substr(k, 1))
+    for (int k = 0; k < w2.size(); k++):
+        cb.push_back(w2.substr(k, 1))
+    chars.set_seqs(ca, cb)
+    double kr = chars.ratio()
+    if kr < 0.6 or kr > 0.7: return 10
+
+    ` unified diff
+    array[str] old_lines = ["one", "two", "three", "four", "five", "six", "seven"]
+    array[str] new_lines = ["one", "two", "THREE", "four", "five", "six", "seven", "eight"]
+    array[str] ud = difflib_unified_diff(old_lines, new_lines, "old.txt", "new.txt")
+    if ud[0] != "--- old.txt" or ud[1] != "+++ new.txt": return 11
+    if ud[2] != "@@ -1,7 +1,8 @@": return 12
+    if ud[3] != " one": return 13
+    if ud[5] != "-three" or ud[6] != "+THREE": return 14
+    if ud[11] != "+eight": return 15
+
+    ` no changes -> only the headers
+    array[str] none = difflib_unified_diff(old_lines, old_lines, "a", "b")
+    if none.size() != 2: return 16
+
+    ` pure insert at the beginning
+    array[str] ins = difflib_unified_diff(["b"], ["a", "b"], "x", "y", 1)
+    if ins[2] != "@@ -1 +1,2 @@": return 17
+    array[str] ins2 = difflib_unified_diff(["b"], ["a", "b"], "x", "y", 0)
+    if ins2[2] != "@@ -0,0 +1 @@": return 18
+
+    ` ndiff prefixes
+    array[str] nd = difflib_ndiff(["a", "b"], ["a", "c"])
+    if nd.size() != 3: return 19
+    if nd[0] != "  a" or nd[1] != "- b" or nd[2] != "+ c": return 20
+
+    ` close matches
+    array[str] poss = ["apple", "applesauce", "banana", "grape", "pineapple"]
+    array[str] close = difflib_get_close_matches("appel", poss)
+    if close.size() < 2: return 21
+    if close[0] != "apple": return 22
+    array[str] close1 = difflib_get_close_matches("appel", poss, 1)
+    if close1.size() != 1 or close1[0] != "apple": return 23
+
+    ` split/join helpers
+    array[str] lines = difflib_splitlines("a\nb\r\nc")
+    if lines.size() != 3 or lines[1] != "b": return 24
+    if difflib_joinlines(["x", "y"]) != "x\ny": return 25
+    return 0

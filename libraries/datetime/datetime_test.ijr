@@ -1,0 +1,116 @@
+import ijr::datetime
+
+func main() -> int:
+    ` leap years and month lengths
+    if not datetime_is_leap(2024) or datetime_is_leap(2023): return 1
+    if datetime_is_leap(1900) or not datetime_is_leap(2000): return 2
+    if datetime_days_in_month(2024, 2) != 29 or datetime_days_in_month(2023, 2) != 28: return 3
+    if datetime_days_in_month(2026, 4) != 30 or datetime_days_in_month(2026, 1) != 31: return 4
+    if datetime_days_in_year(2024) != 366: return 5
+
+    ` date parsing and formatting
+    Date d
+    if not d.from_str("2026-12-14"): return 6
+    if d.year != 2026 or d.month != 12 or d.day != 14: return 7
+    if d.to_str() != "2026-12-14": return 8
+    if d.is_leap(): return 9
+    if d.day_of_year() != 348: return 10
+    ` 2026-12-14 is a Monday
+    if d.weekday() != 0 or d.isoweekday() != 1: return 11
+    Date y2k
+    if not y2k.from_str("2000-01-01"): return 12
+    if y2k.weekday() != 5: return 13
+    if not y2k.is_leap(): return 14
+
+    ` invalid dates
+    Date bad
+    if bad.from_str("2023-02-29"): return 15
+    if bad.from_str("2023-13-01"): return 16
+    if bad.from_str("2023-00-10"): return 17
+    if bad.from_str("2023-1"): return 18
+
+    ` ordinal round trip
+    if y2k.ordinal() != 10957: return 19
+    Date back
+    back.from_ordinal(10957)
+    if back != y2k: return 20
+    if back.to_str() != "2000-01-01": return 21
+    ` epoch is day 0
+    Date ep
+    ep.from_str("1970-01-01")
+    if ep.ordinal() != 0: return 22
+    if ep.weekday() != 3: return 23   ` Thursday
+
+    ` date arithmetic
+    Date plus = d + timedelta_new(20)
+    if plus.to_str() != "2027-01-03": return 24
+    Date minus = d - timedelta_new(14)
+    if minus.to_str() != "2026-11-30": return 25
+    Timedelta gap = d - y2k
+    if gap.days <= 9000: return 26
+    Date leapadd
+    leapadd.from_str("2024-02-28")
+    if (leapadd + timedelta_new(1)).to_str() != "2024-02-29": return 27
+    if (leapadd + timedelta_new(2)).to_str() != "2024-03-01": return 28
+
+    ` ordering
+    if not (y2k < d) or d < y2k: return 29
+    if d == y2k or d != d: return 30
+
+    ` time
+    Time t
+    if not t.from_str("13:45:30.250"): return 31
+    if t.hour != 13 or t.minute != 45 or t.second != 30 or t.micros != 250000: return 32
+    if t.to_str() != "13:45:30.250000": return 33
+    if t.seconds_of_day() != 49530: return 34
+    Time t2
+    if not t2.from_str("01:02"): return 35
+    if t2.to_str() != "01:02": return 36
+    Time tbad
+    if tbad.from_str("25:00"): return 37
+    if tbad.from_str("12:61"): return 38
+    if not (t2 < t): return 39
+
+    ` datetime
+    DateTime dt
+    if not dt.from_str("2026-12-14 13:45:30"): return 40
+    if dt.to_str() != "2026-12-14 13:45:30": return 41
+    if dt.isoformat() != "2026-12-14T13:45:30": return 42
+    DateTime dt2
+    if not dt2.from_str("2026-12-14T13:45:30"): return 43
+    if not (dt == dt2): return 44
+    DateTime dt3
+    if not dt3.from_str("2026-12-15 00:00:00"): return 45
+    if not (dt < dt3): return 46
+    Timedelta td = dt3 - dt
+    if td.days != 0 or td.seconds != 36870: return 47
+    DateTime dt4 = dt + timedelta_new(0, 3600)
+    if dt4.to_str() != "2026-12-14 14:45:30": return 48
+    DateTime dt5 = dt + timedelta_new(0, 86400 - 49530)
+    if dt5.to_str() != "2026-12-15 00:00": return 49
+    DateTime dt6 = dt - timedelta_new(1)
+    if dt6.to_str() != "2026-12-13 13:45:30": return 50
+
+    ` strftime
+    if d.strftime("%Y/%m/%d") != "2026/12/14": return 51
+    if d.strftime("%A %B %j") != "Monday December 348": return 52
+    if dt.strftime("%Y-%m-%d %H:%M:%S") != "2026-12-14 13:45:30": return 53
+    if dt.strftime("%p %f") != "PM 000000": return 54
+
+    ` timedelta
+    Timedelta td1 = timedelta_new(1, 7200)
+    if td1.days != 1 or td1.seconds != 7200: return 55
+    if td1.total_seconds() != 93600.0: return 56
+    Timedelta td2 = timedelta_seconds(2.5)
+    if td2.seconds != 2 or td2.micros != 500000: return 57
+    Timedelta td3 = timedelta_new(0, 90000)
+    if td3.days != 1 or td3.seconds != 3600: return 58
+    Timedelta td4 = timedelta_millis(1500)
+    if td4.seconds != 1 or td4.micros != 500000: return 59
+    if not (timedelta_new(1) < timedelta_new(2)): return 60
+    if not (timedelta_new(2) == timedelta_new(1, 86400)): return 61
+    if timedelta_new(1) + timedelta_new(1) != timedelta_new(2): return 62
+    if timedelta_new(2) - timedelta_new(1) != timedelta_new(1): return 63
+    if timedelta_new(1, 3600).to_str() != "1 day, 01:00:00": return 64
+    if timedelta_new(2).to_str() != "2 days, 00:00:00": return 65
+    return 0

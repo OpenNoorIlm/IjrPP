@@ -1,0 +1,288 @@
+` ijr::urllib - URL parsing and percent-encoding (ported from Python 3.14's
+` urllib.parse).  Covers quoting, query strings, splitting/joining URLs and
+` resolving relative references.  The network parts of urllib (request,
+` error) are OS-bound and not ported.
+` Names carry a url_ prefix (class UrlParts) because imported modules share
+` one namespace.
+
+` A-Z a-z 0-9 _ . - ~ are never quoted.
+func url_unreserved(int(c)) -> bool:
+    if c >= 48 and c <= 57: return true
+    if c >= 65 and c <= 90: return true
+    if c >= 97 and c <= 122: return true
+    return c == 95 or c == 46 or c == 45 or c == 126
+
+func url_hexdigit(int(c)) -> str:
+    str h = "0123456789ABCDEF"
+    return h.substr(c & 15, 1)
+
+` Percent-encode s; characters in safe (plus the unreserved set) stay as-is.
+func url_quote(str(s), str(safe = "/")) -> str:
+    str r = ""
+    for (int k = 0; k < s.size(); k++):
+        int c = s[k] & 255
+        str ch = ""
+        ch.push_back(c)
+        if url_unreserved(c) or safe.find(ch, 0) != -1:
+            r.push_back(c)
+        else:
+            r = r + "%" + url_hexdigit(c >> 4) + url_hexdigit(c)
+    return r
+
+` Like quote but spaces become "+".
+func url_quote_plus(str(s), str(safe = "")) -> str:
+    str r = ""
+    for (int k = 0; k < s.size(); k++):
+        int c = s[k] & 255
+        if c == 32:
+            r = r + "+"
+        else:
+            str ch = ""
+            ch.push_back(c)
+            if url_unreserved(c) or safe.find(ch, 0) != -1:
+                r.push_back(c)
+            else:
+                r = r + "%" + url_hexdigit(c >> 4) + url_hexdigit(c)
+    return r
+
+func url_hexval(int(c)) -> int:
+    if c >= 48 and c <= 57: return c - 48
+    if c >= 65 and c <= 70: return c - 55
+    if c >= 97 and c <= 102: return c - 87
+    return -1
+
+` Decode %XX escapes (a bad escape is kept literally).
+func url_unquote(str(s)) -> str:
+    str r = ""
+    int k = 0
+    while k < s.size():
+        int c = s[k] & 255
+        if c == 37 and k + 2 < s.size():
+            int hi = url_hexval(s[k + 1] & 255)
+            int lo = url_hexval(s[k + 2] & 255)
+            if hi >= 0 and lo >= 0:
+                r.push_back(hi * 16 + lo)
+                k = k + 3
+            else:
+                r.push_back(c)
+                k = k + 1
+        else:
+            r.push_back(c)
+            k = k + 1
+    return r
+
+` unquote plus turning "+" back into a space.
+func url_unquote_plus(str(s)) -> str:
+    str r = ""
+    for (int k = 0; k < s.size(); k++):
+        int c = s[k] & 255
+        if c == 43:
+            r = r + " "
+        else:
+            r.push_back(c)
+    return url_unquote(r)
+
+` "a=1&b=two" from [key, value] pairs (both quoted).
+func url_encode(array[array[str]](pairs)) -> str:
+    str r = ""
+    for p in pairs:
+        if p.size() < 2: continue
+        if r.size() > 0: r = r + "&"
+        r = r + url_quote_plus(p[0]) + "=" + url_quote_plus(p[1])
+    return r
+
+` Parse "a=1&b=2" into [key, value] pairs (decoded, empty values kept).
+func url_parse_qsl(str(query)) -> array[array[str]]:
+    array[array[str]] r
+    int start = 0
+    while start <= query.size():
+        int amp = query.find("&", start)
+        if amp < 0: amp = query.size()
+        str piece = query.substr(start, amp - start)
+        if piece.size() > 0:
+            int eq = piece.find("=", 0)
+            str key = ""
+            str val = ""
+            if eq < 0:
+                key = url_unquote_plus(piece)
+            else:
+                key = url_unquote_plus(piece.substr(0, eq))
+                val = url_unquote_plus(piece.substr(eq + 1))
+            array[str] pair = [key, val]
+            r.push_back(pair)
+        if amp >= query.size(): break
+        start = amp + 1
+    return r
+
+` First value of key in a parsed query, or fallback.
+func url_query_get(array[array[str]](pairs), str(key), str(fallback = "")) -> str:
+    for p in pairs:
+        if p.size() >= 2 and p[0] == key: return p[1]
+    return fallback
+
+` The pieces of a URL (Python's ParseResult minus the named tuple).
+class UrlParts():
+    Public str scheme = ""
+    Public str netloc = ""
+    Public str path = ""
+    Public str params = ""
+    Public str query = ""
+    Public str fragment = ""
+
+    ` scheme://netloc/path;params?query#fragment
+    Public func geturl(child: self) -> str:
+        str r = ""
+        if self.scheme.size() > 0: r = r + self.scheme + ":"
+        if self.netloc.size() > 0: r = r + "//" + self.netloc
+        r = r + self.path
+        if self.params.size() > 0: r = r + ";" + self.params
+        if self.query.size() > 0: r = r + "?" + self.query
+        if self.fragment.size() > 0: r = r + "#" + self.fragment
+        return r
+
+    ` host part of netloc (before :port, userinfo stripped)
+    Public func hostname(child: self) -> str:
+        str n = self.netloc
+        int at = n.find("@", 0)
+        if at >= 0: n = n.substr(at + 1)
+        int colon = n.find(":", 0)
+        if colon >= 0: n = n.substr(0, colon)
+        return n
+
+    Public func port(child: self) -> int:
+        str n = self.netloc
+        int at = n.find("@", 0)
+        if at >= 0: n = n.substr(at + 1)
+        int colon = n.find(":", 0)
+        if colon < 0: return 0
+        return std::stoi(n.substr(colon + 1))
+    
+    Public func ==(child: self, UrlParts(o)) -> bool:
+        return self.geturl() == o.geturl()
+
+` Split a URL into scheme/netloc/path/params/query/fragment.
+func url_parse(str(u)) -> UrlParts:
+    UrlParts p
+    str rest = u
+    int hash = rest.find("#", 0)
+    if hash >= 0:
+        p.fragment = rest.substr(hash + 1)
+        rest = rest.substr(0, hash)
+    int q = rest.find("?", 0)
+    if q >= 0:
+        p.query = rest.substr(q + 1)
+        rest = rest.substr(0, q)
+    int colon = rest.find(":", 0)
+    if colon > 0:
+        bool ok = true
+        for (int k = 0; k < colon; k++):
+            int c = rest[k] & 255
+            if not (c >= 65 and c <= 90 or c >= 97 and c <= 122 or c >= 48 and c <= 57 or c == 43 or c == 45 or c == 46):
+                ok = false
+        if ok:
+            p.scheme = rest.substr(0, colon)
+            rest = rest.substr(colon + 1)
+        else:
+            colon = -1
+    if rest.substr(0, 2) == "//":
+        rest = rest.substr(2)
+        int slash = rest.find("/", 0)
+        if slash < 0:
+            p.netloc = rest
+            rest = ""
+        else:
+            p.netloc = rest.substr(0, slash)
+            rest = rest.substr(slash)
+    ` params: after the last ';' of the final path segment
+    int semi = rest.find(";", 0)
+    if semi >= 0:
+        p.path = rest.substr(0, semi)
+        p.params = rest.substr(semi + 1)
+    else:
+        p.path = rest
+    return p
+
+` Join the parts back together.
+func url_unparse(UrlParts(p)) -> str:
+    return p.geturl()
+
+` Normalize "." and ".." segments in a path.
+func url_normpath(str(path)) -> str:
+    bool absolute = path.size() > 0 and path.substr(0, 1) == "/"
+    array[str] segs
+    int start = 0
+    while start <= path.size():
+        int slash = path.find("/", start)
+        if slash < 0: slash = path.size()
+        str seg = path.substr(start, slash - start)
+        if seg == "..":
+            if segs.size() > 0 and segs[segs.size() - 1] != "..":
+                segs.pop_back()
+            else if not absolute:
+                segs.push_back(seg)
+        else if seg.size() > 0 and seg != ".":
+            segs.push_back(seg)
+        if slash >= path.size(): break
+        start = slash + 1
+    str r = absolute ? "/" : ""
+    for (int k = 0; k < segs.size(); k++):
+        if k > 0: r = r + "/"
+        r = r + segs[k]
+    return r
+
+` Resolve url relative to base (the common urljoin cases).
+func url_join(str(base), str(url)) -> str:
+    UrlParts b = url_parse(base)
+    UrlParts u = url_parse(url)
+    if u.scheme.size() > 0: return url
+    UrlParts r
+    r.scheme = b.scheme
+    if url.size() > 0 and url.substr(0, 2) == "//":
+        return b.scheme + ":" + url
+    r.netloc = b.netloc
+    str path = u.path
+    if path.size() == 0:
+        r.path = b.path
+        r.params = u.params.size() > 0 ? u.params : b.params
+        r.query = u.query.size() > 0 ? u.query : b.query
+    else:
+        if path.substr(0, 1) == "/":
+            r.path = url_normpath(path)
+        else:
+            str dir = b.path
+            int slash = dir.rfind("/")
+            if slash >= 0:
+                dir = dir.substr(0, slash + 1)
+            else:
+                dir = ""
+            r.path = url_normpath(dir + path)
+        r.params = u.params
+        r.query = u.query
+    r.fragment = u.fragment
+    return r.geturl()
+
+` The path split into non-empty segments ("/a/b" -> ["a", "b"]).
+func url_path_segments(str(path)) -> array[str]:
+    array[str] r
+    int start = 0
+    while start <= path.size():
+        int slash = path.find("/", start)
+        if slash < 0: slash = path.size()
+        str seg = path.substr(start, slash - start)
+        if seg.size() > 0: r.push_back(seg)
+        if slash >= path.size(): break
+        start = slash + 1
+    return r
+
+` Extension including the dot (like posixpath.splitext): "a/b.txt" -> ".txt".
+func url_splitext(str(path)) -> array[str]:
+    int slash = path.rfind("/")
+    int dot = path.rfind(".")
+    array[str] r
+    if dot < 0 or (slash >= 0 and dot < slash) or dot == slash + 1:
+        r.push_back(path)
+        r.push_back("")
+        return r
+    r.push_back(path.substr(0, dot))
+    r.push_back(path.substr(dot))
+    return r

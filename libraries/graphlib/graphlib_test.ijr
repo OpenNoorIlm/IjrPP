@@ -1,0 +1,65 @@
+import ijr::graphlib
+
+func pos(array[str](xs), str(v)) -> int:
+    for (int k = 0; k < xs.size(); k++):
+        if xs[k] == v: return k
+    return -1
+
+func main() -> int:
+    GraphlibTopo t
+    t.add("dress", ["underwear"])
+    t.add("pants", ["underwear", "shoes"])
+    t.add("shirt", ["belt"])
+    t.add("tie", ["shirt"])
+    array[str] order = t.static_order()
+    if order.size() != 7: return 1
+    if pos(order, "underwear") > pos(order, "dress"): return 2
+    if pos(order, "shirt") > pos(order, "tie"): return 3
+    if pos(order, "underwear") > pos(order, "pants"): return 4
+    if pos(order, "shoes") > pos(order, "pants"): return 5
+
+    ` independent nodes keep insertion order among ready ones
+    GraphlibTopo u
+    array[str] none
+    u.add("b", none)
+    u.add("a", none)
+    u.add("c", ["a"])
+    array[str] o2 = u.static_order()
+    if o2[0] != "b" or o2[1] != "a" or o2[2] != "c": return 6
+
+    ` a cycle is reported
+    GraphlibTopo cyc
+    cyc.add("x", ["y"])
+    cyc.add("y", ["x"])
+    array[str] o3 = cyc.static_order()
+    if cyc.error.size() == 0: return 7
+    if o3.size() != 0: return 8
+
+    ` incremental protocol
+    GraphlibTopo inc
+    inc.add("c", ["a", "b"])
+    inc.add("a", none)
+    inc.add("b", none)
+    inc.prepare()
+    if not inc.is_active(): return 9
+    array[str] r1 = inc.get_ready()
+    if r1.size() != 2: return 10
+    inc.done(r1)
+    array[str] r2 = inc.get_ready()
+    if r2.size() != 1 or r2[0] != "c": return 11
+    inc.done(r2)
+    if inc.is_active(): return 12
+
+    ` duplicate predecessors are counted once
+    GraphlibTopo dup
+    dup.add("z", ["p", "p"])
+    dup.add("p", none)
+    array[str] o4 = dup.static_order()
+    if o4.size() != 2 or o4[0] != "p": return 13
+
+    ` add_one helper
+    GraphlibTopo one
+    one.add_one("child", "parent")
+    array[str] o5 = one.static_order()
+    if o5.size() != 2 or o5[0] != "parent": return 14
+    return 0

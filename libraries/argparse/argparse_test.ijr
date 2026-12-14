@@ -1,0 +1,72 @@
+import ijr::argparse
+
+func main() -> int:
+    Argparse p
+    p.prog = "tool"
+    p.description = "a demo"
+    p.add("--name", "your name")
+    p.add_flag("--verbose", "be loud")
+    p.add_int("--port", "port", 8080)
+    p.add_count("-v", "verbosity")
+    p.add_append("--tag", "a tag")
+    p.add_choice("--mode", ["fast", "slow"], "mode")
+    p.add_positional("file", "input file")
+
+    array[str] argv = ["--name", "ijr", "--verbose", "--port", "9000", "-v", "-v", "--tag", "a", "--tag", "b", "--mode", "fast", "input.txt"]
+    if not p.parse(argv): return 1
+    if p.get_str("name") != "ijr": return 2
+    if not p.get_bool("verbose"): return 3
+    if p.get_int("port") != 9000: return 4
+    if p.count_of("-v") != 2: return 5
+    array[str] tags = p.values_of("--tag")
+    if tags.size() != 2 or tags[1] != "b": return 6
+    if p.get_str("mode") != "fast": return 7
+    if p.positionals.size() != 1 or p.positionals[0] != "input.txt": return 8
+    if p.get_str("file") != "input.txt": return 9
+
+    ` defaults
+    Argparse q
+    q.add_int("--n", "n", 42)
+    q.add_flag("--flag", "")
+    array[str] none
+    if not q.parse(none): return 10
+    if q.get_int("n") != 42: return 11
+    if q.get_bool("flag"): return 12
+    if q.get_str("missing") != "": return 13
+
+    ` --name=value form
+    Argparse r
+    r.add("--name", "")
+    array[str] eq = ["--name=abc"]
+    if not r.parse(eq): return 14
+    if r.get_str("name") != "abc": return 15
+
+    ` errors
+    Argparse e
+    e.add("--x", "")
+    array[str] bad = ["--x"]
+    if e.parse(bad): return 16
+    if e.error.size() == 0: return 17
+    Argparse u
+    array[str] unknown = ["--wat"]
+    if u.parse(unknown): return 18
+    if u.error.size() == 0: return 19
+    Argparse req
+    req.add("--must", "")
+    req.args[0].required = true
+    if req.parse(none): return 20
+    Argparse ch
+    ch.add_choice("--m", ["a", "b"], "")
+    array[str] badchoice = ["--m", "z"]
+    if ch.parse(badchoice): return 21
+    if ch.error.size() == 0: return 22
+
+    ` help
+    Argparse h
+    h.add("--x", "an x")
+    array[str] hargs = ["-h"]
+    h.parse(hargs)
+    if not h.help_requested: return 23
+    if h.help_text().find("--x") == -1: return 24
+    if h.usage().find("usage:") != 0: return 25
+    return 0

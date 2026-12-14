@@ -1,0 +1,49 @@
+import ijr::http
+
+func main() -> int:
+    if http_status_text(200) != "OK": return 1
+    if http_status_text(404) != "Not Found": return 2
+    if http_status_text(500) != "Internal Server Error": return 3
+    if http_status_text(418) != "I'm a Teapot": return 4
+    if http_status_text(299) != "Unknown": return 5
+    if http_status_line(201) != "201 Created": return 6
+    if not http_is_success(204) or http_is_success(304): return 7
+    if not http_is_redirect(301) or http_is_redirect(200): return 8
+    if not http_is_client_error(404) or http_is_client_error(500): return 9
+    if not http_is_server_error(503) or http_is_server_error(404): return 10
+    if not http_is_informational(100): return 11
+    if not http_is_error(400) or http_is_error(399): return 12
+
+    ` Set-Cookie parsing
+    SimpleCookie c
+    if not c.parse("session=abc123; Path=/; HttpOnly; Secure; Max-Age=3600; SameSite=Lax"): return 13
+    if c.get("session") != "abc123": return 14
+    int at = c.find("session")
+    if at < 0: return 15
+    if c.items[at].path != "/": return 16
+    if not c.items[at].httponly or not c.items[at].secure: return 17
+    if c.items[at].max_age != 3600: return 18
+    if c.items[at].samesite != "Lax": return 19
+    str line = c.items[at].to_str()
+    if line != "session=abc123; Path=/; Max-Age=3600; SameSite=Lax; Secure; HttpOnly": return 20
+    array[str] hdrs = c.headers()
+    if hdrs[0] != "Set-Cookie: " + line: return 21
+
+    ` Cookie request header loading
+    SimpleCookie r
+    r.load("a=1; b=two")
+    if r.get("a") != "1" or r.get("b") != "two": return 22
+    if r.to_str() != "a=1; b=two": return 23
+    r.set("a", "9")
+    if r.get("a") != "9": return 24
+    if r.find("zz") != -1: return 25
+    ` a second Set-Cookie for the same name replaces it
+    SimpleCookie d
+    d.parse("x=1")
+    d.parse("x=2; Path=/p")
+    if d.items.size() != 1: return 26
+    if d.get("x") != "2" or d.items[0].path != "/p": return 27
+    ` malformed header
+    SimpleCookie bad
+    if bad.parse("noequals"): return 28
+    return 0

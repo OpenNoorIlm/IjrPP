@@ -1,0 +1,463 @@
+` ijr::datetime - dates, times, datetimes and durations (ported from Python
+` 3.14's datetime).  Plain value classes: Date (y/m/d), Time (h/m/s/us),
+` DateTime (both) and Timedelta (days/seconds/microseconds, normalized).
+` Calendar math uses the civil-days algorithm, so arithmetic and weekdays are
+` exact for the whole 1..9999 range.  No time zone database and no "now"
+` (Ijr++ pure libraries have no clock): build values from text or numbers.
+` Names carry no extra prefix beyond the Date*/Time* class names because
+` imported modules share one namespace.
+
+` Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
+func datetime_days_from_civil(int(y), int(m), int(d)) -> int:
+    int yy = m <= 2 ? y - 1 : y
+    int era = (yy >= 0 ? yy : yy - 399) / 400
+    int yoe = yy - era * 400
+    int mp = m > 2 ? m - 3 : m + 9
+    int doy = (153 * mp + 2) / 5 + d - 1
+    int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+
+` Inverse: civil date from days since the epoch.
+func datetime_civil_from_days(int(z), ref int(y), ref int(m), ref int(d)) -> nothing:
+    int zz = z + 719468
+    int era = (zz >= 0 ? zz : zz - 146096) / 146097
+    int doe = zz - era * 146097
+    int yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    int yy = yoe + era * 400
+    int doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    int mp = (5 * doy + 2) / 153
+    d = doy - (153 * mp + 2) / 5 + 1
+    m = mp < 10 ? mp + 3 : mp - 9
+    y = m <= 2 ? yy + 1 : yy
+
+func datetime_is_leap(int(y)) -> bool:
+    if y % 4 != 0: return false
+    if y % 100 != 0: return true
+    return y % 400 == 0
+
+func datetime_days_in_month(int(y), int(m)) -> int:
+    if m == 2: return datetime_is_leap(y) ? 29 : 28
+    if m == 4 or m == 6 or m == 9 or m == 11: return 30
+    return 31
+
+func datetime_days_in_year(int(y)) -> int:
+    return datetime_is_leap(y) ? 366 : 365
+
+` Two digits zero-padded.
+func datetime_two(int(v)) -> str:
+    if v < 10: return "0" + str(v)
+    return str(v)
+
+func datetime_int(str(s)) -> int:
+    if s.size() == 0: return 0
+    return std::stoi(s)
+
+` ---- Timedelta ----
+
+class Timedelta():
+    Public int days = 0
+    Public int seconds = 0
+    Public int micros = 0
+
+    ` Normalize seconds/micros into the days/seconds/micros form.
+    Public func normalize(child: self) -> nothing:
+        self.micros = self.micros % 1000000
+        if self.micros < 0:
+            self.micros = self.micros + 1000000
+            self.seconds = self.seconds - 1
+        self.days = self.days + self.seconds / 86400
+        self.seconds = self.seconds % 86400
+        if self.seconds < 0:
+            self.seconds = self.seconds + 86400
+            self.days = self.days - 1
+
+    Public func total_seconds(child: self) -> double:
+        return float(self.days) * 86400.0 + float(self.seconds) + float(self.micros) / 1000000.0
+
+    Public func total_days(child: self) -> double:
+        return self.total_seconds() / 86400.0
+
+    Public func +(child: self, Timedelta(o)) -> Timedelta:
+        Timedelta r
+        r.days = self.days + o.days
+        r.seconds = self.seconds + o.seconds
+        r.micros = self.micros + o.micros
+        r.normalize()
+        return r
+
+    Public func -(child: self, Timedelta(o)) -> Timedelta:
+        Timedelta r
+        r.days = self.days - o.days
+        r.seconds = self.seconds - o.seconds
+        r.micros = self.micros - o.micros
+        r.normalize()
+        return r
+
+    Public func ==(child: self, Timedelta(o)) -> bool:
+        return self.days == o.days and self.seconds == o.seconds and self.micros == o.micros
+
+    Public func !=(child: self, Timedelta(o)) -> bool:
+        return not (self == o)
+
+    Public func <(child: self, Timedelta(o)) -> bool:
+        return self.total_seconds() < o.total_seconds()
+
+    ` "[-]D days, H:MM:SS[.ffffff]" (the Python str() form).
+    Public func to_str(child: self) -> str:
+        str r = ""
+        if self.days < 0 or self.seconds < 0: r = "-"
+        int d = self.days < 0 ? -self.days : self.days
+        int s = self.seconds
+        str tail = datetime_two(s / 3600) + ":" + datetime_two((s % 3600) / 60) + ":" + datetime_two(s % 60)
+        if self.micros != 0:
+            str us = str(self.micros)
+            while us.size() < 6: us = "0" + us
+            tail = tail + "." + us
+        if d == 1: return r + "1 day, " + tail
+        return r + str(d) + " days, " + tail
+
+` A duration of d days, s seconds and us microseconds.
+func timedelta_new(int(days), int(seconds = 0), int(micros = 0)) -> Timedelta:
+    Timedelta t
+    t.days = days
+    t.seconds = seconds
+    t.micros = micros
+    t.normalize()
+    return t
+
+` A duration of s seconds (fractional part becomes microseconds).
+func timedelta_seconds(double(s)) -> Timedelta:
+    Timedelta t
+    int whole = int(s)
+    t.seconds = whole
+    t.micros = int((s - float(whole)) * 1000000.0)
+    t.normalize()
+    return t
+
+` A duration of ms milliseconds.
+func timedelta_millis(int(ms)) -> Timedelta:
+    Timedelta t
+    t.seconds = ms / 1000
+    t.micros = (ms % 1000) * 1000
+    t.normalize()
+    return t
+
+` ---- Date ----
+
+class Date():
+    Public int year = 1970
+    Public int month = 1
+    Public int day = 1
+
+    Public func valid(child: self) -> bool:
+        if self.year < 1 or self.year > 9999: return false
+        if self.month < 1 or self.month > 12: return false
+        if self.day < 1 or self.day > datetime_days_in_month(self.year, self.month): return false
+        return true
+
+    ` "YYYY-MM-DD" (leading zeros optional for month/day in parsing).
+    Public func from_str(child: self, str(s)) -> bool:
+        array[str] parts
+        int start = 0
+        while start <= s.size():
+            int dash = s.find("-", start)
+            if dash < 0: dash = s.size()
+            parts.push_back(s.substr(start, dash - start))
+            if dash >= s.size(): break
+            start = dash + 1
+        if parts.size() != 3: return false
+        self.year = datetime_int(parts[0])
+        self.month = datetime_int(parts[1])
+        self.day = datetime_int(parts[2])
+        return self.valid()
+
+    Public func to_str(child: self) -> str:
+        str ys = str(self.year)
+        while ys.size() < 4: ys = "0" + ys
+        return ys + "-" + datetime_two(self.month) + "-" + datetime_two(self.day)
+
+    ` Days since 1970-01-01.
+    Public func ordinal(child: self) -> int:
+        return datetime_days_from_civil(self.year, self.month, self.day)
+
+    Public func from_ordinal(child: self, int(n)) -> nothing:
+        datetime_civil_from_days(n, self.year, self.month, self.day)
+
+    ` Monday = 0 ... Sunday = 6.
+    Public func weekday(child: self) -> int:
+        int w = (self.ordinal() + 3) % 7
+        if w < 0: w = w + 7
+        return w
+
+    ` Monday = 1 ... Sunday = 7.
+    Public func isoweekday(child: self) -> int:
+        return self.weekday() + 1
+
+    Public func is_leap(child: self) -> bool:
+        return datetime_is_leap(self.year)
+
+    ` Day of the year, 1-based.
+    Public func day_of_year(child: self) -> int:
+        int r = self.day
+        for (int m = 1; m < self.month; m++):
+            r = r + datetime_days_in_month(self.year, m)
+        return r
+
+    Public func +(child: self, Timedelta(t)) -> Date:
+        Date r
+        r.from_ordinal(self.ordinal() + t.days)
+        return r
+
+    Public func -(child: self, Timedelta(t)) -> Date:
+        Date r
+        r.from_ordinal(self.ordinal() - t.days)
+        return r
+
+    ` Difference between two dates as a Timedelta.
+    Public func -(child: self, Date(o)) -> Timedelta:
+        Timedelta t
+        t.days = self.ordinal() - o.ordinal()
+        t.normalize()
+        return t
+
+    Public func ==(child: self, Date(o)) -> bool:
+        return self.year == o.year and self.month == o.month and self.day == o.day
+
+    Public func !=(child: self, Date(o)) -> bool:
+        return not (self == o)
+
+    Public func <(child: self, Date(o)) -> bool:
+        return self.ordinal() < o.ordinal()
+
+    ` strftime for %Y %y %m %d %j %A %a %B %b %w %%.
+    Public func strftime(child: self, str(fmt)) -> str:
+        array[str] mon = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+        array[str] dayn = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+        str r = ""
+        int k = 0
+        while k < fmt.size():
+            str c = fmt.substr(k, 1)
+            if c != "%" or k + 1 >= fmt.size():
+                r = r + c
+                k = k + 1
+                continue
+            str e = fmt.substr(k + 1, 1)
+            if e == "Y":
+                r = r + str(self.year)
+            else if e == "y":
+                r = r + datetime_two(self.year % 100)
+            else if e == "m":
+                r = r + datetime_two(self.month)
+            else if e == "d":
+                r = r + datetime_two(self.day)
+            else if e == "j":
+                str j = str(self.day_of_year())
+                while j.size() < 3: j = "0" + j
+                r = r + j
+            else if e == "A":
+                r = r + dayn[self.weekday()]
+            else if e == "a":
+                r = r + dayn[self.weekday()].substr(0, 3)
+            else if e == "B":
+                r = r + mon[self.month - 1]
+            else if e == "b":
+                r = r + mon[self.month - 1].substr(0, 3)
+            else if e == "w":
+                r = r + str((self.weekday() + 1) % 7)
+            else if e == "%":
+                r = r + "%"
+            else:
+                r = r + "%" + e
+            k = k + 2
+        return r
+
+` ---- Time ----
+
+class Time():
+    Public int hour = 0
+    Public int minute = 0
+    Public int second = 0
+    Public int micros = 0
+
+    Public func valid(child: self) -> bool:
+        if self.hour < 0 or self.hour > 23: return false
+        if self.minute < 0 or self.minute > 59: return false
+        if self.second < 0 or self.second > 59: return false
+        if self.micros < 0 or self.micros > 999999: return false
+        return true
+
+    ` "HH:MM[:SS[.ffffff]]"
+    Public func from_str(child: self, str(s)) -> bool:
+        array[str] parts
+        int start = 0
+        while start <= s.size():
+            int colon = s.find(":", start)
+            if colon < 0: colon = s.size()
+            parts.push_back(s.substr(start, colon - start))
+            if colon >= s.size(): break
+            start = colon + 1
+        if parts.size() < 2 or parts.size() > 3: return false
+        self.hour = datetime_int(parts[0])
+        self.minute = datetime_int(parts[1])
+        self.second = 0
+        self.micros = 0
+        if parts.size() == 3:
+            str sec = parts[2]
+            int dot = sec.find(".", 0)
+            if dot >= 0:
+                self.second = datetime_int(sec.substr(0, dot))
+                str frac = sec.substr(dot + 1)
+                while frac.size() < 6: frac = frac + "0"
+                self.micros = datetime_int(frac.substr(0, 6))
+            else:
+                self.second = datetime_int(sec)
+        return self.valid()
+
+    Public func to_str(child: self) -> str:
+        str r = datetime_two(self.hour) + ":" + datetime_two(self.minute)
+        if self.second != 0 or self.micros != 0:
+            r = r + ":" + datetime_two(self.second)
+            if self.micros != 0:
+                str us = str(self.micros)
+                while us.size() < 6: us = "0" + us
+                r = r + "." + us
+        return r
+
+    ` Seconds since midnight.
+    Public func seconds_of_day(child: self) -> int:
+        return self.hour * 3600 + self.minute * 60 + self.second
+
+    Public func ==(child: self, Time(o)) -> bool:
+        return self.hour == o.hour and self.minute == o.minute and self.second == o.second and self.micros == o.micros
+
+    Public func <(child: self, Time(o)) -> bool:
+        if self.hour != o.hour: return self.hour < o.hour
+        if self.minute != o.minute: return self.minute < o.minute
+        if self.second != o.second: return self.second < o.second
+        return self.micros < o.micros
+
+` ---- DateTime ----
+
+class DateTime():
+    Public Date date
+    Public Time time
+
+    ` "YYYY-MM-DD[ T]HH:MM[:SS[.ffffff]]"
+    Public func from_str(child: self, str(s)) -> bool:
+        int sep = s.find(" ", 0)
+        if sep < 0: sep = s.find("T", 0)
+        str dpart = s
+        str tpart = "00:00"
+        if sep >= 0:
+            dpart = s.substr(0, sep)
+            tpart = s.substr(sep + 1)
+        if not self.date.from_str(dpart): return false
+        return self.time.from_str(tpart)
+
+    Public func to_str(child: self) -> str:
+        return self.date.to_str() + " " + self.time.to_str()
+
+    Public func isoformat(child: self) -> str:
+        return self.date.to_str() + "T" + self.time.to_str()
+
+    ` Days since the epoch including the fraction of the day.
+    Public func ordinal(child: self) -> int:
+        return self.date.ordinal()
+
+    Public func ==(child: self, DateTime(o)) -> bool:
+        return self.date == o.date and self.time == o.time
+
+    Public func !=(child: self, DateTime(o)) -> bool:
+        return not (self == o)
+
+    Public func <(child: self, DateTime(o)) -> bool:
+        if self.date != o.date: return self.date < o.date
+        return self.time < o.time
+
+    Public func +(child: self, Timedelta(t)) -> DateTime:
+        DateTime r
+        int total = self.time.seconds_of_day() + t.seconds
+        int extra_days = total / 86400
+        r.date.from_ordinal(self.date.ordinal() + t.days + extra_days)
+        r.time.hour = (total % 86400) / 3600
+        r.time.minute = ((total % 86400) % 3600) / 60
+        r.time.second = (total % 86400) % 60
+        r.time.micros = self.time.micros + t.micros
+        if r.time.micros >= 1000000:
+            r.time.micros = r.time.micros - 1000000
+            Timedelta one
+            one.seconds = 1
+            one.normalize()
+            return r + one
+        return r
+
+    Public func -(child: self, Timedelta(t)) -> DateTime:
+        Timedelta neg
+        neg.days = -t.days
+        neg.seconds = -t.seconds
+        neg.micros = -t.micros
+        neg.normalize()
+        return self + neg
+
+    ` Difference between two datetimes.
+    Public func -(child: self, DateTime(o)) -> Timedelta:
+        Timedelta t
+        t.days = self.date.ordinal() - o.date.ordinal()
+        t.seconds = self.time.seconds_of_day() - o.time.seconds_of_day()
+        t.micros = self.time.micros - o.time.micros
+        t.normalize()
+        return t
+
+    ` strftime for the date plus %H %M %S %f %p.
+    Public func strftime(child: self, str(fmt)) -> str:
+        str r = ""
+        int k = 0
+        while k < fmt.size():
+            str c = fmt.substr(k, 1)
+            if c != "%" or k + 1 >= fmt.size():
+                r = r + c
+                k = k + 1
+                continue
+            str e = fmt.substr(k + 1, 1)
+            if e == "H":
+                r = r + datetime_two(self.time.hour)
+            else if e == "M":
+                r = r + datetime_two(self.time.minute)
+            else if e == "S":
+                r = r + datetime_two(self.time.second)
+            else if e == "f":
+                str us = str(self.time.micros)
+                while us.size() < 6: us = "0" + us
+                r = r + us
+            else if e == "p":
+                r = r + (self.time.hour < 12 ? "AM" : "PM")
+            else:
+                r = r + self.date.strftime("%" + e)
+            k = k + 2
+        return r
+
+` 2000-01-01 00:00:00 (a convenient epoch-ish constant).
+func datetime_epoch() -> DateTime:
+    DateTime d
+    d.date.year = 1970
+    d.date.month = 1
+    d.date.day = 1
+    return d
+
+func datetime_min() -> DateTime:
+    DateTime d
+    d.date.year = 1
+    d.date.month = 1
+    d.date.day = 1
+    return d
+
+func datetime_max() -> DateTime:
+    DateTime d
+    d.date.year = 9999
+    d.date.month = 12
+    d.date.day = 31
+    d.time.hour = 23
+    d.time.minute = 59
+    d.time.second = 59
+    d.time.micros = 999999
+    return d

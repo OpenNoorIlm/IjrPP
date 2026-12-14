@@ -1,0 +1,29 @@
+import ijr::email
+
+func main() -> int:
+    array[str] p = email_parseaddr("Alice Smith <alice@example.com>")
+    if p[0] != "Alice Smith" or p[1] != "alice@example.com": return 1
+    array[str] bare = email_parseaddr("  bob@example.com  ")
+    if bare[0] != "" or bare[1] != "bob@example.com": return 2
+    array[str] quoted = email_parseaddr("\"Smith, Alice\" <a@b.c>")
+    if quoted[0] != "Smith, Alice" or quoted[1] != "a@b.c": return 3
+    array[str] empty = email_parseaddr("")
+    if empty[0] != "" or empty[1] != "": return 4
+
+    if email_formataddr(["Alice", "a@b.c"]) != "Alice <a@b.c>": return 5
+    if email_formataddr(["", "a@b.c"]) != "a@b.c": return 6
+    if email_formataddr(["Smith, A", "a@b.c"]) != "\"Smith, A\" <a@b.c>": return 7
+
+    if email_quote("a\"b\\c") != "a\\\"b\\\\c": return 8
+    if email_unquote("a\\\"b\\\\c") != "a\"b\\c": return 9
+
+    array[str] lines = ["a@b.c, Alice <alice@x.y>", "Bob <bob@x.y>"]
+    array[array[str]] addrs = email_getaddresses(lines)
+    if addrs.size() != 3: return 10
+    if addrs[0][1] != "a@b.c": return 11
+    if addrs[1][0] != "Alice" or addrs[1][1] != "alice@x.y": return 12
+    if addrs[2][0] != "Bob": return 13
+
+    array[str] only = email_addresses("A <a@x>, b@y, C <c@z>")
+    if only.size() != 3 or only[1] != "b@y": return 14
+    return 0

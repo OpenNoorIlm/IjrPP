@@ -1,0 +1,212 @@
+` ijr::configparser - INI-style configuration files (ported from Python
+` 3.14's configparser).  Sections hold ordered key/value pairs; [DEFAULT]
+` values are visible from every section; indented lines continue the previous
+` value; # and ; start comments.  No interpolation.
+` Names carry a cfg_ prefix (class ConfigParser) because imported modules
+` share one namespace.
+
+` Strip surrounding spaces/tabs.
+func cfg_strip(str(s)) -> str:
+    int a = 0
+    int b = s.size()
+    while a < b and (s[a] == 32 or s[a] == 9): a = a + 1
+    while b > a and (s[b - 1] == 32 or s[b - 1] == 9): b = b - 1
+    return s.substr(a, b - a)
+
+` Indent every line after the first (multi-line values in INI).
+func cfg_indent(str(v)) -> str:
+    str r = ""
+    for (int k = 0; k < v.size(); k++):
+        int c = v[k] & 255
+        if c == 10:
+            r = r + "\n    "
+        else:
+            r.push_back(c)
+    return r
+
+class ConfigParser():
+    Public array[str] section_names
+    Public array[array[str]] section_keys
+    Public array[array[str]] section_values
+    Public str error = ""
+    Public bool strict = true
+    Public str default_section = "DEFAULT"
+
+    Public func index_of(child: self, str(name)) -> int:
+        for (int k = 0; k < self.section_names.size(); k++):
+            if self.section_names[k] == name: return k
+        return -1
+
+    ` Ensure a section exists and return its index.
+    Public func add_section(child: self, str(name)) -> int:
+        int at = self.index_of(name)
+        if at >= 0: return at
+        self.section_names.push_back(name)
+        array[str] ks
+        array[str] vs
+        self.section_keys.push_back(ks)
+        self.section_values.push_back(vs)
+        return self.section_names.size() - 1
+
+    Public func has_section(child: self, str(name)) -> bool:
+        return self.index_of(name) >= 0
+
+    Public func sections(child: self) -> array[str]:
+        return self.section_names
+
+    Public func has_option(child: self, str(section), str(key)) -> bool:
+        return self.key_at(section, key) >= 0
+
+    ` Index of key inside section, or -1 (DEFAULT is consulted too).
+    Public func key_at(child: self, str(section), str(key)) -> int:
+        int at = self.index_of(section)
+        if at >= 0:
+            for (int k = 0; k < self.section_keys[at].size(); k++):
+                if self.section_keys[at][k] == key: return k
+        int dat = self.index_of(self.default_section)
+        if dat >= 0 and section != self.default_section:
+            for (int k = 0; k < self.section_keys[dat].size(); k++):
+                if self.section_keys[dat][k] == key: return k
+        return -1
+
+    ` Set key = value in section (creating the section).
+    Public func set(child: self, str(section), str(key), str(value)) -> nothing:
+        int at = self.add_section(section)
+        for (int k = 0; k < self.section_keys[at].size(); k++):
+            if self.section_keys[at][k] == key:
+                self.section_values[at][k] = value
+                return
+        self.section_keys[at].push_back(key)
+        self.section_values[at].push_back(value)
+
+    ` Value of key, or fallback.
+    Public func get(child: self, str(section), str(key), str(fallback = "")) -> str:
+        int at = self.index_of(section)
+        if at >= 0:
+            for (int k = 0; k < self.section_keys[at].size(); k++):
+                if self.section_keys[at][k] == key: return self.section_values[at][k]
+        int dat = self.index_of(self.default_section)
+        if dat >= 0 and section != self.default_section:
+            for (int k = 0; k < self.section_keys[dat].size(); k++):
+                if self.section_keys[dat][k] == key: return self.section_values[dat][k]
+        return fallback
+
+    Public func get_int(child: self, str(section), str(key), int(fallback = 0)) -> int:
+        str v = self.get(section, key, "")
+        if v.size() == 0: return fallback
+        return std::stoi(v)
+
+    Public func get_float(child: self, str(section), str(key), float(fallback = 0.0)) -> float:
+        str v = self.get(section, key, "")
+        if v.size() == 0: return fallback
+        return std::stod(v)
+
+    Public func get_bool(child: self, str(section), str(key), bool(fallback = false)) -> bool:
+        str v = self.get(section, key, "")
+        if v.size() == 0: return fallback
+        str l = ""
+        for (int k = 0; k < v.size(); k++):
+            int c = v[k] & 255
+            if c >= 65 and c <= 90: c = c + 32
+            l.push_back(c)
+        if l == "1" or l == "yes" or l == "true" or l == "on": return true
+        if l == "0" or l == "no" or l == "false" or l == "off": return false
+        return fallback
+
+    Public func options(child: self, str(section)) -> array[str]:
+        int at = self.index_of(section)
+        if at < 0:
+            array[str] empty
+            return empty
+        return self.section_keys[at]
+
+    ` [key, value] pairs for a section (DEFAULT first, then the section).
+    Public func items(child: self, str(section)) -> array[array[str]]:
+        array[array[str]] r
+        int dat = self.index_of(self.default_section)
+        if dat >= 0:
+            for (int k = 0; k < self.section_keys[dat].size(); k++):
+                array[str] pair = [self.section_keys[dat][k], self.section_values[dat][k]]
+                r.push_back(pair)
+        int at = self.index_of(section)
+        if at >= 0 and section != self.default_section:
+            for (int k = 0; k < self.section_keys[at].size(); k++):
+                array[str] pair = [self.section_keys[at][k], self.section_values[at][k]]
+                r.push_back(pair)
+        return r
+
+    Public func remove_section(child: self, str(section)) -> bool:
+        int at = self.index_of(section)
+        if at < 0: return false
+        for (int k = at; k + 1 < self.section_names.size(); k++):
+            self.section_names[k] = self.section_names[k + 1]
+            self.section_keys[k] = self.section_keys[k + 1]
+            self.section_values[k] = self.section_values[k + 1]
+        self.section_names.pop_back()
+        self.section_keys.pop_back()
+        self.section_values.pop_back()
+        return true
+
+    ` Parse INI text into this parser.  Returns false and sets error on a
+    ` malformed line.
+    Public func read_string(child: self, str(text)) -> bool:
+        self.error = ""
+        int cur = -1
+        int last_key = -1
+        str line = ""
+        for (int i = 0; i <= text.size(); i++):
+            bool at_end = i == text.size()
+            if not at_end and text[i] != 10:
+                line.push_back(text[i] & 255)
+                continue
+            ` process one line
+            int n = line.size()
+            int a = 0
+            while a < n and (line[a] == 32 or line[a] == 9): a = a + 1
+            str body = line.substr(a)
+            line = ""
+            if body.size() == 0:
+                continue
+            int first = body[0] & 255
+            if first == 35 or first == 59:
+                continue
+            if body.substr(0, 1) == "[":
+                int close = body.find("]", 0)
+                if close < 0:
+                    self.error = "missing ] in section header"
+                    return false
+                str name = cfg_strip(body.substr(1, close - 1))
+                cur = self.add_section(name)
+                last_key = -1
+                continue
+            if a > 0 and cur >= 0 and last_key >= 0:
+                ` continuation line
+                self.section_values[cur][last_key] = self.section_values[cur][last_key] + "\n" + cfg_strip(body)
+                continue
+            if cur < 0:
+                self.error = "key/value before any section"
+                return false
+            int sep = body.find("=", 0)
+            int colon = body.find(":", 0)
+            if sep < 0 or (colon >= 0 and colon < sep): sep = colon
+            if sep < 0:
+                self.error = "missing = or : in line"
+                return false
+            str key = cfg_strip(body.substr(0, sep))
+            str value = cfg_strip(body.substr(sep + 1))
+            if self.strict and self.has_option(self.section_names[cur], key):
+                self.error = "duplicate option: " + key
+                return false
+            self.set(self.section_names[cur], key, value)
+            last_key = self.key_at(self.section_names[cur], key)
+        return true
+
+    ` Serialize back to INI text.
+    Public func write(child: self) -> str:
+        str r = ""
+        for (int s = 0; s < self.section_names.size(); s++):
+            if s > 0: r = r + "\n"
+            r = r + "[" + self.section_names[s] + "]\n"
+            for (int k = 0; k < self.section_keys[s].size(); k++):
+                r = r + self.section_keys[s][k] + " = " + cfg_indent(self.section_values[s][k]) + "\n"
+        return r

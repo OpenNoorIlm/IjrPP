@@ -1,0 +1,63 @@
+import ijr::itertools
+
+func main() -> int:
+    array[int] c = it_count(10, 5, 4)
+    if c[0] != 10 or c[3] != 25: return 1
+    array[str] rep = it_repeat[str]("ab", 3)
+    if rep.size() != 3 or rep[2] != "ab": return 2
+    array[int] cyc = it_cycle_n([1, 2], 5)
+    if cyc[4] != 1: return 3
+    array[int] ch = it_chain([1, 2], [3, 4])
+    if ch.size() != 4 or ch[3] != 4: return 4
+    array[array[int]] many
+    many.push_back([1])
+    many.push_back([2, 3])
+    array[int] empty
+    many.push_back(empty)
+    array[int] all = it_chain_all(many)
+    if all.size() != 3 or all[2] != 3: return 5
+    array[int] comp = it_compress([1, 2, 3, 4], [1, 0, 1, 0])
+    if comp.size() != 2 or comp[1] != 3: return 6
+
+    func(int) -> bool gt2 = |x| x > 2
+    array[int] dw = it_dropwhile([3, 4, 1, 2], gt2)
+    if dw.size() != 2 or dw[0] != 1 or dw[1] != 2: return 7
+    array[int] tw = it_takewhile([3, 4, 1, 5], gt2)
+    if tw.size() != 2 or tw[1] != 4: return 8
+    array[int] ff = it_filterfalse([1, 2, 3, 4], gt2)
+    if ff.size() != 2 or ff[1] != 2: return 9
+    array[int] isl = it_islice([0, 1, 2, 3, 4, 5], 1, 5, 2)
+    if isl.size() != 2 or isl[0] != 1 or isl[1] != 3: return 10
+    array[int] acc = it_accumulate([1, 2, 3, 4])
+    if acc[3] != 10 or acc[1] != 3: return 11
+    func(int, int) -> int add = |a, b| a + b
+    array[int] acc2 = it_accumulate_fn([1, 2, 3], add)
+    if acc2[2] != 6: return 12
+    array[array[int]] pw = it_pairwise([1, 2, 3])
+    if pw.size() != 2 or pw[1][0] != 2 or pw[1][1] != 3: return 13
+    array[array[int]] bat = it_batched([1, 2, 3, 4, 5], 2)
+    if bat.size() != 3 or bat[2].size() != 1 or bat[1][1] != 4: return 14
+    array[array[int]] z = it_zip([1, 2, 3], [7, 8])
+    if z.size() != 2 or z[0][1] != 7: return 15
+    array[array[int]] zl = it_zip_longest([1], [7, 8], 0)
+    if zl.size() != 2 or zl[0][1] != 7 or zl[1][0] != 0: return 16
+    array[array[int]] prod = it_product([1, 2], [3, 4])
+    if prod.size() != 4 or prod[2][0] != 2 or prod[2][1] != 3: return 17
+
+    array[ItGroup[int]] grp = it_groupby([1, 1, 2, 3, 3, 3])
+    if grp.size() != 3: return 18
+    if grp[0].key != 1 or grp[0].items.size() != 2: return 19
+    if grp[2].key != 3 or grp[2].items.size() != 3: return 20
+    func(int, int) -> int mul = |a, b| a * b
+    array[int] sm = it_starmap([[2, 3], [4, 5]], mul)
+    if sm.size() != 2 or sm[1] != 20: return 21
+
+    array[array[int]] perms = it_permutations([1, 2, 3], 2)
+    if perms.size() != 6: return 22
+    array[array[int]] combs = it_combinations([1, 2, 3, 4], 2)
+    if combs.size() != 6 or combs[0][0] != 1 or combs[0][1] != 2: return 23
+    array[array[int]] combs2 = it_combinations_with_replacement([1, 2], 2)
+    if combs2.size() != 3: return 24
+    array[array[str]] ps = it_product(["a", "b"], ["x"])
+    if ps.size() != 2 or ps[1][0] != "b": return 25
+    return 0

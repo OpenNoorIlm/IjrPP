@@ -1,0 +1,87 @@
+import ijr::gettext
+
+` Little-endian 32-bit word as four bytes.
+func push32(int(v)) -> str:
+    str r = ""
+    r.push_back(v & 255)
+    r.push_back((v >> 8) & 255)
+    r.push_back((v >> 16) & 255)
+    r.push_back((v >> 24) & 255)
+    return r
+
+` A msgid with an embedded NUL separator (plural forms).
+func with_nul(str(a), str(b)) -> str:
+    str r = a
+    r.push_back(0)
+    r = r + b
+    return r
+
+` A msgid with the EOT context separator.
+func ctx_id(str(ctx), str(msg)) -> str:
+    str r = ctx
+    r.push_back(4)
+    r = r + msg
+    return r
+
+` Build a little-endian .mo image from parallel id/str arrays (like msgfmt).
+func make_mo(array[str](ids), array[str](strs)) -> str:
+    int count = ids.size()
+    int orig_off = 28
+    int trans_off = orig_off + count * 8
+    int data_off = trans_off + count * 8
+    str raw = push32(-1795814178) + push32(0)
+    raw = raw + push32(count) + push32(orig_off) + push32(trans_off)
+    raw = raw + push32(0) + push32(0)
+    str blob = ""
+    array[int] id_offs
+    array[int] tr_offs
+    for x in ids:
+        id_offs.push_back(data_off + blob.size())
+        blob = blob + x
+        blob.push_back(0)
+    for x in strs:
+        tr_offs.push_back(data_off + blob.size())
+        blob = blob + x
+        blob.push_back(0)
+    for (int k = 0; k < count; k++):
+        raw = raw + push32(ids[k].size() + 1) + push32(id_offs[k])
+    for (int k = 0; k < count; k++):
+        raw = raw + push32(strs[k].size() + 1) + push32(tr_offs[k])
+    return raw + blob
+
+func main() -> int:
+    array[str] ids
+    array[str] strs
+    ids.push_back("")
+    strs.push_back("Content-Type: text/plain\n")
+    ids.push_back("hello")
+    strs.push_back("bonjour")
+    ids.push_back("world")
+    strs.push_back("monde")
+    ids.push_back(with_nul("one", "many"))
+    strs.push_back(with_nul("un", "plusieurs"))
+    ids.push_back(ctx_id("ctx", "menu"))
+    strs.push_back("menu traduit")
+    str raw = make_mo(ids, strs)
+    Gettext g
+    if not g.load(raw): return 1
+    if g.ids.size() != 5: return 2
+    if g.gettext("hello") != "bonjour": return 3
+    if g.gettext("world") != "monde": return 4
+    if g.gettext("missing") != "missing": return 5
+    if g.gettext("") != "Content-Type: text/plain\n": return 6
+    if g.header().find("Content-Type", 0) == -1: return 7
+    if g.pgettext("ctx", "menu") != "menu traduit": return 8
+    if g.pgettext("other", "menu") != "menu": return 9
+    if g.ngettext("one", "many", 1) != "un": return 10
+    if g.ngettext("one", "many", 5) != "plusieurs": return 11
+    if g.ngettext("cat", "cats", 1) != "cat": return 12
+    if g.ngettext("cat", "cats", 2) != "cats": return 13
+
+    ` a bad image is rejected
+    Gettext bad
+    if bad.load("too short"): return 14
+    if bad.error.size() == 0: return 15
+    Gettext bad2
+    if bad2.load("01234567890123456789"): return 16
+    return 0

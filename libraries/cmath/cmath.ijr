@@ -1,0 +1,177 @@
+` ijr::cmath - complex numbers (ported from Python 3.14's cmath).
+` Complex is a plain value class (real/imag doubles); because Ijr++ class
+` parameters are not constructor arguments, build one with complex_make().
+` Operations + - * / == are overloaded; the cmath_* functions mirror the
+` module functions.  No Python complex literal, so to_str spells "1+2j".
+` Names carry a cmath_ prefix (class Complex) because imported modules share
+` one namespace.
+
+include <cmath>
+
+` Shortest-friendly text for a double: "1.5", "2", "-0.25".
+func cmath_fmt(double(x)) -> str:
+    str s = str(x)
+    int dot = s.find(".", 0)
+    if dot < 0: return s
+    int end = s.size()
+    while end > dot + 1 and s.substr(end - 1, 1) == "0":
+        end = end - 1
+    if end == dot + 1: end = dot
+    return s.substr(0, end)
+
+class Complex():
+    Public double real = 0.0
+    Public double imag = 0.0
+
+    Public func +(child: self, Complex(o)) -> Complex:
+        Complex r
+        r.real = self.real + o.real
+        r.imag = self.imag + o.imag
+        return r
+
+    Public func -(child: self, Complex(o)) -> Complex:
+        Complex r
+        r.real = self.real - o.real
+        r.imag = self.imag - o.imag
+        return r
+
+    Public func *(child: self, Complex(o)) -> Complex:
+        Complex r
+        r.real = self.real * o.real - self.imag * o.imag
+        r.imag = self.real * o.imag + self.imag * o.real
+        return r
+
+    Public func /(child: self, Complex(o)) -> Complex:
+        Complex r
+        double den = o.real * o.real + o.imag * o.imag
+        if den == 0.0: return r
+        r.real = (self.real * o.real + self.imag * o.imag) / den
+        r.imag = (self.imag * o.real - self.real * o.imag) / den
+        return r
+
+    Public func ==(child: self, Complex(o)) -> bool:
+        return self.real == o.real and self.imag == o.imag
+
+    Public func !=(child: self, Complex(o)) -> bool:
+        return not (self == o)
+
+    Public func -(child: self) -> Complex:
+        Complex r
+        r.real = -self.real
+        r.imag = -self.imag
+        return r
+
+    ` "1+2j", "1-2j", "2j", "1" (the Python repr shape).
+    Public func to_str(child: self) -> str:
+        str r = ""
+        if self.real != 0.0 or self.imag == 0.0:
+            r = cmath_fmt(self.real)
+        if self.imag != 0.0:
+            if self.imag > 0.0 and r.size() > 0:
+                r = r + "+"
+            if self.imag == 1.0:
+                r = r + "j"
+            else if self.imag == -1.0:
+                r = r + "-j"
+            else:
+                r = r + cmath_fmt(self.imag) + "j"
+        return r
+
+` A complex number from its parts.
+func complex_make(double(re), double(im = 0.0)) -> Complex:
+    Complex c
+    c.real = re
+    c.imag = im
+    return c
+
+func cmath_abs(Complex(z)) -> double:
+    return std::sqrt(z.real * z.real + z.imag * z.imag)
+
+func cmath_phase(Complex(z)) -> double:
+    return std::atan2(z.imag, z.real)
+
+` [r, phi] polar form.
+func cmath_polar(Complex(z)) -> array[double]:
+    return [cmath_abs(z), cmath_phase(z)]
+
+func cmath_rect(double(r), double(phi)) -> Complex:
+    Complex c
+    c.real = r * std::cos(phi)
+    c.imag = r * std::sin(phi)
+    return c
+
+func cmath_exp(Complex(z)) -> Complex:
+    Complex c
+    double m = std::exp(z.real)
+    c.real = m * std::cos(z.imag)
+    c.imag = m * std::sin(z.imag)
+    return c
+
+func cmath_log(Complex(z)) -> Complex:
+    Complex c
+    c.real = std::log(cmath_abs(z))
+    c.imag = cmath_phase(z)
+    return c
+
+func cmath_log10(Complex(z)) -> Complex:
+    Complex c = cmath_log(z)
+    double ln10 = std::log(10.0)
+    c.real = c.real / ln10
+    c.imag = c.imag / ln10
+    return c
+
+func cmath_sqrt(Complex(z)) -> Complex:
+    Complex c
+    double r = cmath_abs(z)
+    if z.real >= 0.0:
+        c.real = std::sqrt((r + z.real) / 2.0)
+        if c.real != 0.0:
+            c.imag = z.imag / (2.0 * c.real)
+        else:
+            c.imag = 0.0
+    else:
+        c.imag = std::sqrt((r - z.real) / 2.0)
+        if c.imag != 0.0:
+            c.real = z.imag / (2.0 * c.imag)
+        else:
+            c.real = 0.0
+        if z.imag < 0.0:
+            c.imag = -c.imag
+    return c
+
+func cmath_sin(Complex(z)) -> Complex:
+    Complex c
+    c.real = std::sin(z.real) * std::cosh(z.imag)
+    c.imag = std::cos(z.real) * std::sinh(z.imag)
+    return c
+
+func cmath_cos(Complex(z)) -> Complex:
+    Complex c
+    c.real = std::cos(z.real) * std::cosh(z.imag)
+    c.imag = -std::sin(z.real) * std::sinh(z.imag)
+    return c
+
+func cmath_tan(Complex(z)) -> Complex:
+    return cmath_sin(z) / cmath_cos(z)
+
+func cmath_sinh(Complex(z)) -> Complex:
+    Complex c
+    c.real = std::sinh(z.real) * std::cos(z.imag)
+    c.imag = std::cosh(z.real) * std::sin(z.imag)
+    return c
+
+func cmath_cosh(Complex(z)) -> Complex:
+    Complex c
+    c.real = std::cosh(z.real) * std::cos(z.imag)
+    c.imag = std::sinh(z.real) * std::sin(z.imag)
+    return c
+
+func cmath_isnan(Complex(z)) -> bool:
+    return z.real != z.real or z.imag != z.imag
+
+func cmath_isinf(Complex(z)) -> bool:
+    if cmath_isnan(z): return false
+    return z.real * 0.0 != 0.0 or z.imag * 0.0 != 0.0
+
+func cmath_is_finite(Complex(z)) -> bool:
+    return not cmath_isnan(z) and not cmath_isinf(z)

@@ -1,0 +1,213 @@
+` ijr::http - HTTP status codes and cookies (ported from Python 3.14's
+` http).  The server/client machinery is socket-bound (see ijr::web); what
+` is pure here is the status table and cookie handling: SimpleCookie parses
+` Set-Cookie / Cookie headers and serializes them back.
+` Names carry an http_ prefix (classes HttpCookie / SimpleCookie) because
+` imported modules share one namespace.
+
+func http_status_text(int(code)) -> str:
+    if code == 100: return "Continue"
+    if code == 101: return "Switching Protocols"
+    if code == 102: return "Processing"
+    if code == 103: return "Early Hints"
+    if code == 200: return "OK"
+    if code == 201: return "Created"
+    if code == 202: return "Accepted"
+    if code == 203: return "Non-Authoritative Information"
+    if code == 204: return "No Content"
+    if code == 205: return "Reset Content"
+    if code == 206: return "Partial Content"
+    if code == 207: return "Multi-Status"
+    if code == 208: return "Already Reported"
+    if code == 226: return "IM Used"
+    if code == 300: return "Multiple Choices"
+    if code == 301: return "Moved Permanently"
+    if code == 302: return "Found"
+    if code == 303: return "See Other"
+    if code == 304: return "Not Modified"
+    if code == 305: return "Use Proxy"
+    if code == 307: return "Temporary Redirect"
+    if code == 308: return "Permanent Redirect"
+    if code == 400: return "Bad Request"
+    if code == 401: return "Unauthorized"
+    if code == 402: return "Payment Required"
+    if code == 403: return "Forbidden"
+    if code == 404: return "Not Found"
+    if code == 405: return "Method Not Allowed"
+    if code == 406: return "Not Acceptable"
+    if code == 407: return "Proxy Authentication Required"
+    if code == 408: return "Request Timeout"
+    if code == 409: return "Conflict"
+    if code == 410: return "Gone"
+    if code == 411: return "Length Required"
+    if code == 412: return "Precondition Failed"
+    if code == 413: return "Content Too Large"
+    if code == 414: return "URI Too Long"
+    if code == 415: return "Unsupported Media Type"
+    if code == 416: return "Range Not Satisfiable"
+    if code == 417: return "Expectation Failed"
+    if code == 418: return "I'm a Teapot"
+    if code == 421: return "Misdirected Request"
+    if code == 422: return "Unprocessable Content"
+    if code == 423: return "Locked"
+    if code == 424: return "Failed Dependency"
+    if code == 425: return "Too Early"
+    if code == 426: return "Upgrade Required"
+    if code == 428: return "Precondition Required"
+    if code == 429: return "Too Many Requests"
+    if code == 431: return "Request Header Fields Too Large"
+    if code == 451: return "Unavailable For Legal Reasons"
+    if code == 500: return "Internal Server Error"
+    if code == 501: return "Not Implemented"
+    if code == 502: return "Bad Gateway"
+    if code == 503: return "Service Unavailable"
+    if code == 504: return "Gateway Timeout"
+    if code == 505: return "HTTP Version Not Supported"
+    if code == 506: return "Variant Also Negotiates"
+    if code == 507: return "Insufficient Storage"
+    if code == 508: return "Loop Detected"
+    if code == 510: return "Not Extended"
+    if code == 511: return "Network Authentication Required"
+    return "Unknown"
+
+` "200 OK"
+func http_status_line(int(code)) -> str:
+    return str(code) + " " + http_status_text(code)
+
+func http_is_informational(int(code)) -> bool: return code >= 100 and code < 200
+func http_is_success(int(code)) -> bool: return code >= 200 and code < 300
+func http_is_redirect(int(code)) -> bool: return code >= 300 and code < 400
+func http_is_client_error(int(code)) -> bool: return code >= 400 and code < 500
+func http_is_server_error(int(code)) -> bool: return code >= 500 and code < 600
+func http_is_error(int(code)) -> bool: return code >= 400
+
+` One cookie with its attributes.
+class HttpCookie():
+    Public str name = ""
+    Public str value = ""
+    Public str path = ""
+    Public str domain = ""
+    Public str expires = ""
+    Public str samesite = ""
+    Public int max_age = -1
+    Public bool secure = false
+    Public bool httponly = false
+
+    ` "name=value; Path=/; HttpOnly"
+    Public func to_str(child: self) -> str:
+        str r = self.name + "=" + self.value
+        if self.path.size() > 0: r = r + "; Path=" + self.path
+        if self.domain.size() > 0: r = r + "; Domain=" + self.domain
+        if self.max_age >= 0: r = r + "; Max-Age=" + str(self.max_age)
+        if self.expires.size() > 0: r = r + "; Expires=" + self.expires
+        if self.samesite.size() > 0: r = r + "; SameSite=" + self.samesite
+        if self.secure: r = r + "; Secure"
+        if self.httponly: r = r + "; HttpOnly"
+        return r
+
+` Lowercase and trim.
+func http_clean(str(s)) -> str:
+    int a = 0
+    int b = s.size()
+    while a < b and (s[a] == 32 or s[a] == 9): a = a + 1
+    while b > a and (s[b - 1] == 32 or s[b - 1] == 9): b = b - 1
+    str r = ""
+    for (int k = a; k < b; k++):
+        int c = s[k] & 255
+        if c >= 65 and c <= 90: c = c + 32
+        r.push_back(c)
+    return r
+
+` A bag of cookies: parse Set-Cookie / Cookie headers, serialize them back.
+class SimpleCookie():
+    Public array[HttpCookie] items
+
+    Public func find(child: self, str(name)) -> int:
+        for (int k = 0; k < self.items.size(); k++):
+            if self.items[k].name == name: return k
+        return -1
+
+    Public func get(child: self, str(name)) -> str:
+        int at = self.find(name)
+        if at < 0: return ""
+        return self.items[at].value
+
+    Public func set(child: self, str(name), str(value)) -> nothing:
+        int at = self.find(name)
+        if at >= 0:
+            self.items[at].value = value
+            return
+        HttpCookie c
+        c.name = name
+        c.value = value
+        self.items.push_back(c)
+
+    ` Parse one Set-Cookie header: "name=value; Path=/; HttpOnly".
+    Public func parse(child: self, str(header)) -> bool:
+        array[str] parts
+        int start = 0
+        while start <= header.size():
+            int semi = header.find(";", start)
+            if semi < 0: semi = header.size()
+            parts.push_back(header.substr(start, semi - start))
+            if semi >= header.size(): break
+            start = semi + 1
+        if parts.size() == 0: return false
+        int eq = parts[0].find("=", 0)
+        if eq < 0: return false
+        HttpCookie c
+        c.name = http_clean(parts[0].substr(0, eq))
+        c.value = parts[0].substr(eq + 1)
+        for (int k = 1; k < parts.size(); k++):
+            str p = parts[k]
+            int peq = p.find("=", 0)
+            str key = peq < 0 ? http_clean(p) : http_clean(p.substr(0, peq))
+            str val = peq < 0 ? "" : p.substr(peq + 1)
+            if key == "path":
+                c.path = val
+            else if key == "domain":
+                c.domain = val
+            else if key == "expires":
+                c.expires = val
+            else if key == "samesite":
+                c.samesite = val
+            else if key == "max-age":
+                c.max_age = std::stoi(val)
+            else if key == "secure":
+                c.secure = true
+            else if key == "httponly":
+                c.httponly = true
+        int at = self.find(c.name)
+        if at >= 0:
+            self.items[at] = c
+        else:
+            self.items.push_back(c)
+        return true
+
+    ` Load a Cookie request header: "a=1; b=2".
+    Public func load(child: self, str(header)) -> nothing:
+        int start = 0
+        while start <= header.size():
+            int semi = header.find(";", start)
+            if semi < 0: semi = header.size()
+            str piece = header.substr(start, semi - start)
+            int eq = piece.find("=", 0)
+            if eq >= 0:
+                self.set(http_clean(piece.substr(0, eq)), piece.substr(eq + 1))
+            if semi >= header.size(): break
+            start = semi + 1
+
+    ` "a=1; b=2"
+    Public func to_str(child: self) -> str:
+        str r = ""
+        for c in self.items:
+            if r.size() > 0: r = r + "; "
+            r = r + c.name + "=" + c.value
+        return r
+
+    ` Every Set-Cookie line, one per cookie.
+    Public func headers(child: self) -> array[str]:
+        array[str] r
+        for c in self.items:
+            r.push_back("Set-Cookie: " + c.to_str())
+        return r

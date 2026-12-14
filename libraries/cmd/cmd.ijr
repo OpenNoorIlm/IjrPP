@@ -1,0 +1,96 @@
+` ijr::cmd - a line-oriented command interpreter (ported from Python 3.14's
+` cmd, adapted).  Python's Cmd is meant to be subclassed with do_* methods;
+` without virtual dispatch Ijr++ registers handlers in a table instead:
+` register("name", |args| ...) then run_loop() reads lines from input() or
+` onecmd() processes them one at a time.  "?" / "help" lists commands,
+` "quit" / "exit" stop the loop.
+` Names carry no extra prefix beyond the Cmd class because imported modules
+` share one namespace.
+
+` Split a line into whitespace-separated words.
+func cmd_split(str(line)) -> array[str]:
+    array[str] r
+    str cur = ""
+    for (int k = 0; k < line.size(); k++):
+        int c = line[k] & 255
+        if c == 32 or c == 9:
+            if cur.size() > 0:
+                r.push_back(cur)
+                cur = ""
+        else:
+            cur.push_back(c)
+    if cur.size() > 0: r.push_back(cur)
+    return r
+
+` Trim spaces/tabs at both ends.
+func cmd_strip(str(s)) -> str:
+    int a = 0
+    int b = s.size()
+    while a < b and (s[a] == 32 or s[a] == 9): a = a + 1
+    while b > a and (s[b - 1] == 32 or s[b - 1] == 9): b = b - 1
+    return s.substr(a, b - a)
+
+class Cmd():
+    Public str prompt = "(Cmd) "
+    Public bool running = true
+    Public array[str] names
+    Public array[str] helps
+    Public array[func(array[str]) -> nothing] handlers
+    Public str last_line = ""
+
+    ` Register a command handler.
+    Public func add_command(child: self, str(name), func(array[str]) -> nothing(handler), str(helptext = "")) -> nothing:
+        self.names.push_back(name)
+        self.handlers.push_back(handler)
+        self.helps.push_back(helptext)
+
+    Public func index_of(child: self, str(name)) -> int:
+        for (int k = 0; k < self.names.size(); k++):
+            if self.names[k] == name: return k
+        return -1
+
+    ` One line of text: "name arg1 arg2".
+    Public func parseline(child: self, str(line), ref str(command), ref array[str](args)) -> nothing:
+        array[str] words = cmd_split(cmd_strip(line))
+        command = ""
+        args.resize(0)
+        if words.size() == 0: return
+        command = words[0]
+        for (int k = 1; k < words.size(); k++):
+            args.push_back(words[k])
+
+    ` Process one line; returns false when the interpreter should stop.
+    Public func onecmd(child: self, str(line)) -> bool:
+        self.last_line = line
+        str command = ""
+        array[str] args
+        self.parseline(line, command, args)
+        if command.size() == 0: return self.running
+        if command == "quit" or command == "exit":
+            self.running = false
+            return false
+        if command == "?" or command == "help":
+            print(self.help_text())
+            return self.running
+        int at = self.index_of(command)
+        if at < 0:
+            printl("*** Unknown syntax: ", cmd_strip(line))
+            return self.running
+        self.handlers[at](args)
+        return self.running
+
+    ` Read and process lines until quit/exit/EOF.
+    Public func run_loop(child: self) -> nothing:
+        while self.running:
+            str line = input(self.prompt)
+            if not self.onecmd(line): return
+
+    Public func help_text(child: self) -> str:
+        str r = "documented commands (type help <topic>):\n"
+        for n in self.names:
+            r = r + n + " "
+        r = r + "\n"
+        for (int k = 0; k < self.names.size(); k++):
+            if self.helps[k].size() > 0:
+                r = r + self.names[k] + ": " + self.helps[k] + "\n"
+        return r

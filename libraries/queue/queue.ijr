@@ -1,0 +1,129 @@
+` ijr::queue - FIFO, LIFO and priority queues (ported from Python 3.14's
+` queue).  Python's classes are thread-safe and block; Ijr++ has no threads
+` inside a pure library, so these are plain non-blocking containers.
+` Collections' Queue/Stack cover the simple cases; this adds a binary-heap
+` PriorityQueue plus explicit FifoQueue/LifoQueue with head indexes.
+` Names carry no extra prefix beyond the class names (FifoQueue, LifoQueue,
+` PriorityQueue) because imported modules share one namespace.
+
+` FIFO queue backed by an array and a head index.
+temp@type[T] class FifoQueue():
+    Private array[T] items
+    Private int head = 0
+
+    Public func put(child: self, T(v)) -> nothing:
+        self.items.push_back(v)
+
+    ` Remove and return the oldest item (default T when empty).
+    Public func get(child: self) -> T:
+        T v
+        if self.head >= self.items.size(): return v
+        v = self.items[self.head]
+        self.head = self.head + 1
+        if self.head > 64 and self.head * 2 > self.items.size():
+            self.compact()
+        return v
+
+    Public func peek(child: self) -> T:
+        T v
+        if self.head < self.items.size(): v = self.items[self.head]
+        return v
+
+    ` Drop the consumed prefix when it dominates the array.
+    Public func compact(child: self) -> nothing:
+        array[T] fresh
+        for (int k = self.head; k < self.items.size(); k++):
+            fresh.push_back(self.items[k])
+        self.items = fresh
+        self.head = 0
+
+    Public func size(child: self) -> int:
+        return self.items.size() - self.head
+
+    Public func empty(child: self) -> bool:
+        return self.size() == 0
+
+` LIFO stack with a queue-style interface.
+temp@type[T] class LifoQueue():
+    Private array[T] items
+
+    Public func put(child: self, T(v)) -> nothing:
+        self.items.push_back(v)
+
+    Public func get(child: self) -> T:
+        T v
+        if self.items.size() == 0: return v
+        v = self.items[self.items.size() - 1]
+        self.items.pop_back()
+        return v
+
+    Public func peek(child: self) -> T:
+        T v
+        if self.items.size() > 0: v = self.items[self.items.size() - 1]
+        return v
+
+    Public func size(child: self) -> int:
+        return self.items.size()
+
+    Public func empty(child: self) -> bool:
+        return self.items.size() == 0
+
+` Min-priority queue on a binary heap (smaller priority first; equal
+` priorities keep a stable-ish heap order).
+temp@type[T] class PriorityQueue():
+    Private array[T] items
+    Private array[int] prios
+
+    Public func put(child: self, T(item), int(priority)) -> nothing:
+        self.items.push_back(item)
+        self.prios.push_back(priority)
+        int k = self.items.size() - 1
+        while k > 0:
+            int parent = (k - 1) / 2
+            if self.prios[parent] <= self.prios[k]: break
+            self.swap(k, parent)
+            k = parent
+
+    Public func swap(child: self, int(a), int(b)) -> nothing:
+        T ti = self.items[a]
+        self.items[a] = self.items[b]
+        self.items[b] = ti
+        int tp = self.prios[a]
+        self.prios[a] = self.prios[b]
+        self.prios[b] = tp
+
+    ` Remove and return the smallest-priority item.
+    Public func get(child: self) -> T:
+        T top = self.items[0]
+        int n = self.items.size() - 1
+        if n > 0:
+            self.items[0] = self.items[n]
+            self.prios[0] = self.prios[n]
+        self.items.pop_back()
+        self.prios.pop_back()
+        int k = 0
+        while true:
+            int l = 2 * k + 1
+            int r = 2 * k + 2
+            int small = k
+            if l < self.items.size() and self.prios[l] < self.prios[small]: small = l
+            if r < self.items.size() and self.prios[r] < self.prios[small]: small = r
+            if small == k: break
+            self.swap(k, small)
+            k = small
+        return top
+
+    Public func peek(child: self) -> T:
+        T v
+        if self.items.size() > 0: v = self.items[0]
+        return v
+
+    Public func peek_priority(child: self) -> int:
+        if self.prios.size() == 0: return 0
+        return self.prios[0]
+
+    Public func size(child: self) -> int:
+        return self.items.size()
+
+    Public func empty(child: self) -> bool:
+        return self.items.size() == 0

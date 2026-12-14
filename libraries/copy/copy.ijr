@@ -1,0 +1,39 @@
+` ijr::copy - copying helpers (ported from Python 3.14's copy).
+` Ijr++ classes and arrays are C++ value types: assignment already makes a
+` deep copy, so copy() and deepcopy() are identities and no memo table is
+` needed.  The array variants exist to make the intent explicit at call
+` sites and to clone nested containers element by element.
+` Names carry a copy_ prefix because imported modules share one namespace.
+
+` Python copy.copy: a shallow copy.  Value semantics make that a plain copy.
+temp@type[T] func copy_shallow(T(x)) -> T:
+    return x
+
+` Python copy.deepcopy: a recursive copy.  Value semantics already recurse.
+temp@type[T] func copy_deep(T(x)) -> T:
+    return x
+
+func copy_array_int(array[int](xs)) -> array[int]:
+    array[int] r
+    for x in xs:
+        r.push_back(x)
+    return r
+
+func copy_array_str(array[str](xs)) -> array[str]:
+    array[str] r
+    for x in xs:
+        r.push_back(x)
+    return r
+
+func copy_array_float(array[float](xs)) -> array[float]:
+    array[float] r
+    for x in xs:
+        r.push_back(x)
+    return r
+
+` A fresh copy of every row of a 2-D int array.
+func copy_nested_int(array[array[int]](xs)) -> array[array[int]]:
+    array[array[int]] r
+    for row in xs:
+        r.push_back(copy_array_int(row))
+    return r

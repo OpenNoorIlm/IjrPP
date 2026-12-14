@@ -1,0 +1,47 @@
+import ijr::configparser
+
+func main() -> int:
+    str ini = "[DEFAULT]\nname = base\n\n[server]\nhost = 127.0.0.1\nport = 8080\ndebug = yes\n\n[paths]\nroot = /srv\nwrapped = first\n    second\n    third\n"
+    ConfigParser cp
+    if not cp.read_string(ini): return 1
+    if cp.sections().size() != 3: return 2
+    if not cp.has_section("server") or cp.has_section("nope"): return 3
+    if cp.get("server", "host") != "127.0.0.1": return 4
+    if cp.get_int("server", "port") != 8080: return 5
+    if not cp.get_bool("server", "debug"): return 6
+    ` DEFAULT values are visible everywhere
+    if cp.get("server", "name") != "base": return 7
+    if cp.get("paths", "name") != "base": return 8
+    if cp.get("server", "missing", "dflt") != "dflt": return 9
+    ` continuation lines
+    if cp.get("paths", "wrapped") != "first\nsecond\nthird": return 10
+    ` options/items
+    if cp.options("server").size() != 3: return 11
+    if cp.items("server").size() != 4: return 12
+    if not cp.has_option("server", "port"): return 13
+    if cp.has_option("server", "zzz"): return 14
+    ` write + re-read round trip
+    str cfgtext = cp.write()
+    ConfigParser cp2
+    if not cp2.read_string(cfgtext): return 15
+    if cp2.get("server", "port") != "8080": return 16
+    if cp2.get("paths", "wrapped") != "first\nsecond\nthird": return 17
+    ` comments and blank lines are ignored
+    ConfigParser c3
+    if not c3.read_string("# hi\n; there\n[a]\n# x\nk = v\n"): return 18
+    if c3.get("a", "k") != "v": return 19
+    ` errors
+    ConfigParser bad
+    if bad.read_string("k = v\n"): return 20
+    ConfigParser dup
+    if dup.read_string("[a]\nk = 1\nk = 2\n"): return 21
+    if dup.error.size() == 0: return 22
+    dup.strict = false
+    if not dup.read_string("[a]\nk = 1\nk = 2\n"): return 23
+    if dup.get("a", "k") != "2": return 24
+    ` remove_section
+    ConfigParser rm
+    rm.set("x", "k", "v")
+    if not rm.remove_section("x") or rm.has_section("x"): return 25
+    if rm.remove_section("x"): return 26
+    return 0

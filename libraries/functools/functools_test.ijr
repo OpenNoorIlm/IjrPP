@@ -1,0 +1,78 @@
+import ijr::functools
+
+func add(int(a), int(b)) -> int:
+    return a + b
+
+func dbl(int(x)) -> int:
+    return x * 2
+
+func is_even(int(x)) -> bool:
+    return x % 2 == 0
+
+func shout(str(s)) -> str:
+    return s + "!"
+
+func is_long(str(s)) -> bool:
+    return s.size() > 2
+
+func by_len(str(s)) -> int:
+    return s.size()
+
+func cmp_len(str(a), str(b)) -> int:
+    if a.size() < b.size(): return -1
+    if a.size() > b.size(): return 1
+    return 0
+
+func main() -> int:
+    ` typed function values: bare lambdas / function pointers do not
+    ` deduce against func(T) parameters
+    func(int, int) -> int fadd = add
+    func(int) -> int fdbl = dbl
+    func(int) -> bool feven = is_even
+    func(str) -> str fshout = shout
+    func(str) -> bool flong = is_long
+    func(str) -> int flen = by_len
+    func(str, str) -> int fcmp = cmp_len
+
+    array[int] xs = [1, 2, 3, 4]
+    if ft_reduce(xs, fadd) != 10: return 1
+    if ft_reduce_init(100, xs, fadd) != 110: return 2
+    array[int] empty
+    if ft_reduce(empty, fadd) != 0: return 3
+
+    array[int] mapped = ft_map_int(xs, fdbl)
+    if mapped[0] != 2 or mapped[3] != 8: return 4
+    array[str] words = ["a", "bb", "ccc"]
+    if ft_map_str(words, fshout)[0] != "a!": return 5
+    array[int] evens = ft_filter_int(xs, feven)
+    if evens.size() != 2 or evens[1] != 4: return 6
+    array[str] longs = ft_filter_str(words, flong)
+    if longs.size() != 1 or longs[0] != "ccc": return 7
+
+    if ft_max_int(xs) != 4 or ft_min_int(xs) != 1: return 8
+    if ft_max_int(empty) != 0: return 9
+    if not ft_all_int(xs) or ft_all_int([1, 0]): return 10
+    if not ft_any_int([0, 2]) or ft_any_int([0, 0]): return 11
+
+    array[str] unsorted = ["ccc", "a", "bb", "dd"]
+    array[str] byk = ft_sorted_key(unsorted, flen)
+    if byk[0] != "a" or byk[1] != "bb" or byk[3] != "ccc": return 12
+    array[str] byc = ft_sorted_cmp(unsorted, fcmp)
+    if byc[0] != "a" or byc[2] != "dd": return 13
+
+    FtCache cache
+    int c1 = cache.compute(fdbl, 21)
+    int c2 = cache.compute(fdbl, 21)
+    int c3 = cache.compute(fdbl, 5)
+    if c1 != 42 or c2 != 42 or c3 != 10 or cache.size() != 2: return 14
+
+    FtLru lru
+    lru.capacity = 2
+    lru.compute(fdbl, 1)
+    lru.compute(fdbl, 2)
+    lru.compute(fdbl, 1)
+    lru.compute(fdbl, 3)
+    if lru.size() != 2: return 15
+    if lru.find(2) != -1: return 16
+    if lru.find(1) != 0 or lru.find(3) != 1: return 17
+    return 0

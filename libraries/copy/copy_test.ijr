@@ -1,0 +1,46 @@
+import ijr::copy
+
+class Point(int(x), int(y)):
+    Public int z = 0
+
+func main() -> int:
+    int a = 5
+    int b = copy_shallow(a)
+    b = 6
+    if a != 5: return 1
+
+    array[int] xs = [1, 2, 3]
+    array[int] ys = copy_shallow(xs)
+    ys[0] = 99
+    if xs[0] != 1: return 2
+    if ys[0] != 99: return 3
+
+    array[int] zs = copy_deep(xs)
+    zs.push_back(4)
+    if xs.size() != 3: return 4
+    if zs.size() != 4: return 5
+
+    array[str] ss = ["a", "b"]
+    array[str] s2 = copy_array_str(ss)
+    s2[0] = "z"
+    if ss[0] != "a": return 6
+
+    array[float] fs = [1.5, 2.5]
+    array[float] f2 = copy_array_float(fs)
+    if f2[1] != 2.5: return 7
+
+    array[array[int]] nested
+    nested.push_back([1, 2])
+    nested.push_back([3])
+    array[array[int]] n2 = copy_nested_int(nested)
+    n2[0][0] = 42
+    if nested[0][0] != 1: return 8
+    if n2[1][0] != 3: return 9
+
+    Point p
+    p.x = 1
+    p.y = 2
+    Point q = copy_deep(p)
+    q.x = 10
+    if p.x != 1 or q.x != 10: return 10
+    return 0

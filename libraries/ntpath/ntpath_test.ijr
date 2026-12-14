@@ -1,0 +1,40 @@
+import ijr::ntpath
+
+func main() -> int:
+    if npath_sep() != "\\" or npath_altsep() != "/" or not npath_is_sep(92) or not npath_is_sep(47): return 1
+    array[str] dr = npath_splitdrive("C:\\Users\\me")
+    if dr[0] != "C:" or dr[1] != "\\Users\\me": return 2
+    array[str] unc = npath_splitdrive("\\\\host\\share\\dir")
+    if unc[0] != "\\\\host\\share" or unc[1] != "\\dir": return 3
+    array[str] nod = npath_splitdrive("rel\\x")
+    if nod[0] != "" or nod[1] != "rel\\x": return 4
+    if not npath_isabs("C:\\x") or not npath_isabs("\\\\host\\share\\x"): return 5
+    if npath_isabs("C:x") or npath_isabs("x") or npath_isabs(""): return 6
+    if npath_join(["C:\\a", "b", "c"]) != "C:\\a\\b\\c": return 7
+    if npath_join(["a", "D:\\b"]) != "D:\\b": return 8
+    if npath_join(["a\\", "b"]) != "a\\b": return 9
+    if npath_basename("C:\\a\\b.txt") != "b.txt": return 10
+    if npath_dirname("C:\\a\\b.txt") != "C:\\a": return 11
+    if npath_basename("a/b.txt") != "b.txt": return 12
+    array[str] sp = npath_split("C:\\a\\b.txt")
+    if sp[0] != "C:\\a" or sp[1] != "b.txt": return 13
+    array[str] ext = npath_splitext("C:\\a\\b.txt")
+    if ext[0] != "C:\\a\\b" or ext[1] != ".txt": return 14
+    array[str] noext = npath_splitext("C:\\a.b\\c")
+    if noext[1] != "": return 15
+    if npath_normpath("C:\\a\\..\\b\\.") != "C:\\b": return 16
+    if npath_normpath("a\\\\b//c") != "a\\b\\c": return 17
+    if npath_normpath("") != ".": return 18
+    if npath_normpath(".") != ".": return 19
+    if npath_normpath("\\a\\..\\..") != "\\": return 20
+    if npath_commonprefix(["C:\\a\\bc", "C:\\a\\bd"]) != "C:\\a\\b": return 21
+    array[str] segs = npath_segments("C:\\a\\b\\c")
+    if segs.size() != 3 or segs[2] != "c": return 22
+    if npath_relpath("C:\\a\\b\\c", "C:\\a") != "b\\c": return 23
+    if npath_relpath("C:\\a\\c", "C:\\a\\b") != "..\\c": return 24
+    if npath_relpath("C:\\x", "C:\\x") != ".": return 25
+    ` nturl2path helpers
+    if npath_url2pathname("file:///C:/a/b%20c") != "C:\\a\\b c": return 26
+    if npath_url2pathname("/c|/windows") != "c:\\windows": return 27
+    if npath_pathname2url("C:\\a\\b c") != "//C|/a/b%20c": return 28
+    return 0
