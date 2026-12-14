@@ -174,6 +174,20 @@ $kernel func dotk(array[float](a), array[float](b), ref array[float](c), int(n))
         s = s + a[k] * b[k]
     c[0] = s
 
+` More reductions on the same pattern: max keeps a running maximum (seeded
+` with -FLT_MAX), mean divides the sum by n in the shader.
+$kernel func amaxk(array[float](a), ref array[float](c), int(n)) -> nothing:
+    float s = -340282346638528859811704183484516925440.0   ` -FLT_MAX
+    for (int k = 0; k < n; k++):
+        s = a[k] > s ? a[k] : s
+    c[0] = s
+
+$kernel func meank(array[float](a), ref array[float](c), int(n)) -> nothing:
+    float s = 0.0
+    for (int k = 0; k < n; k++):
+        s = s + a[k]
+    c[0] = s / float(n)
+
 ` f64 elementwise: a double is two dwords, so each lane loads/stores a pair
 ` (global_load/store_dwordx2) and computes with v_add_f64 / v_mul_f64.
 ` gfx90c has no v_sub_f64: subtract is v_add_f64 with a negated operand.
@@ -223,6 +237,18 @@ $kernel func dot64(array[double](a), array[double](b), ref array[double](c), int
     for (int k = 0; k < n; k++):
         s = s + a[k] * b[k]
     c[0] = s
+
+$kernel func amaxk64(array[double](a), ref array[double](c), int(n)) -> nothing:
+    double s = -179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.0000000000000000000000000000000000000000000000000000   ` -DBL_MAX
+    for (int k = 0; k < n; k++):
+        s = a[k] > s ? a[k] : s
+    c[0] = s
+
+$kernel func meank64(array[double](a), ref array[double](c), int(n)) -> nothing:
+    double s = 0.0
+    for (int k = 0; k < n; k++):
+        s = s + a[k]
+    c[0] = s / double(n)
 
 ` f64 exp for softmax64: gfx90c has no v_exp_f64, the GPU shader evaluates
 ` this with f64 FMAs; this is the CPU reference (range reduction + Taylor).
@@ -295,6 +321,58 @@ $kernel func maxk64(array[double](a), array[double](b), ref array[double](c), in
 
 $kernel func mink64(array[double](a), array[double](b), ref array[double](c), int(i)) -> nothing:
     c[i] = min64(a[i], b[i])
+
+` f64 floor / ceil / round: gfx90c has v_floor_f64, v_ceil_f64 and
+` v_rndne_f64. These CPU helpers are the reference used when the kernel runs
+` on the CPU.
+func floor64(double(x)) -> double:
+    int t = int(x)
+    double d = double(t)
+    if d > x:
+        d = d - 1.0
+    return d
+
+func ceil64(double(x)) -> double:
+    int t = int(x)
+    double d = double(t)
+    if d < x:
+        d = d + 1.0
+    return d
+
+func round64(double(x)) -> double:
+    double f = floor64(x)
+    double d = x - f
+    if d > 0.5:
+        return f + 1.0
+    if d < 0.5:
+        return f
+    if int(f) % 2 == 0:
+        return f
+    return f + 1.0
+
+$kernel func floork64(array[double](a), ref array[double](c), int(i)) -> nothing:
+    c[i] = floor64(a[i])
+
+$kernel func ceilk64(array[double](a), ref array[double](c), int(i)) -> nothing:
+    c[i] = ceil64(a[i])
+
+$kernel func roundk64(array[double](a), ref array[double](c), int(i)) -> nothing:
+    c[i] = round64(a[i])
+
+` f64 tanh / sigmoid: the GPU has no such instruction, so the shader reuses
+` the software exp64 (tanh = 1 - 2/(e^(2x)+1), sigmoid = 1/(1+e^-x)).
+func tanh64(double(x)) -> double:
+    double e = exp64(2.0 * x)
+    return 1.0 - 2.0 / (e + 1.0)
+
+func sigmoid64(double(x)) -> double:
+    return 1.0 / (1.0 + exp64(-x))
+
+$kernel func tanhk64(array[double](a), ref array[double](c), int(i)) -> nothing:
+    c[i] = tanh64(a[i])
+
+$kernel func sigmoidk64(array[double](a), ref array[double](c), int(i)) -> nothing:
+    c[i] = sigmoid64(a[i])
 
 ` f64 matmul: same shape as matmul, one lane per column, v_fma_f64 inner loop.
 $kernel func matmul64(array[double](a), array[double](b), ref array[double](c), int(inner), int(cols), int(rows), int(i)) -> nothing:
@@ -399,6 +477,10 @@ func main() -> int:
     if rout[0] != 6.0: return 10
     dotk(rv, rv, rout, 3)
     if rout[0] != 14.0: return 11
+    amaxk(rv, rout, 3)
+    if rout[0] != 3.0: return 201
+    meank(rv, rout, 3)
+    if rout[0] != 2.0: return 202
     ` $insn in a kernel: popcnt/clz/ctz of the integer values
     array[float] iv = [6.0, 8.0, 15.0]
     array[float] iout = [0.0, 0.0, 0.0]
@@ -477,6 +559,10 @@ func main() -> int:
     if dout[0] != 3.0: return 37
     dot64(dv, dv, dout, 3)
     if dout[0] != 9.5: return 38
+    amaxk64(dv, dout, 3)
+    if dout[0] != 2.5: return 57
+    meank64(dv, dout, 3)
+    if dout[0] != 1.0: return 58
     ` abs / max / min / matmul on the CPU
     array[double] dneg = [-1.5, 2.5]
     for (int i = 0; i < 2; i++):
@@ -535,4 +621,23 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         log64k(lgv, dc, i)
     if dc[0] < 0.6931 or dc[0] > 0.6932 or dc[1] < 2.3025 or dc[1] > 2.3026: return 51
+    ` f64 floor / ceil / round on the CPU
+    array[double] frd = [1.5, -1.5, 2.5, -2.5]
+    array[double] frc = [0.0, 0.0, 0.0, 0.0]
+    for (int i = 0; i < 4; i++):
+        floork64(frd, frc, i)
+    if frc[0] != 1.0 or frc[1] != -2.0 or frc[2] != 2.0 or frc[3] != -3.0: return 52
+    for (int i = 0; i < 4; i++):
+        ceilk64(frd, frc, i)
+    if frc[0] != 2.0 or frc[1] != -1.0 or frc[2] != 3.0 or frc[3] != -2.0: return 53
+    for (int i = 0; i < 4; i++):
+        roundk64(frd, frc, i)
+    if frc[0] != 2.0 or frc[1] != -2.0 or frc[2] != 2.0 or frc[3] != -2.0: return 54
+    ` f64 tanh / sigmoid on the CPU
+    for (int i = 0; i < 4; i++):
+        tanhk64(frd, frc, i)
+    if frc[0] < 0.9051 or frc[0] > 0.9052 or frc[1] < -0.9052 or frc[1] > -0.9051: return 55
+    for (int i = 0; i < 4; i++):
+        sigmoidk64(frd, frc, i)
+    if frc[0] < 0.8175 or frc[0] > 0.8176 or frc[1] < 0.1824 or frc[1] > 0.1825: return 56
     return 0

@@ -113,8 +113,17 @@ func sdk_pow(float(a), float(b)) -> float:
 class Tensor():
     Private array[float] values
     Private int count = 0
+    ` A slice borrows its source's storage: view points at the first element
+    ` of the source and base is the offset. The source must outlive the view.
+    Private float* view = null
+    Private int base = 0
 
     Public func resize(child: self, int(n)) -> nothing:
+        if self.view != null:
+            if n > self.count:
+                call @ERROR SdkError("cannot grow a tensor view")
+            self.count = n
+            return
         self.values.resize(n)
         self.count = n
 
@@ -122,23 +131,45 @@ class Tensor():
         return self.count
 
     Public func fill(child: self, float(v)) -> nothing:
-        for (int i = 0; i < self.values.size(); i++):
-            self.values[i] = v
+        for (int i = 0; i < self.count; i++):
+            self.set(i, v)
 
     Public func get(child: self, int(i)) -> float:
         if i < 0 or i >= self.count:
             call @ERROR SdkError("tensor index out of range")
+        if self.view != null:
+            return self.view[self.base + i]
         return self.values[i]
 
     Public func set(child: self, int(i), float(v)) -> nothing:
         if i < 0 or i >= self.count:
             call @ERROR SdkError("tensor index out of range")
+        if self.view != null:
+            self.view[self.base + i] = v
+            return
         self.values[i] = v
+
+    ` A borrowed window over [offset, offset+n) - no copy. Works on a view
+    ` too (the window composes). The source must outlive the result.
+    Public func slice(child: self, int(offset), int(n)) -> Tensor:
+        if offset < 0 or n < 0 or offset + n > self.count:
+            call @ERROR SdkError("slice out of range")
+        Tensor v
+        if n == 0:
+            return v
+        if self.view != null:
+            v.view = self.view
+            v.base = self.base + offset
+        else:
+            v.view = &self.values[0]
+            v.base = offset
+        v.count = n
+        return v
 
     Public func copy_from(child: self, Tensor(other)) -> nothing:
         self.resize(other.size())
         for (int i = 0; i < other.size(); i++):
-            self.values[i] = other.get(i)
+            self.set(i, other.get(i))
 
     Public func print(child: self, int(limit)) -> nothing:
         int n = self.count < limit ? self.count : limit
@@ -146,7 +177,7 @@ class Tensor():
         for (int i = 0; i < n; i++):
             if i > 0:
                 line = line + ", "
-            line = line + str(self.values[i])
+            line = line + str(self.get(i))
         if self.count > limit:
             line = line + ", ..."
         printl(line + "]")
@@ -165,6 +196,8 @@ class Device():
     Public func(Tensor, Tensor, int, int, int) -> Tensor gpuMatmul = null
     Public func(Tensor, Tensor) -> float gpuDot = null
     Public func(Tensor) -> float gpuSum = null
+    Public func(Tensor) -> float gpuMean = null
+    Public func(Tensor) -> float gpuAmax = null
     Public func(Tensor, Tensor) -> Tensor gpuVecadd = null
     Public func(Tensor, Tensor) -> Tensor gpuMul = null
     Public func(Tensor) -> Tensor gpuExp = null
@@ -521,6 +554,32 @@ class Device():
             return CpuSum(a)
         return SimdSum(a)
 
+    Public func mean(child: self, Tensor(a)) -> float:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuMean != null:
+                return self.gpuMean(a)
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if a.size() == 0:
+            return 0.0
+        if self.backend == "cpu":
+            return CpuSum(a) / float(a.size())
+        return SimdSum(a) / float(a.size())
+
+    Public func amax(child: self, Tensor(a)) -> float:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuAmax != null:
+                return self.gpuAmax(a)
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if a.size() == 0:
+            return 0.0
+        float m = a.get(0)
+        for (int i = 1; i < a.size(); i++):
+            float v = a.get(i)
+            if v > m: m = v
+        return m
+
     Public func matmul(child: self, Tensor(a), Tensor(b), int(rows), int(inner), int(cols)) -> Tensor:
         if self.backend == "gpu" or self.backend == "hybrid":
             if self.gpuMatmul != null:
@@ -772,6 +831,26 @@ func Simd64Unary(Tensor64(a), ref Tensor64(c), func(double) -> double(f)) -> not
 func Simd64Exp(Tensor64(a), ref Tensor64(c)) -> nothing:
     Simd64Unary(a, c, sdk_exp64)
 
+` The binary twin of Simd64Unary: block movement is SIMD, the scalar f runs
+` per lane (the runtime has no vector f64 min/max/pow either).
+func Simd64Binary(Tensor64(a), Tensor64(b), ref Tensor64(c), func(double, double) -> double(f)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        SIMD::double vb = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+            vb[l] = b.get(i + l)
+        for (int l = 0; l < 4; l++):
+            va[l] = f(va[l], vb[l])
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, va[l])
+        i = i + 4
+    while i < n:
+        c.set(i, f(a.get(i), b.get(i)))
+        i = i + 1
 func Simd64Sqrt(Tensor64(a), ref Tensor64(c)) -> nothing:
     Simd64Unary(a, c, sdk_sqrt64)
 
@@ -1096,13 +1175,93 @@ func sdk_log64(double(x)) -> double:
 func sdk_abs64(double(x)) -> double:
     return x < 0.0 ? -x : x
 
+` floor/ceil/round in f64 without a hardware instruction: int is 64-bit, and
+` above 2^53 every double is already an integer, so clamp there to stay in
+` range and return x unchanged.
+func sdk_floor64(double(x)) -> double:
+    if x >= 9007199254740992.0 or x <= -9007199254740992.0:
+        return x
+    int t = int(x)
+    double d = double(t)
+    if d > x:
+        d = d - 1.0
+    return d
+
+func sdk_ceil64(double(x)) -> double:
+    if x >= 9007199254740992.0 or x <= -9007199254740992.0:
+        return x
+    int t = int(x)
+    double d = double(t)
+    if d < x:
+        d = d + 1.0
+    return d
+
+` Round to nearest, ties to even - the GPU's v_rndne_f64.
+func sdk_round64(double(x)) -> double:
+    if x >= 9007199254740992.0 or x <= -9007199254740992.0:
+        return x
+    double f = sdk_floor64(x)
+    double d = x - f
+    if d > 0.5:
+        return f + 1.0
+    if d < 0.5:
+        return f
+    if int(f) % 2 == 0:
+        return f
+    return f + 1.0
+
+` tanh via the f64 exponential: 1 - 2/(e^(2x)+1) stays in [-1,1] even when
+` e overflows (the quotient goes to zero).
+func sdk_tanh64(double(x)) -> double:
+    double e = sdk_exp64(2.0 * x)
+    return 1.0 - 2.0 / (e + 1.0)
+
+func sdk_sigmoid64(double(x)) -> double:
+    return 1.0 / (1.0 + sdk_exp64(-x))
+
+` Sine with range reduction to [-pi/2, pi/2] (sin(pi-y)=sin(y)) and a Taylor
+` series carried to degree 25, so the truncation error is below 1e-20 there.
+func sdk_sin64(double(x)) -> double:
+    double twopi = 6.283185307179586
+    double pi = 3.141592653589793
+    double halfpi = 1.5707963267948966
+    double y = x - twopi * sdk_floor64(x / twopi + 0.5)
+    if y > halfpi:
+        y = pi - y
+    if y < -halfpi:
+        y = -pi - y
+    double y2 = y * y
+    double term = y
+    double total = y
+    for (int i = 1; i <= 12; i++):
+        term = -term * y2 / double((2 * i) * (2 * i + 1))
+        total = total + term
+    return total
+
+func sdk_cos64(double(x)) -> double:
+    return sdk_sin64(x + 1.5707963267948966)
+
+` pow only has the positive-base domain of the f32 helper: exp(b*log(a)).
+func sdk_pow64(double(a), double(b)) -> double:
+    if a <= 0.0:
+        return 0.0
+    return sdk_exp64(b * sdk_log64(a))
+
 ` A flat, growable double tensor. 1-D by convention; 2-D ops pass
 ` rows/cols explicitly. Data is owned; copies are deep (Ijr value types).
 class Tensor64():
     Private array[double] values
     Private int count = 0
+    ` Borrowed storage for a slice; see Tensor.
+    Private double* view = null
+    Private int base = 0
 
     Public func resize(child: self, int(n)) -> nothing:
+        if self.view != null:
+            if n > self.count:
+                call @ERROR SdkError("cannot grow a tensor64 view")
+            self.count = n
+            return
         self.values.resize(n)
         self.count = n
 
@@ -1110,23 +1269,43 @@ class Tensor64():
         return self.count
 
     Public func fill(child: self, double(v)) -> nothing:
-        for (int i = 0; i < self.values.size(); i++):
-            self.values[i] = v
+        for (int i = 0; i < self.count; i++):
+            self.set(i, v)
 
     Public func get(child: self, int(i)) -> double:
         if i < 0 or i >= self.count:
             call @ERROR SdkError("tensor64 index out of range")
+        if self.view != null:
+            return self.view[self.base + i]
         return self.values[i]
 
     Public func set(child: self, int(i), double(v)) -> nothing:
         if i < 0 or i >= self.count:
             call @ERROR SdkError("tensor64 index out of range")
+        if self.view != null:
+            self.view[self.base + i] = v
+            return
         self.values[i] = v
+
+    Public func slice(child: self, int(offset), int(n)) -> Tensor64:
+        if offset < 0 or n < 0 or offset + n > self.count:
+            call @ERROR SdkError("slice out of range")
+        Tensor64 v
+        if n == 0:
+            return v
+        if self.view != null:
+            v.view = self.view
+            v.base = self.base + offset
+        else:
+            v.view = &self.values[0]
+            v.base = offset
+        v.count = n
+        return v
 
     Public func copy_from(child: self, Tensor64(other)) -> nothing:
         self.resize(other.size())
         for (int i = 0; i < other.size(); i++):
-            self.values[i] = other.get(i)
+            self.set(i, other.get(i))
 
     Public func print(child: self, int(limit)) -> nothing:
         int n = self.count < limit ? self.count : limit
@@ -1134,7 +1313,7 @@ class Tensor64():
         for (int i = 0; i < n; i++):
             if i > 0:
                 line = line + ", "
-            line = line + str(self.values[i])
+            line = line + str(self.get(i))
         if self.count > limit:
             line = line + ", ..."
         printl(line + "]")
@@ -1288,6 +1467,16 @@ class Device64():
     Public func(Tensor64) -> Tensor64 gpuSoftmax = null
     Public func(Tensor64) -> double gpuSum = null
     Public func(Tensor64, Tensor64) -> double gpuDot = null
+    Public func(Tensor64) -> double gpuMean = null
+    Public func(Tensor64) -> double gpuAmax = null
+    Public func(Tensor64) -> Tensor64 gpuTanh = null
+    Public func(Tensor64) -> Tensor64 gpuSigmoid = null
+    Public func(Tensor64) -> Tensor64 gpuFloor = null
+    Public func(Tensor64) -> Tensor64 gpuCeil = null
+    Public func(Tensor64) -> Tensor64 gpuRound = null
+    Public func(Tensor64) -> Tensor64 gpuSin = null
+    Public func(Tensor64) -> Tensor64 gpuCos = null
+    Public func(Tensor64, Tensor64) -> Tensor64 gpuPow = null
 
     Public static func cpu() -> Device64:
         Device64 d
@@ -1484,6 +1673,32 @@ class Device64():
             return Simd64Sum(a)
         return Cpu64Sum(a)
 
+    Public func mean(child: self, Tensor64(a)) -> double:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuMean != null:
+                return self.gpuMean(a)
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if a.size() == 0:
+            return 0.0
+        if self.backend == "simd":
+            return Simd64Sum(a) / double(a.size())
+        return Cpu64Sum(a) / double(a.size())
+
+    Public func amax(child: self, Tensor64(a)) -> double:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuAmax != null:
+                return self.gpuAmax(a)
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if a.size() == 0:
+            return 0.0
+        double m = a.get(0)
+        for (int i = 1; i < a.size(); i++):
+            double v = a.get(i)
+            if v > m: m = v
+        return m
+
     Public func dot(child: self, Tensor64(a), Tensor64(b)) -> double:
         if self.backend == "gpu" or self.backend == "hybrid":
             if self.gpuDot != null:
@@ -1513,3 +1728,120 @@ class Device64():
         if self.backend == "simd":
             return Simd64Softmax(a)
         return Cpu64Softmax(a)
+
+    ` ---------------- f64 elementwise extras ----------------
+    ` tanh/sigmoid come from the f64 exponential; sin/cos from the reduced
+    ` Taylor series; floor/ceil/round from the int-clamped helpers. The GPU
+    ` hook is used when the backend installs one (floor/ceil/round have a
+    ` native f64 instruction, tanh/sigmoid can reuse the software exp64).
+    Public func tanh(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuTanh != null:
+                c.copy_from(self.gpuTanh(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if self.backend == "simd":
+            Simd64Unary(a, c, sdk_tanh64)
+            return
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_tanh64(a.get(i)))
+
+    Public func sigmoid(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuSigmoid != null:
+                c.copy_from(self.gpuSigmoid(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if self.backend == "simd":
+            Simd64Unary(a, c, sdk_sigmoid64)
+            return
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_sigmoid64(a.get(i)))
+
+    Public func floor(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuFloor != null:
+                c.copy_from(self.gpuFloor(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if self.backend == "simd":
+            Simd64Unary(a, c, sdk_floor64)
+            return
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_floor64(a.get(i)))
+
+    Public func ceil(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuCeil != null:
+                c.copy_from(self.gpuCeil(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if self.backend == "simd":
+            Simd64Unary(a, c, sdk_ceil64)
+            return
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_ceil64(a.get(i)))
+
+    Public func round(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuRound != null:
+                c.copy_from(self.gpuRound(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if self.backend == "simd":
+            Simd64Unary(a, c, sdk_round64)
+            return
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_round64(a.get(i)))
+
+    Public func sin(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuSin != null:
+                c.copy_from(self.gpuSin(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if self.backend == "simd":
+            Simd64Unary(a, c, sdk_sin64)
+            return
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_sin64(a.get(i)))
+
+    Public func cos(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuCos != null:
+                c.copy_from(self.gpuCos(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if self.backend == "simd":
+            Simd64Unary(a, c, sdk_cos64)
+            return
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_cos64(a.get(i)))
+
+    Public func pow(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuPow != null:
+                c.copy_from(self.gpuPow(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        if self.backend == "simd":
+            Simd64Binary(a, b, c, sdk_pow64)
+            return
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_pow64(a.get(i), b.get(i)))

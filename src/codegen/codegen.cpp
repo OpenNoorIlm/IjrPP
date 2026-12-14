@@ -2350,6 +2350,33 @@ bool matchKernel64(FuncDecl& f, GpuPlan& plan) {
             plan.op = GpuOp::Abs;
             return true;
         }
+        // floor64/ceil64/round64(a[i]) - v_floor_f64 / v_ceil_f64 / v_rndne_f64
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "floor64")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Floor;
+            return true;
+        }
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "ceil64")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Ceil;
+            return true;
+        }
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "round64")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Round;
+            return true;
+        }
+        // tanh64/sigmoid64(a[i]) - built on the software exp64
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "tanh64")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Tanh;
+            return true;
+        }
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "sigmoid64")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Sigmoid;
+            return true;
+        }
         // max64(a[i], b[i]) / min64(a[i], b[i]) - v_max_f64 / v_min_f64
         if (cl->args.size() == 2 && sameIdent(cl->callee.get(), "max64")) {
             if (!arrIndex(cl->args[0].get(), x) || !arrIndex(cl->args[1].get(), y)) return false;
@@ -2697,7 +2724,7 @@ bool matchSoftmax64(FuncDecl& f, SoftmaxPlan&) {
 //    dotk is the same with a[k] * b[k].
 // ============================================================
 
-struct ReducePlan { bool usesB = false; };
+struct ReducePlan { bool usesB = false; int op = 0; };   // op: 0 sum, 1 dot, 2 max, 3 mean
 
 bool matchReduce(FuncDecl& f, ReducePlan& plan) {
     if (f.params.size() != 3 && f.params.size() != 4) return false;
@@ -2717,8 +2744,17 @@ bool matchReduce(FuncDecl& f, ReducePlan& plan) {
 
     auto* s = dynamic_cast<VarDecl*>(f.body[0].get());
     if (!s || s->name != "s" || !s->init) return false;
-    auto* z = dynamic_cast<const FloatLit*>(s->init.get());
-    if (!z || z->value != 0.0) return false;
+    double initVal = 0.0;
+    bool haveInit = false;
+    if (auto* z = dynamic_cast<const FloatLit*>(s->init.get())) { initVal = z->value; haveInit = true; }
+    else if (auto* u = dynamic_cast<UnaryExpr*>(s->init.get())) {
+        if (u->op == UnOp::Neg)
+            if (auto* f = dynamic_cast<const FloatLit*>(u->operand.get())) { initVal = -f->value; haveInit = true; }
+    }
+    if (!haveInit) return false;
+    const bool zeroInit = initVal == 0.0;
+    const bool negInit = initVal < 0.0;   // the max reduction starts at -FLT_MAX
+    if (!zeroInit && !negInit) return false;
 
     auto* fs = dynamic_cast<ForStmt*>(f.body[1].get());
     if (!fs || !fs->init || fs->init->name != "k" || fs->inc_op != IncOp::Inc) return false;
@@ -2728,17 +2764,30 @@ bool matchReduce(FuncDecl& f, ReducePlan& plan) {
     auto* es = dynamic_cast<ExprStmt*>(fs->body[0].get());
     auto* as = es ? dynamic_cast<AssignExpr*>(es->expr.get()) : nullptr;
     if (!as || !sameIdent(as->target.get(), "s")) return false;
-    auto* add = asBin(as->value.get(), BinOp::Add);
-    if (!add || !sameIdent(add->l.get(), "s")) return false;
-    if (hasB) {
-        auto* mul = asBin(add->r.get(), BinOp::Mul);
-        if (!mul) return false;
-        auto* ia2 = asIndex(mul->l.get(), A);
-        auto* ib2 = asIndex(mul->r.get(), ar[1]);
-        if (!ia2 || !ib2 || !sameIdent(index_of(ia2), "k") || !sameIdent(index_of(ib2), "k")) return false;
+    if (auto* add = asBin(as->value.get(), BinOp::Add)) {
+        if (!sameIdent(add->l.get(), "s")) return false;
+        if (hasB) {
+            auto* mul = asBin(add->r.get(), BinOp::Mul);
+            if (!mul) return false;
+            auto* ia2 = asIndex(mul->l.get(), A);
+            auto* ib2 = asIndex(mul->r.get(), ar[1]);
+            if (!ia2 || !ib2 || !sameIdent(index_of(ia2), "k") || !sameIdent(index_of(ib2), "k")) return false;
+            plan.op = 1;   // dot
+        } else {
+            auto* ia = asIndex(add->r.get(), A);
+            if (!ia || !sameIdent(index_of(ia), "k")) return false;
+        }
+    } else if (auto* ter = dynamic_cast<TernaryExpr*>(as->value.get())) {
+        if (!negInit) return false;
+        auto* gt = asBin(ter->cond.get(), BinOp::Gt);
+        if (!gt || !sameIdent(gt->r.get(), "s")) return false;
+        auto* ia = asIndex(gt->l.get(), A);
+        auto* ta = asIndex(ter->then_e.get(), A);
+        if (!ia || !ta || !sameIdent(index_of(ia), "k") || !sameIdent(index_of(ta), "k")) return false;
+        if (!sameIdent(ter->else_e.get(), "s")) return false;
+        plan.op = 2;   // max
     } else {
-        auto* ia = asIndex(add->r.get(), A);
-        if (!ia || !sameIdent(index_of(ia), "k")) return false;
+        return false;
     }
 
     auto* es2 = dynamic_cast<ExprStmt*>(f.body[2].get());
@@ -2747,7 +2796,14 @@ bool matchReduce(FuncDecl& f, ReducePlan& plan) {
     auto* dst = asIndex(as2->target.get(), C);
     if (!dst) return false;
     auto* zero = dynamic_cast<const IntLit*>(index_of(dst));
-    return zero && zero->value == 0 && sameIdent(as2->value.get(), "s");
+    if (!zero || zero->value != 0) return false;
+    if (sameIdent(as2->value.get(), "s")) return true;
+    auto* dv = asBin(as2->value.get(), BinOp::Div);
+    if (dv && sameIdent(dv->l.get(), "s") && plan.op == 0) {
+        plan.op = 3;   // mean = sum / n
+        return true;
+    }
+    return false;
 }
 
 // The f64 twin of matchReduce: array[double] parameters, a double
@@ -2770,8 +2826,17 @@ bool matchReduce64(FuncDecl& f, ReducePlan& plan) {
 
     auto* s = dynamic_cast<VarDecl*>(f.body[0].get());
     if (!s || s->name != "s" || !s->init) return false;
-    auto* z = dynamic_cast<const FloatLit*>(s->init.get());
-    if (!z || z->value != 0.0) return false;
+    double initVal = 0.0;
+    bool haveInit = false;
+    if (auto* z = dynamic_cast<const FloatLit*>(s->init.get())) { initVal = z->value; haveInit = true; }
+    else if (auto* u = dynamic_cast<UnaryExpr*>(s->init.get())) {
+        if (u->op == UnOp::Neg)
+            if (auto* f = dynamic_cast<const FloatLit*>(u->operand.get())) { initVal = -f->value; haveInit = true; }
+    }
+    if (!haveInit) return false;
+    const bool zeroInit = initVal == 0.0;
+    const bool negInit = initVal < 0.0;   // the max reduction starts at -FLT_MAX
+    if (!zeroInit && !negInit) return false;
 
     auto* fs = dynamic_cast<ForStmt*>(f.body[1].get());
     if (!fs || !fs->init || fs->init->name != "k" || fs->inc_op != IncOp::Inc) return false;
@@ -2781,17 +2846,30 @@ bool matchReduce64(FuncDecl& f, ReducePlan& plan) {
     auto* es = dynamic_cast<ExprStmt*>(fs->body[0].get());
     auto* as = es ? dynamic_cast<AssignExpr*>(es->expr.get()) : nullptr;
     if (!as || !sameIdent(as->target.get(), "s")) return false;
-    auto* add = asBin(as->value.get(), BinOp::Add);
-    if (!add || !sameIdent(add->l.get(), "s")) return false;
-    if (hasB) {
-        auto* mul = asBin(add->r.get(), BinOp::Mul);
-        if (!mul) return false;
-        auto* ia2 = asIndex(mul->l.get(), A);
-        auto* ib2 = asIndex(mul->r.get(), ar[1]);
-        if (!ia2 || !ib2 || !sameIdent(index_of(ia2), "k") || !sameIdent(index_of(ib2), "k")) return false;
+    if (auto* add = asBin(as->value.get(), BinOp::Add)) {
+        if (!sameIdent(add->l.get(), "s")) return false;
+        if (hasB) {
+            auto* mul = asBin(add->r.get(), BinOp::Mul);
+            if (!mul) return false;
+            auto* ia2 = asIndex(mul->l.get(), A);
+            auto* ib2 = asIndex(mul->r.get(), ar[1]);
+            if (!ia2 || !ib2 || !sameIdent(index_of(ia2), "k") || !sameIdent(index_of(ib2), "k")) return false;
+            plan.op = 1;   // dot
+        } else {
+            auto* ia = asIndex(add->r.get(), A);
+            if (!ia || !sameIdent(index_of(ia), "k")) return false;
+        }
+    } else if (auto* ter = dynamic_cast<TernaryExpr*>(as->value.get())) {
+        if (!negInit) return false;
+        auto* gt = asBin(ter->cond.get(), BinOp::Gt);
+        if (!gt || !sameIdent(gt->r.get(), "s")) return false;
+        auto* ia = asIndex(gt->l.get(), A);
+        auto* ta = asIndex(ter->then_e.get(), A);
+        if (!ia || !ta || !sameIdent(index_of(ia), "k") || !sameIdent(index_of(ta), "k")) return false;
+        if (!sameIdent(ter->else_e.get(), "s")) return false;
+        plan.op = 2;   // max
     } else {
-        auto* ia = asIndex(add->r.get(), A);
-        if (!ia || !sameIdent(index_of(ia), "k")) return false;
+        return false;
     }
 
     auto* es2 = dynamic_cast<ExprStmt*>(f.body[2].get());
@@ -2800,7 +2878,14 @@ bool matchReduce64(FuncDecl& f, ReducePlan& plan) {
     auto* dst = asIndex(as2->target.get(), C);
     if (!dst) return false;
     auto* zero = dynamic_cast<const IntLit*>(index_of(dst));
-    return zero && zero->value == 0 && sameIdent(as2->value.get(), "s");
+    if (!zero || zero->value != 0) return false;
+    if (sameIdent(as2->value.get(), "s")) return true;
+    auto* dv = asBin(as2->value.get(), BinOp::Div);
+    if (dv && sameIdent(dv->l.get(), "s") && plan.op == 0) {
+        plan.op = 3;   // mean = sum / n
+        return true;
+    }
+    return false;
 }
 
 // ============================================================
@@ -3010,7 +3095,7 @@ void emitLog64Consts(GpuAsm& g);
 // v_div_f64 (division is v_mul_f64 by v_rcp_f64).
 void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
     prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
-    if (plan.op == GpuOp::Exp) {
+    if (plan.op == GpuOp::Exp || plan.op == GpuOp::Tanh || plan.op == GpuOp::Sigmoid) {
         emitExp64Consts(g);
     }
     if (plan.op == GpuOp::Log) {
@@ -3024,13 +3109,46 @@ void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
     g.emit(0xD0D9007E, "v_cmpx_lt_u32 exec, v0, s7");
     g.emit(0x00000F00);
     g.branch(0xBF880000, "s_cbranch_execz edone", "edone");
-    if (plan.op == GpuOp::Exp) {
+    if (plan.op == GpuOp::Exp || plan.op == GpuOp::Tanh || plan.op == GpuOp::Sigmoid) {
         g.emit(0xDC548000, "global_load_dwordx2 v[7:8], v0, s[0:1]");
         g.emit(0x07000000);
         g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+        if (plan.op == GpuOp::Tanh) {
+            g.emit(0xD2800007, "v_add_f64 v[7:8], v[7:8], v[7:8]");   // 2x
+            g.emit(0x00020F07);
+        } else if (plan.op == GpuOp::Sigmoid) {
+            g.emit(0x2A1010FF, "v_xor_b32 v8, 0x80000000, v8");       // -x
+            g.emit(0x80000000);
+        }
         emitExp64(g);
-        g.emit(0xDC748000, "global_store_dwordx2 v0, v[7:8], s[4:5]");
-        g.emit(0x00040700);
+        if (plan.op == GpuOp::Tanh) {
+            g.emit(0xD2800009, "v_add_f64 v[9:10], v[7:8], s[12:13]"); // d = e + 1
+            g.emit(0x00001907);
+            g.emit(0x7E164B09, "v_rcp_f64 v[11:12], v[9:10]");        // q ~ 1/d
+            g.emit(0xD1CC000D, "v_fma_f64 v[13:14], -v[9:10], v[11:12], s[40:41]"); // 2 - d*q
+            g.emit(0x20A21709);
+            g.emit(0xD281000B, "v_mul_f64 v[11:12], v[11:12], v[13:14]"); // q = q*(2-d*q)
+            g.emit(0x00021B0B);
+            g.emit(0xD2800007, "v_add_f64 v[7:8], v[11:12], v[11:12]"); // 2/(e+1)
+            g.emit(0x0002170B);
+            g.emit(0xD2800007, "v_add_f64 v[7:8], -v[7:8], s[12:13]"); // 1 - ...
+            g.emit(0x20001907);
+            g.emit(0xDC748000, "global_store_dwordx2 v0, v[7:8], s[4:5]");
+            g.emit(0x00040700);
+        } else if (plan.op == GpuOp::Sigmoid) {
+            g.emit(0xD2800009, "v_add_f64 v[9:10], v[7:8], s[12:13]"); // d = e + 1
+            g.emit(0x00001907);
+            g.emit(0x7E164B09, "v_rcp_f64 v[11:12], v[9:10]");
+            g.emit(0xD1CC000D, "v_fma_f64 v[13:14], -v[9:10], v[11:12], s[40:41]");
+            g.emit(0x20A21709);
+            g.emit(0xD281000B, "v_mul_f64 v[11:12], v[11:12], v[13:14]");
+            g.emit(0x00021B0B);
+            g.emit(0xDC748000, "global_store_dwordx2 v0, v[11:12], s[4:5]");
+            g.emit(0x00040B00);
+        } else {
+            g.emit(0xDC748000, "global_store_dwordx2 v0, v[7:8], s[4:5]");
+            g.emit(0x00040700);
+        }
     } else {
     g.emit(0xDC548000, "global_load_dwordx2 v[1:2], v0, s[0:1]");
     g.emit(0x01000000);
@@ -3074,6 +3192,12 @@ void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
     } else if (plan.op == GpuOp::Abs) {
         g.emit(0x260404FF, "v_and_b32 v2, 0x7fffffff, v2");   // clear the sign bit (high dword)
         g.emit(0x7FFFFFFF);
+    } else if (plan.op == GpuOp::Floor) {
+        g.emit(0x7E023501, "v_floor_f64 v[1:2], v[1:2]");
+    } else if (plan.op == GpuOp::Ceil) {
+        g.emit(0x7E023101, "v_ceil_f64 v[1:2], v[1:2]");
+    } else if (plan.op == GpuOp::Round) {
+        g.emit(0x7E023301, "v_rndne_f64 v[1:2], v[1:2]");
     } else if (plan.op == GpuOp::Max) {
         g.emit(0xD2830001, "v_max_f64 v[1:2], v[1:2], v[3:4]");
         g.emit(0x00020701);
@@ -3498,7 +3622,12 @@ void buildSoftmax64(GpuAsm& g) {
 
 void buildReduce(GpuAsm& g, const ReducePlan& plan) {
     prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
-    g.emit(0x7E020280, "v_mov_b32 v1, 0");         // acc
+    if (plan.op == 2) {
+        g.emit(0x7E0202FF, "v_mov_b32 v1, 0xff800000"); // acc = -inf for max
+        g.emit(0xFF800000);
+    } else {
+        g.emit(0x7E020280, "v_mov_b32 v1, 0");         // acc
+    }
     g.emit(0x7E060280, "v_mov_b32 v3, 0");         // a offset
     if (plan.usesB)
         g.emit(0x7E080280, "v_mov_b32 v4, 0");     // b offset
@@ -3516,6 +3645,8 @@ void buildReduce(GpuAsm& g, const ReducePlan& plan) {
     if (plan.usesB) {
         g.emit(0xD1CB0001, "v_fma_f32 v1, v5, v6, v1");
         g.emit(0x04060D05);
+    } else if (plan.op == 2) {
+        g.emit(0x16020B01, "v_max_f32 v1, v1, v5");
     } else {
         g.emit(0x02020B01, "v_add_f32 v1, v1, v5");
     }
@@ -3527,6 +3658,12 @@ void buildReduce(GpuAsm& g, const ReducePlan& plan) {
     g.emit(0x7D9A0E80, "v_cmp_ne_u32 vcc, 0, v7");
     g.branch(0xBF870000, "s_cbranch_vccnz kloop", "kloop");
     g.label("done");
+    if (plan.op == 3) {
+        g.emit(0x7E040206, "v_mov_b32 v2, s6");        // n
+        g.emit(0x7E040D02, "v_cvt_f32_u32 v2, v2");
+        g.emit(0x7E044502, "v_rcp_f32 v2, v2");
+        g.emit(0x0A020501, "v_mul_f32 v1, v1, v2");    // sum / n
+    }
     g.emit(0x7E000280, "v_mov_b32 v0, 0");
     g.emit(0xDC708000, "global_store_dword v0, v1, s[4:5]");
     g.emit(0x00040100);
@@ -3542,7 +3679,14 @@ void buildReduce64(GpuAsm& g, const ReducePlan& plan) {
     prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
     g.emit(0x7E000280, "v_mov_b32 v0, 0");          // store offset
     g.emit(0x7E020280, "v_mov_b32 v1, 0");          // acc lo
-    g.emit(0x7E040280, "v_mov_b32 v2, 0");          // acc hi
+    if (plan.op == 2) {
+        g.emit(0x7E0402FF, "v_mov_b32 v2, 0xfff00000"); // acc hi = -inf for max
+        g.emit(0xFFF00000);
+    } else {
+        g.emit(0x7E040280, "v_mov_b32 v2, 0");      // acc hi
+    }
+    if (plan.op == 3)
+        g.emit(0xBE870006, "s_mov_b32 s7, s6");     // keep n for the mean
     g.emit(0x7E060280, "v_mov_b32 v3, 0");          // a offset
     if (plan.usesB)
         g.emit(0x7E080280, "v_mov_b32 v4, 0");      // b offset
@@ -3559,6 +3703,9 @@ void buildReduce64(GpuAsm& g, const ReducePlan& plan) {
     if (plan.usesB) {
         g.emit(0xD1CC0001, "v_fma_f64 v[1:2], v[5:6], v[7:8], v[1:2]");
         g.emit(0x04060F05);
+    } else if (plan.op == 2) {
+        g.emit(0xD2830001, "v_max_f64 v[1:2], v[1:2], v[5:6]");
+        g.emit(0x00020B01);
     } else {
         g.emit(0xD2800001, "v_add_f64 v[1:2], v[1:2], v[5:6]");
         g.emit(0x00020B01);
@@ -3570,6 +3717,12 @@ void buildReduce64(GpuAsm& g, const ReducePlan& plan) {
     g.emit(0xBF068006, "s_cmp_eq_u32 s6, 0");
     g.branch(0xBF840000, "s_cbranch_scc0 kloop", "kloop");
     g.label("done");
+    if (plan.op == 3) {
+        g.emit(0x7E062C07, "v_cvt_f64_u32 v[3:4], s7");  // n
+        g.emit(0x7E064B03, "v_rcp_f64 v[3:4], v[3:4]");
+        g.emit(0xD2810001, "v_mul_f64 v[1:2], v[1:2], v[3:4]"); // sum / n
+        g.emit(0x00020701);
+    }
     g.emit(0xDC748000, "global_store_dwordx2 v0, v[1:2], s[4:5]");
     g.emit(0x00040100);
     g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");

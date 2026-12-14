@@ -718,6 +718,101 @@ func main() -> int:
     if CheckTol("gpu exp64", GpuMap64("exp64", exv, none64), wexp64, 0.000000000001) != 0: return 87
     if CheckTol("gpu log64", GpuMap64("log64", lpv, none64), wlog64, 0.00000000001) != 0: return 88
 
+    ` ---- f64 floor / ceil / round (native v_*_f64 on gfx90c) ----
+    array[double] frv
+    array[double] wfloor
+    array[double] wceil
+    array[double] wrnd
+    for (int i = 0; i < 64; i++):
+        double x = double(i) * 0.37 - 11.1
+        frv.push_back(x)
+        wfloor.push_back(sdk_floor64(x))
+        wceil.push_back(sdk_ceil64(x))
+        wrnd.push_back(sdk_round64(x))
+    if CheckTol("gpu floor64", GpuMap64("floor64", frv, none64), wfloor, 0.0) != 0: return 108
+    if CheckTol("gpu ceil64", GpuMap64("ceil64", frv, none64), wceil, 0.0) != 0: return 109
+    if CheckTol("gpu round64", GpuMap64("round64", frv, none64), wrnd, 0.0) != 0: return 110
+    ` the Device64 hooks
+    d64.gpuFloor = GpuFloor64T
+    d64.gpuCeil = GpuCeil64T
+    d64.gpuRound = GpuRound64T
+    Tensor64 tfr = ArrTensor64(frv)
+    d64.floor(tfr, tc)
+    for (int i = 0; i < 64; i++):
+        if not Near(tc.get(i), wfloor[i], 0.0): return 111
+    d64.ceil(tfr, tc)
+    for (int i = 0; i < 64; i++):
+        if not Near(tc.get(i), wceil[i], 0.0): return 112
+    d64.round(tfr, tc)
+    for (int i = 0; i < 64; i++):
+        if not Near(tc.get(i), wrnd[i], 0.0): return 113
+
+    ` ---- f64 tanh / sigmoid (software exp64 inside the shader) ----
+    array[double] thv
+    array[double] wtanh
+    array[double] wsig
+    for (int i = 0; i < 64; i++):
+        double x = double(i) * 0.21 - 6.5
+        thv.push_back(x)
+        wtanh.push_back(sdk_tanh64(x))
+        wsig.push_back(sdk_sigmoid64(x))
+    ` v_rcp_f64 is an approximation (the same one div64 uses), so the
+    ` software-exp tanh/sigmoid carry a 1e-9 relative tolerance.
+    if CheckTol("gpu tanh64", GpuMap64("tanh64", thv, none64), wtanh, 0.000000001) != 0: return 114
+    if CheckTol("gpu sigmoid64", GpuMap64("sigmoid64", thv, none64), wsig, 0.000000001) != 0: return 115
+    d64.gpuTanh = GpuTanh64T
+    d64.gpuSigmoid = GpuSigmoid64T
+    Tensor64 tth = ArrTensor64(thv)
+    d64.tanh(tth, tc)
+    for (int i = 0; i < 64; i++):
+        if not Near(tc.get(i), wtanh[i], 0.000000001): return 116
+    d64.sigmoid(tth, tc)
+    for (int i = 0; i < 64; i++):
+        if not Near(tc.get(i), wsig[i], 0.000000001): return 117
+
+    ` ---- max / mean reductions on the GPU ----
+    Device dr = Device::gpu()
+    Tensor rv3 = dr.tensor(64)
+    float wmax3 = -1000000.0
+    float wsum3 = 0.0
+    for (int i = 0; i < 64; i++):
+        float x = float(i % 11) - 5.0
+        rv3.set(i, x)
+        if x > wmax3: wmax3 = x
+        wsum3 = wsum3 + x
+    if not Near(double(GpuAmaxT(rv3)), double(wmax3), 0.000001): return 118
+    if not Near(double(GpuMeanT(rv3)), double(wsum3 / 64.0), 0.000001): return 119
+    dr.gpuAmax = GpuAmaxT
+    dr.gpuMean = GpuMeanT
+    if not Near(double(dr.amax(rv3)), double(wmax3), 0.000001): return 120
+    if not Near(double(dr.mean(rv3)), double(wsum3 / 64.0), 0.000001): return 121
+    double wmaxd = da[0]
+    double wsumd = 0.0
+    for (int i = 0; i < 64; i++):
+        if da[i] > wmaxd: wmaxd = da[i]
+        wsumd = wsumd + da[i]
+    Tensor64 tda = ArrTensor64(da)
+    if not Near(GpuAmax64T(tda), wmaxd, 0.000001): return 122
+    if not Near(GpuMean64T(tda), wsumd / 64.0, 0.000001): return 123
+    d64.gpuAmax = GpuAmax64T
+    d64.gpuMean = GpuMean64T
+    if not Near(d64.amax(tda), wmaxd, 0.000001): return 124
+    if not Near(d64.mean(tda), wsumd / 64.0, 0.000001): return 125
+
+    ` ---- tensor views reach the GPU hooks (a slice is get/set) ----
+    Tensor64 vb = d64.tensor(8)
+    for (int i = 0; i < 8; i++):
+        vb.set(i, double(i) + 0.5)
+    Tensor64 vs = vb.slice(2, 4)       ` 2.5 3.5 4.5 5.5
+    Tensor64 vg = GpuVecadd64T(vs, vs)
+    if not Near(vg.get(0), 5.0, 0.000000001) or not Near(vg.get(3), 11.0, 0.000000001): return 126
+    Tensor fbase = dr.tensor(8)
+    for (int i = 0; i < 8; i++):
+        fbase.set(i, float(i) + 0.25)
+    Tensor fsl = fbase.slice(3, 4)      ` 3.25 4.25 5.25 6.25
+    Tensor fgv = GpuVecaddT(fsl, fsl)
+    if not Near(double(fgv.get(0)), 6.5, 0.000001) or not Near(double(fgv.get(3)), 12.5, 0.000001): return 127
+
     ` ---- any size in one dispatch: the grid-stride loop ----
     array[float] bigA
     array[float] bigB
