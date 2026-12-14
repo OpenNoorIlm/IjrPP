@@ -208,6 +208,10 @@ class Http2Frame():
     Public static int FLAG_PADDED = 8
     Public static int FLAG_PRIORITY = 32
     Public static int ERR_REFUSED_STREAM = 7
+    Public static int ERR_PROTOCOL = 1
+    Public static int ERR_FLOW_CONTROL = 3
+    Public static int ERR_STREAM_CLOSED = 5
+    Public static int ERR_COMPRESSION = 9
     Public int type = -1
     Public int flags = 0
     Public int stream = 0
@@ -260,6 +264,10 @@ class Http2Conn():
     Public int peer_max_streams = 2147483647
     Public int push_id = 2
     Public bool push_enabled = true
+    ` CONTINUATION bookkeeping and a cap on a header block's size
+    Public bool cont = false
+    Public int cont_id = 0
+    Public int max_header_block = 65536
     Public HpackContext recv_ctx
     Public HpackContext send_ctx
     Public array[Http2Stream] streams
@@ -2092,6 +2100,10 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
     if s->running == 0:
         web_send(c.fd, web_h2_goaway(f.stream, 0), c.ssl)
         return false
+    ` a header block must be completed by CONTINUATION frames on the same stream
+    if c.cont and f.type != Http2Frame::CONTINUATION:
+        web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_PROTOCOL), c.ssl)
+        return false
     if f.type == Http2Frame::SETTINGS:
         if (f.flags & Http2Frame::FLAG_ACK) == 0:
             int off = 0
@@ -2108,7 +2120,12 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
                     int delta = val - c.initial_window
                     c.initial_window = val
                     for (int i = 0; i < c.streams.size(); i++):
-                        c.streams[i].send_window = c.streams[i].send_window + delta
+                        ` clamp instead of overflowing either end of the int range
+                        long nw = c.streams[i].send_window
+                        nw = nw + delta
+                        if nw > 2147483647: nw = 2147483647
+                        if nw < -2147483647: nw = -2147483647
+                        c.streams[i].send_window = int(nw)
                 else if sid == 5:
                     ` MAX_FRAME_SIZE: 16384..16777215, anything else is ignored
                     if val >= 16384 and val <= 16777215: c.max_frame_size = val
@@ -2123,18 +2140,36 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
         web_h2_apply_priority(c, f)
     else if f.type == Http2Frame::WINDOW_UPDATE:
         int inc = (web_byte_at(f.payload, 0) & 127) * 16777216 + web_byte_at(f.payload, 1) * 65536 + web_byte_at(f.payload, 2) * 256 + web_byte_at(f.payload, 3)
-        if f.stream == 0:
-            c.conn_window = c.conn_window + inc
-        else:
-            int i = web_h2_find(c, f.stream)
-            if i >= 0:
-                c.streams[i].send_window = c.streams[i].send_window + inc
+        if inc > 0:
+            if f.stream == 0:
+                long nw = c.conn_window
+                nw = nw + inc
+                if nw > 2147483647:
+                    web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_FLOW_CONTROL), c.ssl)
+                    return false
+                c.conn_window = int(nw)
+            else:
+                int i = web_h2_find(c, f.stream)
+                if i >= 0 and not c.streams[i].closed:
+                    long nw = c.streams[i].send_window
+                    nw = nw + inc
+                    if nw > 2147483647:
+                        ` stream window overflow: reset that stream only
+                        web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, f.stream, web_h2_window(Http2Frame::ERR_FLOW_CONTROL)), c.ssl)
+                        c.streams[i].closed = true
+                        c.streams[i].pending = ""
+                    else:
+                        c.streams[i].send_window = int(nw)
     else if f.type == Http2Frame::RST_STREAM:
         int i = web_h2_find(c, f.stream)
         if i >= 0:
             c.streams[i].closed = true
             c.streams[i].pending = ""
     else if f.type == Http2Frame::HEADERS:
+        ` peer streams are odd and nonzero
+        if f.stream == 0 or f.stream % 2 == 0:
+            web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_PROTOCOL), c.ssl)
+            return false
         int i = web_h2_find(c, f.stream)
         if i < 0:
             i = web_h2_stream(c, f.stream)
@@ -2146,25 +2181,63 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
         if (f.flags & Http2Frame::FLAG_PRIORITY) != 0: web_h2_apply_priority(c, f)
         Http2Stream st = c.streams[i]
         st.header_block = st.header_block + web_h2_header_block(f)
+        if st.header_block.size() > c.max_header_block:
+            web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_COMPRESSION), c.ssl)
+            return false
         if (f.flags & Http2Frame::FLAG_END_STREAM) != 0: st.end_pending = true
         c.streams[i] = st
         if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
             web_h2_finish_headers(s, c, i)
+        else:
+            c.cont = true
+            c.cont_id = f.stream
     else if f.type == Http2Frame::CONTINUATION:
+        if not c.cont or c.cont_id != f.stream:
+            web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_PROTOCOL), c.ssl)
+            return false
         int i = web_h2_find(c, f.stream)
         if i >= 0:
             Http2Stream st = c.streams[i]
             st.header_block = st.header_block + f.payload
             c.streams[i] = st
+            if st.header_block.size() > c.max_header_block:
+                web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_COMPRESSION), c.ssl)
+                return false
             if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
+                c.cont = false
                 web_h2_finish_headers(s, c, i)
     else if f.type == Http2Frame::DATA:
+        if f.stream == 0:
+            web_send(c.fd, web_h2_goaway(0, Http2Frame::ERR_PROTOCOL), c.ssl)
+            return false
         int i = web_h2_find(c, f.stream)
         int n = f.payload.size()
-        if i >= 0 and c.streams[i].headers_done and not c.streams[i].closed:
+        if i < 0:
+            ` DATA on an idle stream is a connection error
+            web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_PROTOCOL), c.ssl)
+            return false
+        if n > c.recv_window:
+            web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_FLOW_CONTROL), c.ssl)
+            return false
+        if c.streams[i].closed or not c.streams[i].headers_done:
+            ` the connection window is consumed even for a gone stream
+            web_h2_credit(c, -1, n)
+            if c.streams[i].closed:
+                web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, f.stream, web_h2_window(Http2Frame::ERR_STREAM_CLOSED)), c.ssl)
+            else:
+                web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, f.stream, web_h2_window(Http2Frame::ERR_PROTOCOL)), c.ssl)
+                c.streams[i].closed = true
+        else if n > c.streams[i].recv_window:
+            ` stream window overflow: reset the stream, keep the connection
+            web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, f.stream, web_h2_window(Http2Frame::ERR_FLOW_CONTROL)), c.ssl)
+            c.streams[i].closed = true
+            c.streams[i].pending = ""
+            web_h2_credit(c, -1, n)
+        else:
             str chunk = f.payload
             if (f.flags & Http2Frame::FLAG_PADDED) != 0 and chunk.size() > 0:
                 int pad = web_byte_at(chunk, 0)
+                if pad > chunk.size() - 1: pad = chunk.size() - 1
                 chunk = chunk.substr(1, chunk.size() - 1 - pad)
             Http2Stream st = c.streams[i]
             st.req.body = st.req.body + chunk
@@ -2172,9 +2245,6 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
             if n > 0: web_h2_credit(c, i, n)
             if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
                 web_h2_serve_stream(s, c, i)
-        else if n > 0:
-            ` a closed/unknown stream still consumes the connection window
-            web_h2_credit(c, -1, n)
     return true
 
 ` Serve one h2c (prior-knowledge) connection: preface, SETTINGS, then

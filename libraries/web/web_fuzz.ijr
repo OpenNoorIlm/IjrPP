@@ -1,9 +1,11 @@
 ` web_fuzz.ijr - deterministic robustness fuzzing for the web parsers.
 ` Random mutations of valid HTTP/1.1 requests, HTTP/2 frames, HPACK blocks,
 ` WebSocket frames and chunked bodies are fed to web_parse_request,
-` web_h2_parse, web_hpack_decode, web_ws_parse and web_dechunk. Every call
-` must return a sane result (ok or an error): no crash, no out-of-range read,
-` no exception escaping. Run it under --internal-error for ASan+UBSan:
+` web_h2_parse, web_hpack_decode, web_ws_parse and web_dechunk, and whole
+` frame sequences are driven through the connection-level paths
+` (web_h2_step, web_ws_read, web_read_request) over real socketpairs. Every
+` call must return a sane result (ok or an error): no crash, no out-of-range
+` read, no exception escaping. Run it under --internal-error for ASan+UBSan:
 `   ./ijr-compile libraries/web/web_fuzz.ijr --module-path libraries \
 `       -o /tmp/web_fuzz --link -lssl --link -lcrypto --internal-error
 import ijr::web
@@ -154,6 +156,94 @@ func fz_check_chunked(str(s)) -> nothing:
     int scan = web_chunked_scan(s)
     if scan >= 0 and scan > s.size(): fz_fail("chunked scan past the input (" + str(scan) + ")", s)
 
+` ---- connection-level fuzzing (real socketpairs) ----
+
+` A route for the h2 connection fuzz.
+func FuzzHome(HttpRequest(req)) -> HttpResponse:
+    return web_text("home")
+
+` A connected socketpair as a malloc'd int[2]; both ends are -1 on failure.
+func fz_pair() -> int*:
+    int* fds = malloc(sizeof(int) * 2)
+    fds[0] = -1
+    fds[1] = -1
+    socketpair(AF_UNIX, SOCK_STREAM, 0, fds)
+    return fds
+
+` Feed input to web_h2_step through a socketpair (the write end is closed, so
+` a truncated frame hits EOF instead of blocking) and run the frames.
+func fz_h2_conn(str(input)) -> nothing:
+    Fuzz::calls = Fuzz::calls + 1
+    int* fds = fz_pair()
+    if fds[0] < 0 or fds[1] < 0:
+        free(fds)
+        return
+    Server s
+    s.running = 1
+    web_route(s.router, "GET", "/", FuzzHome)
+    Http2Conn c
+    c.fd = fds[1]
+    web_send(fds[0], input)
+    close(fds[0])
+    int steps = 0
+    while steps < 32 and web_has_data(fds[1]):
+        steps = steps + 1
+        if not web_h2_step(&s, c): break
+    if c.recv_window < 0 or c.recv_window > 65535: fz_fail("h2 receive window out of range", input)
+    if c.conn_window < 0: fz_fail("h2 connection send window negative", input)
+    for (int i = 0; i < c.streams.size(); i++):
+        if c.streams[i].send_window < -2147483647: fz_fail("h2 stream send window overflow", input)
+        if c.streams[i].recv_window < 0 or c.streams[i].recv_window > 65535: fz_fail("h2 stream receive window out of range", input)
+    close(fds[1])
+    free(fds)
+
+` Drive web_ws_read over a socketpair with (possibly truncated/masked) frames.
+func fz_ws_conn(str(input)) -> nothing:
+    Fuzz::calls = Fuzz::calls + 1
+    int* fds = fz_pair()
+    if fds[0] < 0 or fds[1] < 0:
+        free(fds)
+        return
+    WebSocket ws
+    ws.fd = fds[1]
+    ws.open = true
+    web_send(fds[0], input)
+    close(fds[0])
+    int guard = 0
+    while ws.open and guard < 32:
+        guard = guard + 1
+        WebSocketFrame f = web_ws_read(&ws)
+        if f.opcode < 0: break
+        if f.payload.size() > input.size(): fz_fail("ws message larger than input", input)
+    if ws.frag_payload.size() > input.size(): fz_fail("ws fragment larger than input", input)
+    close(fds[1])
+    free(fds)
+
+` Drive web_read_request with pipelined/garbage input and check the framing.
+func fz_read_request(str(input)) -> nothing:
+    Fuzz::calls = Fuzz::calls + 1
+    int* fds = fz_pair()
+    if fds[0] < 0 or fds[1] < 0:
+        free(fds)
+        return
+    web_send(fds[0], input)
+    close(fds[0])
+    str pending = ""
+    int guard = 0
+    while guard < 16:
+        guard = guard + 1
+        if pending.size() > input.size(): fz_fail("read_request pending larger than input", input)
+        HttpRequest r = web_read_request(fds[1], pending)
+        if r.header_names.size() != r.header_values.size(): fz_fail("read_request header arrays", input)
+        if r.ok:
+            if r.body.size() > input.size(): fz_fail("read_request body larger than input", input)
+            if r.path.size() > input.size() + 1: fz_fail("read_request path larger than input", input)
+        else:
+            break
+    if pending.size() > input.size(): fz_fail("read_request pending larger than input", input)
+    close(fds[1])
+    free(fds)
+
 ` ---- seeds and the loop ----
 
 func fz_run(int(rounds)) -> nothing:
@@ -189,12 +279,46 @@ func fz_run(int(rounds)) -> nothing:
     ck_seeds.push_back("a\r\n0123456789\r\n0\r\n\r\n")
     ck_seeds.push_back("ffffffff\r\nx\r\n")
     ck_seeds.push_back("99999999999999999999\r\n")
+    ` connection-level h2: bad stream ids, closed/idle DATA, window overflow,
+    ` CONTINUATION abuse, huge lengths, padded DATA
+    str h2h = web_h2_frame(1, 4, 1, web_hpack_indexed(2) + web_hpack_indexed(4) + web_hpack_indexed(6))
+    str h2he = web_h2_frame(1, 5, 1, web_hpack_indexed(2) + web_hpack_indexed(4) + web_hpack_indexed(6))
+    array[str] h2c_seeds
+    h2c_seeds.push_back(web_h2_frame(0, 0, 0, "x"))
+    h2c_seeds.push_back(web_h2_frame(0, 0, 5, "x"))
+    h2c_seeds.push_back(web_h2_frame(1, 4, 2, web_hpack_indexed(2)))
+    h2c_seeds.push_back(web_h2_frame(1, 4, 0, web_hpack_indexed(2)))
+    h2c_seeds.push_back(web_h2_frame(8, 0, 0, web_h2_window(2147483647)) + web_h2_frame(8, 0, 0, web_h2_window(2147483647)))
+    h2c_seeds.push_back(h2h + web_h2_frame(8, 0, 1, web_h2_window(2147483647)) + web_h2_frame(8, 0, 1, web_h2_window(2147483647)))
+    h2c_seeds.push_back(h2h + web_h2_frame(4, 0, 0, web_byte_str(0) + web_byte_str(4) + web_h2_window(2147483647)) + web_h2_frame(4, 0, 0, web_byte_str(0) + web_byte_str(4) + web_h2_window(0)))
+    h2c_seeds.push_back(web_h2_frame(1, 0, 1, web_hpack_indexed(2)) + web_h2_frame(9, 0, 1, "x") + web_h2_frame(0, 1, 1, "y"))
+    h2c_seeds.push_back(web_h2_frame(9, 4, 1, "x"))
+    h2c_seeds.push_back(web_h2_frame(1, 0, 1, web_hpack_indexed(2)) + web_h2_frame(9, 4, 3, "x"))
+    h2c_seeds.push_back(web_h2_frame(1, 4 | 32, 1, web_byte_str(0)))
+    h2c_seeds.push_back(web_h2_frame(2, 0, 0, web_byte_str(0)))
+    h2c_seeds.push_back(web_h2_frame(4, 0, 0, "abc"))
+    h2c_seeds.push_back(web_h2_frame(8, 0, 1, web_h2_window(2147483647)))
+    h2c_seeds.push_back(web_h2_frame(3, 0, 99, web_h2_window(0)))
+    h2c_seeds.push_back(h2h + web_h2_frame(0, 8, 1, web_byte_str(255) + "x"))
+    h2c_seeds.push_back(h2he + web_h2_frame(0, 0, 1, "late"))
+    h2c_seeds.push_back(web_byte_str(255) + web_byte_str(255) + web_byte_str(255) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(1) + web_byte_str(1) + "abc")
+    ` pipelined / garbage inputs for web_read_request
+    array[str] rr_seeds
+    rr_seeds.push_back("GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    rr_seeds.push_back("GET / HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n")
+    rr_seeds.push_back("GET / HTTP/1.1\r\nHost: x\r\n\r\nGARBAGE\r\n\r\n")
+    rr_seeds.push_back("POST /e HTTP/1.1\r\nContent-Length: 3\r\n\r\nabcGET / HTTP/1.1\r\n\r\n")
+    rr_seeds.push_back("\r\n\r\n")
+    rr_seeds.push_back("GET / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffffff\r\nx\r\n")
     for (int i = 0; i < rounds; i++):
         fz_check_request(fz_mutate(req_seeds[fz_range(req_seeds.size())]))
         fz_check_h2(fz_mutate(h2_seeds[fz_range(h2_seeds.size())]))
         fz_check_hpack(fz_mutate(hp_seeds[fz_range(hp_seeds.size())]))
         fz_check_ws(fz_mutate(ws_seeds[fz_range(ws_seeds.size())]))
         fz_check_chunked(fz_mutate(ck_seeds[fz_range(ck_seeds.size())]))
+        fz_h2_conn(fz_mutate(h2c_seeds[fz_range(h2c_seeds.size())]))
+        fz_ws_conn(fz_mutate(ws_seeds[fz_range(ws_seeds.size())]))
+        fz_read_request(fz_mutate(rr_seeds[fz_range(rr_seeds.size())]))
 
 func main() -> int:
     fz_seed(0x5eed)

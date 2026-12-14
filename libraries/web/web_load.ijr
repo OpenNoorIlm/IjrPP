@@ -1,0 +1,113 @@
+` web_load.ijr - a bounded load test for ijr::web.
+` 8 server workers; a pool of 8 client threads, each pipelining 64 requests
+` (512 requests in flight) over one keep-alive connection, verifying every
+` response. The runtime must stay under 5 s. Run it under --internal-error
+` for ASan+UBSan (leak checking):
+`   ./ijr-compile libraries/web/web_load.ijr --module-path libraries \
+`       -o /tmp/web_load --link -lssl --link -lcrypto --internal-error
+import ijr::web
+
+class Load():
+    Public static int port = 0
+    Public static int errors = 0
+    Public static int responses = 0
+    Public static int per_conn = 64
+    Public static int clients = 8
+
+func LoadHandler(HttpRequest(req)) -> HttpResponse:
+    return web_text("n:" + web_param(req, "id"))
+
+` Open a TCP connection to the loopback server, -1 on failure.
+func LoadConnect(int(port)) -> int:
+    int fd = socket(AF_INET, SOCK_STREAM, 0)
+    if fd < 0: return -1
+    sockaddr_in addr = web_sockaddr("127.0.0.1", port)
+    void* ap = &addr
+    sockaddr* sa = ap
+    if connect(fd, sa, sizeof(sockaddr_in)) != 0:
+        close(fd)
+        return -1
+    return fd
+
+` One Content-Length framed response body from fd ("" on error).
+func LoadReadResponse(int(fd), ref str(buf)) -> str:
+    while true:
+        int sep = web_find(buf, "\r\n\r\n")
+        if sep >= 0:
+            HttpRequest head = web_parse_request(buf.substr(0, sep + 4))
+            int need = web_content_length(head)
+            if buf.size() - sep - 4 >= need:
+                str body = buf.substr(sep + 4, need)
+                buf = buf.substr(sep + 4 + need, buf.size() - sep - 4 - need)
+                return body
+        str got = web_recv_str(fd, 4096)
+        if got.size() == 0: return ""
+        buf = buf + got
+
+func LoadNowMs() -> long:
+    timeval tv
+    gettimeofday(&tv, null)
+    return tv.tv_sec * 1000 + tv.tv_usec / 1000
+
+` One client: pipeline per_conn requests, then check the responses in order.
+func LoadClient(int(base)) -> nothing:
+    int fd = LoadConnect(Load::port)
+    if fd < 0:
+        $atomic Load::errors += 1
+        return
+    str reqs = ""
+    for (int i = 0; i < Load::per_conn; i++):
+        reqs = reqs + "GET /n/" + str(base + i) + " HTTP/1.1\r\nHost: x\r\n\r\n"
+    web_send(fd, reqs)
+    str buf = ""
+    for (int i = 0; i < Load::per_conn; i++):
+        str body = LoadReadResponse(fd, buf)
+        if body != "n:" + str(base + i):
+            $atomic Load::errors += 1
+        else:
+            $atomic Load::responses += 1
+    close(fd)
+
+func main() -> int:
+    Server srv
+    srv.workers = 8
+    srv.timeout_ms = 5000
+    int bound = -1
+    for (int p = 8380; p < 8420; p++):
+        srv.port = p
+        if web_bind(&srv) == 0:
+            bound = p
+            break
+    if bound < 0: return 1
+    Load::port = srv.port
+    web_route(srv.router, "GET", "/n/:id", LoadHandler)
+    $thread srv_thread = web_run(&srv)
+    long t0 = LoadNowMs()
+    $thread c1 = LoadClient(0 * Load::per_conn)
+    $thread c2 = LoadClient(1 * Load::per_conn)
+    $thread c3 = LoadClient(2 * Load::per_conn)
+    $thread c4 = LoadClient(3 * Load::per_conn)
+    $thread c5 = LoadClient(4 * Load::per_conn)
+    $thread c6 = LoadClient(5 * Load::per_conn)
+    $thread c7 = LoadClient(6 * Load::per_conn)
+    $thread c8 = LoadClient(7 * Load::per_conn)
+    $join c1
+    $join c2
+    $join c3
+    $join c4
+    $join c5
+    $join c6
+    $join c7
+    $join c8
+    long elapsed = LoadNowMs() - t0
+    web_stop(&srv)
+    $join srv_thread
+    if Load::errors != 0:
+        printl("web load FAILED: ", Load::errors, " bad response(s)")
+        return 2
+    if Load::responses != Load::clients * Load::per_conn: return 3
+    if elapsed >= 5000:
+        printl("web load FAILED: ", elapsed, " ms")
+        return 4
+    printl("web load ok (", Load::responses, " responses, ", Load::clients, "x", Load::per_conn, " pipelined, ", elapsed, " ms)")
+    return 0
