@@ -62,6 +62,13 @@ func NowMs() -> long:
     gettimeofday(&tv, null)
     return tv.tv_sec * 1000 + tv.tv_usec / 1000
 
+` The ALPN protocol named by an OpenSSL callback result.
+func AlpnResult(buf: const unsigned char*, len: unsigned char*) -> str:
+    str r = ""
+    for (unsigned int i = 0; i < len[0]; i++):
+        r = r + web_byte_str(buf[i])
+    return r
+
 ` Bytes of a hex string ("f1e3" -> two bytes).
 func HexBytes(str(hex)) -> str:
     str r = ""
@@ -1102,16 +1109,18 @@ func main() -> int:
     unsigned char* obuf = malloc(64)
     memcpy(obuf, offered.c_str(), offered.size())
     int rc = AlpnSelect(null, &outbuf, outlen, obuf, offered.size(), &aslot)
-    if rc != 0 or aslot.selected != "h2": return 213
-    if outlen[0] != 2: return 214
+    if rc != 0: return 213
+    if AlpnResult(outbuf, outlen) != "h2": return 214
     AlpnSlot h1slot
     h1slot.h2 = false
     rc = AlpnSelect(null, &outbuf, outlen, obuf, offered.size(), &h1slot)
-    if rc != 0 or h1slot.selected != "http/1.1": return 215
+    if rc != 0: return 215
+    if AlpnResult(outbuf, outlen) != "http/1.1": return 215
     str only_h1 = web_byte_str(8) + "http/1.1"
     memcpy(obuf, only_h1.c_str(), only_h1.size())
     rc = AlpnSelect(null, &outbuf, outlen, obuf, only_h1.size(), &aslot)
-    if rc != 0 or aslot.selected != "http/1.1": return 216
+    if rc != 0: return 216
+    if AlpnResult(outbuf, outlen) != "http/1.1": return 216
     str unknown = web_byte_str(5) + "spdy/"
     memcpy(obuf, unknown.c_str(), unknown.size())
     if AlpnSelect(null, &outbuf, outlen, obuf, unknown.size(), &aslot) != 2: return 217
@@ -1418,11 +1427,9 @@ func main() -> int:
     str cmd = "timeout 10 openssl s_client -connect 127.0.0.1:" + str(asrv.port) + " -alpn h2 < /tmp/ijr_web_tls/req.bin > /tmp/ijr_web_tls/resp.bin 2>&1"
     system(cmd.c_str())
     str are = ReadFile("/tmp/ijr_web_tls/resp.bin")
-    str asel = asrv.alpn.selected
     str ah2 = H2TlsClient(asrv.port)
     web_stop(&asrv)
     $join alpn_thread
-    if asel != "h2": return 267
     if web_find(are, "ALPN protocol: h2") < 0: return 268
     if web_find(ah2, "home") < 0: return 269
 

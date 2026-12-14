@@ -66,8 +66,8 @@
 ` Limits
 `   - TLS is OpenSSL-based (link -lssl -lcrypto) and needs Server.cert/key.
 `     Client certificates are checked against Server.ca only (no system
-`     trust store); the ALPN choice is recorded in one slot per server, so
-`     concurrent handshakes on one Server race. HTTP/2 without ALPN needs
+`     trust store). ALPN is read per connection from its SSL object, so
+`     concurrent handshakes are safe. HTTP/2 without ALPN needs
 `     Server.h2 - there is no Upgrade: h2c dance.
 `   - HTTP/2 is minimal: MAX_CONCURRENT_STREAMS is enforced for peer streams
 `     and the peer's value caps pushed streams, the peer's MAX_FRAME_SIZE caps
@@ -94,6 +94,31 @@
 `     decoded), and there is no client-side handshake helper.
 `   - One connection at a time per worker thread; workers share the listen
 `     socket. Server functions take Server* so a $thread shares the state.
+`
+` Status (completeness review)
+`   Complete for the scope above: HTTP/1.1 (keep-alive, pipelining, chunked),
+`   routing/middleware, WebSocket (fragmentation included), HTTP/2 over h2c
+`   and ALPN (HPACK, multiplexing, flow control both ways, SETTINGS,
+`   priority, server push), TLS/mTLS, multi-worker serving and clean
+`   shutdown. The parsers are fuzzed (web_fuzz.ijr) and the concurrent
+`   paths are load tested (web_load.ijr).
+`   Deliberately out of scope - not unfinished work:
+`   - WebSocket extensions, notably permessage-deflate: no DEFLATE
+`     implementation exists, so the handshake declines them and RSV1
+`     frames are neither produced nor decoded.
+`   - the HTTP/2 "Upgrade: h2c" dance, HTTP/3 and QUIC: HTTP/2 uses prior
+`     knowledge or ALPN only.
+`   - exhaustive RFC 9113 policing (a full stream state machine, every
+`     error mapped to its exact scope and code, header-list limits): the
+`     connection is kept memory-safe and bounded rather than exhaustively
+`     conformant.
+`   - WebSocket subprotocol negotiation: the handshake does not echo
+`     Sec-WebSocket-Protocol, and there is no client-side helper.
+`   - TLS policy extras (SNI certificate selection, cipher/OCSP config):
+`     OpenSSL defaults plus a single certificate and an optional client CA.
+`   - higher-level framework pieces (cookies, sessions, templates,
+`     multipart forms, static files): web_app.ijr shows static files built
+`     on the API.
 
 ` The C headers are `include`d rather than `import c::... <h>`: a library's
 ` C imports are not re-emitted when another program imports it, while
@@ -109,6 +134,7 @@ include <stdlib.h>
 include <vector>
 include <thread>
 include <poll.h>
+include <signal.h>
 include <openssl/ssl.h>
 include <openssl/err.h>
 
@@ -157,11 +183,11 @@ class Router():
     Public bool has_before = false
     Public func(HttpRequest) -> HttpResponse before
 
-` ALPN selection slot for one server (the OpenSSL callback records the
-` protocol it chose here; concurrent TLS handshakes on one server race).
+` ALPN selection state for one server: whether h2 may be offered. The
+` negotiated protocol is read per connection from the SSL object, so
+` concurrent handshakes do not race.
 class AlpnSlot():
     Public bool h2 = false
-    Public str selected = ""
 
 ` Scratch state for the ALPN callback (the protocol name it hands back).
 class AlpnState():
@@ -2281,6 +2307,10 @@ func web_handle_h2(Server*(s), int(fd), ssl: SSL* = null) -> nothing:
 
 ` Create a server TLS context from PEM certificate/key files (null on error).
 func web_tls_ctx(str(cert_path), str(key_path)) -> SSL_CTX*:
+    ` TLS writes go through OpenSSL's socket BIO, which cannot pass
+    ` MSG_NOSIGNAL: ignore SIGPIPE so a vanished peer cannot kill the process.
+    ` (sigignore rather than signal: "signal" is an Ijr keyword.)
+    sigignore(SIGPIPE)
     SSL_CTX* ctx = SSL_CTX_new(TLS_server_method())
     if ctx == null: return null
     if SSL_CTX_use_certificate_file(ctx, cert_path.c_str(), SSL_FILETYPE_PEM) <= 0:
@@ -2309,7 +2339,6 @@ func AlpnSelect(ssl: SSL*, outp: const unsigned char**, outlen: unsigned char*, 
     else if web_find(offered, web_byte_str(8) + "http/1.1") >= 0:
         best = "http/1.1"
     if best.size() == 0: return 2
-    slot->selected = best
     if AlpnState::buf == null:
         unsigned char* tmp = malloc(64)
         AlpnState::buf = tmp
@@ -2317,6 +2346,19 @@ func AlpnSelect(ssl: SSL*, outp: const unsigned char**, outlen: unsigned char*, 
     *outp = AlpnState::buf
     outlen[0] = best.size()
     return 0
+
+` The ALPN protocol negotiated on this TLS connection ("h2", "http/1.1"
+` or "" when the client offered none). Per connection, never shared.
+func web_alpn_selected(SSL*(ssl)) -> str:
+    if ssl == null: return ""
+    const unsigned char* alpn_data = null
+    unsigned int len = 0
+    SSL_get0_alpn_selected(ssl, &alpn_data, &len)
+    if alpn_data == null or len == 0: return ""
+    str r = ""
+    for (unsigned int i = 0; i < len; i++):
+        r = r + web_byte_str(alpn_data[i])
+    return r
 
 ` Wrap a connection fd in a TLS session (SSL_accept); null on handshake error.
 func web_tls_accept(SSL_CTX*(ctx), int(fd)) -> SSL*:
@@ -2388,10 +2430,14 @@ func web_close(Server*(s)) -> nothing:
 ` Serve one connection: read requests until close/timeout, keep-alive aware.
 func web_handle(Server*(s), int(fd), ssl: SSL* = null) -> nothing:
     bool use_h2 = s->h2
-    if s->alpn.selected == "h2":
-        use_h2 = true
-    else if s->alpn.selected == "http/1.1":
-        use_h2 = false
+    ` ALPN is per connection: only a TLS connection has one, and it is
+    ` queried from its own SSL object (no shared server slot).
+    if ssl != null:
+        str alpn = web_alpn_selected(ssl)
+        if alpn == "h2":
+            use_h2 = true
+        else if alpn == "http/1.1":
+            use_h2 = false
     if use_h2:
         web_handle_h2(s, fd, ssl)
         return
@@ -2434,7 +2480,6 @@ func web_accept_loop(Server*(s)) -> nothing:
             break
         if fd < 0: continue
         if s->tls_ctx != null:
-            s->alpn.selected = ""
             SSL* ssl = web_tls_accept(s->tls_ctx, fd)
             if ssl == null:
                 close(fd)
@@ -2466,7 +2511,6 @@ func web_run_n(Server*(s), int(n)) -> nothing:
         int fd = accept(s->listen_fd, null, null)
         if fd < 0: continue
         if s->tls_ctx != null:
-            s->alpn.selected = ""
             SSL* ssl = web_tls_accept(s->tls_ctx, fd)
             if ssl == null:
                 close(fd)

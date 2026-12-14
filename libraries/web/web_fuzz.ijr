@@ -269,6 +269,9 @@ func fz_run(int(rounds)) -> nothing:
     ws_seeds.push_back(web_ws_frame(WebSocketFrame::OP_TEXT, "hello"))
     ws_seeds.push_back(web_ws_client_frame(WebSocketFrame::OP_TEXT, "hello", "abcd"))
     ws_seeds.push_back(web_ws_frame(WebSocketFrame::OP_TEXT, "abc", false) + web_ws_frame(WebSocketFrame::OP_CONT, "def", true))
+    ws_seeds.push_back(web_ws_frame(WebSocketFrame::OP_TEXT, "a", false) + web_ws_frame(WebSocketFrame::OP_PING, "p") + web_ws_frame(WebSocketFrame::OP_CONT, "b", false) + web_ws_frame(WebSocketFrame::OP_PONG, "q") + web_ws_frame(WebSocketFrame::OP_CONT, "c", true))
+    ws_seeds.push_back(web_ws_client_frame(WebSocketFrame::OP_TEXT, "a", "abcd", false) + web_ws_client_frame(WebSocketFrame::OP_PING, "p", "abcd") + web_ws_client_frame(WebSocketFrame::OP_CONT, "b", "abcd", true))
+    ws_seeds.push_back(web_ws_frame(WebSocketFrame::OP_CONT, "x", true))
     ws_seeds.push_back(web_byte_str(0x89) + web_byte_str(2) + "hi")
     ` 64-bit length with a nonzero high word / the top bit set: must be rejected
     ws_seeds.push_back(web_byte_str(0x81) + web_byte_str(127) + fz_repeat(web_byte_str(255), 8))

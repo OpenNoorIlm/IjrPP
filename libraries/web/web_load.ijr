@@ -1,8 +1,11 @@
-` web_load.ijr - a bounded load test for ijr::web.
-` 8 server workers; a pool of 8 client threads, each pipelining 64 requests
-` (512 requests in flight) over one keep-alive connection, verifying every
-` response. The runtime must stay under 5 s. Run it under --internal-error
-` for ASan+UBSan (leak checking):
+` web_load.ijr - bounded load and combined-protocol stress tests for ijr::web.
+` Part 1: 8 server workers; a pool of 8 client threads, each pipelining 64
+` requests (512 requests in flight) over one keep-alive connection.
+` Part 2: one TLS server with HTTP/2 and WebSocket together: concurrent h2
+` clients (multiplexed streams over ALPN "h2") and WebSocket clients
+` (ALPN "http/1.1") plus malformed h2 frames over TLS.
+` Both must finish in under 5 s. Run it under --internal-error for
+` ASan+UBSan (leak checking):
 `   ./ijr-compile libraries/web/web_load.ijr --module-path libraries \
 `       -o /tmp/web_load --link -lssl --link -lcrypto --internal-error
 import ijr::web
@@ -13,6 +16,13 @@ class Load():
     Public static int responses = 0
     Public static int per_conn = 64
     Public static int clients = 8
+    ` combined TLS stress
+    Public static int tls_port = 0
+    Public static int tls_errors = 0
+    Public static int tls_h2_responses = 0
+    Public static int tls_ws_messages = 0
+    Public static int h2_streams = 32
+    Public static int ws_messages = 16
 
 func LoadHandler(HttpRequest(req)) -> HttpResponse:
     return web_text("n:" + web_param(req, "id"))
@@ -48,6 +58,157 @@ func LoadNowMs() -> long:
     timeval tv
     gettimeofday(&tv, null)
     return tv.tv_sec * 1000 + tv.tv_usec / 1000
+
+` Generate a throwaway self-signed certificate into dir; 0 on success.
+func LoadMakeCert(str(dir)) -> int:
+    str cmd = "mkdir -p " + dir
+    if system(cmd.c_str()) != 0: return -1
+    cmd = "openssl req -x509 -newkey rsa:2048 -keyout " + dir + "/key.pem -out " + dir + "/cert.pem -days 1 -nodes -subj /CN=localhost 2>/dev/null"
+    if system(cmd.c_str()) != 0: return -1
+    return 0
+
+` TLS-connect to port offering one ALPN protocol; null on failure.
+func LoadSslConnect(int(port), str(alpn)) -> SSL*:
+    int fd = LoadConnect(port)
+    if fd < 0: return null
+    SSL_CTX* ctx = SSL_CTX_new(TLS_client_method())
+    if ctx == null:
+        close(fd)
+        return null
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, null)
+    str protos = web_byte_str(alpn.size()) + alpn
+    unsigned char* pbuf = malloc(protos.size())
+    memcpy(pbuf, protos.c_str(), protos.size())
+    SSL_CTX_set_alpn_protos(ctx, pbuf, protos.size())
+    free(pbuf)
+    SSL* ssl = SSL_new(ctx)
+    SSL_CTX_free(ctx)          ` SSL_new keeps its own context reference
+    SSL_set_fd(ssl, fd)
+    if SSL_connect(ssl) <= 0:
+        SSL_free(ssl)
+        close(fd)
+        return null
+    return ssl
+
+` Shut down and free a client SSL session (and its socket).
+func LoadSslClose(SSL*(ssl)) -> nothing:
+    int fd = SSL_get_fd(ssl)
+    SSL_shutdown(ssl)
+    SSL_free(ssl)
+    if fd >= 0: close(fd)
+
+` One h2-over-TLS client: negotiated protocol, n multiplexed streams, then a
+` malformed WINDOW_UPDATE (window overflow) that must not crash the server.
+func LoadH2Tls(int(n)) -> nothing:
+    SSL* ssl = LoadSslConnect(Load::tls_port, "h2")
+    if ssl == null:
+        $atomic Load::tls_errors += 1
+        return
+    int fd = SSL_get_fd(ssl)
+    if web_alpn_selected(ssl) != "h2": $atomic Load::tls_errors += 1
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", ssl)
+    web_send(fd, web_h2_frame(4, 0, 0, ""), ssl)
+    Http2Frame f1 = web_h2_read_frame(fd, ssl)
+    Http2Frame f2 = web_h2_read_frame(fd, ssl)
+    if f1.type != 4 or f2.type != 4:
+        $atomic Load::tls_errors += 1
+    else:
+        web_send(fd, web_h2_frame(4, 1, 0, ""), ssl)
+        ` open every stream first: they are multiplexed
+        for (int k = 0; k < n; k++):
+            int id = 2 * k + 1
+            web_send(fd, web_h2_frame(1, 5, id, web_hpack_indexed(2) + web_hpack_literal(4, "/n/" + str(k)) + web_hpack_indexed(6)), ssl)
+        HpackContext dctx
+        array[str] bodies
+        for (int k = 0; k < n; k++):
+            bodies.push_back("")
+        int got = 0
+        int guard = 0
+        while got < n and guard < n * 8 + 8:
+            guard = guard + 1
+            Http2Frame f = web_h2_read_frame(fd, ssl)
+            if f.type < 0: break
+            if f.type == 1:
+                array[str] hn
+                array[str] hv
+                if not web_hpack_fields_ctx(f.payload, dctx, hn, hv): break
+            else if f.type == 0:
+                int k = (f.stream - 1) / 2
+                if k >= 0 and k < n:
+                    bodies[k] = bodies[k] + f.payload
+                    if (f.flags & 1) != 0:
+                        if bodies[k] == "n:" + str(k):
+                            got = got + 1
+                        else:
+                            $atomic Load::tls_errors += 1
+        if got != n:
+            $atomic Load::tls_errors += 1
+        else:
+            $atomic Load::tls_h2_responses += n
+        ` malformed frame over TLS: a max WINDOW_UPDATE overflows the window
+        web_send(fd, web_h2_frame(8, 0, 0, web_h2_window(2147483647)), ssl)
+        timeval tv
+        tv.tv_sec = 0
+        tv.tv_usec = 300000
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(timeval))
+        int drain = 0
+        while drain < 8:
+            drain = drain + 1
+            Http2Frame g = web_h2_read_frame(fd, ssl)
+            if g.type < 0 or g.type == 7: break
+    LoadSslClose(ssl)
+
+` WebSocket echo for the combined server.
+func LoadWsEcho(WebSocket*(ws), HttpRequest(req)) -> nothing:
+    while ws->open:
+        WebSocketFrame f = web_ws_read(ws)
+        if f.opcode < 0: break
+        if f.opcode == WebSocketFrame::OP_CLOSE:
+            web_ws_close(ws, 1000)
+            break
+        else if f.opcode == WebSocketFrame::OP_PING:
+            web_ws_send(ws, WebSocketFrame::OP_PONG, f.payload)
+        else:
+            web_ws_send(ws, f.opcode, "echo:" + f.payload)
+
+` One WebSocket-over-TLS client: handshake (ALPN http/1.1) and n echoes.
+func LoadWsTls(int(n)) -> nothing:
+    SSL* ssl = LoadSslConnect(Load::tls_port, "http/1.1")
+    if ssl == null:
+        $atomic Load::tls_errors += 1
+        return
+    int fd = SSL_get_fd(ssl)
+    if web_alpn_selected(ssl) != "http/1.1": $atomic Load::tls_errors += 1
+    str req = "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    web_send(fd, req, ssl)
+    str pending = ""
+    while web_find(pending, "\r\n\r\n") < 0:
+        str got = web_recv_str(fd, 4096, ssl)
+        if got.size() == 0:
+            $atomic Load::tls_errors += 1
+            LoadSslClose(ssl)
+            return
+        pending = pending + got
+    int sep = web_find(pending, "\r\n\r\n")
+    str head = pending.substr(0, sep)
+    pending = pending.substr(sep + 4, pending.size() - sep - 4)
+    if web_find(head, "101") < 0: $atomic Load::tls_errors += 1
+    WebSocket ws
+    ws.fd = fd
+    ws.ssl = ssl
+    ws.open = true
+    ws.pending = pending
+    for (int i = 0; i < n; i++):
+        if not web_ws_send_text(&ws, "m" + str(i)):
+            $atomic Load::tls_errors += 1
+            break
+        WebSocketFrame f = web_ws_read(&ws)
+        if f.opcode != WebSocketFrame::OP_TEXT or f.payload != "echo:m" + str(i):
+            $atomic Load::tls_errors += 1
+        else:
+            $atomic Load::tls_ws_messages += 1
+    web_ws_close(&ws, 1000)    ` closes the socket
+    SSL_free(ssl)
 
 ` One client: pipeline per_conn requests, then check the responses in order.
 func LoadClient(int(base)) -> nothing:
@@ -110,4 +271,53 @@ func main() -> int:
         printl("web load FAILED: ", elapsed, " ms")
         return 4
     printl("web load ok (", Load::responses, " responses, ", Load::clients, "x", Load::per_conn, " pipelined, ", elapsed, " ms)")
+
+    ` ---- combined TLS stress: HTTP/2 multiplexing + WebSocket ----
+    if LoadMakeCert("/tmp/ijr_web_load_tls") != 0: return 5
+    Server csrv
+    csrv.workers = 8
+    csrv.h2 = true
+    csrv.timeout_ms = 3000
+    csrv.cert = "/tmp/ijr_web_load_tls/cert.pem"
+    csrv.key = "/tmp/ijr_web_load_tls/key.pem"
+    int cbound = -1
+    for (int p = 8420; p < 8460; p++):
+        csrv.port = p
+        if web_bind(&csrv) == 0:
+            cbound = p
+            break
+    if cbound < 0: return 6
+    Load::tls_port = csrv.port
+    web_route(csrv.router, "GET", "/n/:id", LoadHandler)
+    web_ws_route(csrv.router, "/ws", LoadWsEcho)
+    $thread ctls_thread = web_run(&csrv)
+    long t1 = LoadNowMs()
+    $thread h1 = LoadH2Tls(Load::h2_streams)
+    $thread h2 = LoadH2Tls(Load::h2_streams)
+    $thread h3 = LoadH2Tls(Load::h2_streams)
+    $thread h4 = LoadH2Tls(Load::h2_streams)
+    $thread w1 = LoadWsTls(Load::ws_messages)
+    $thread w2 = LoadWsTls(Load::ws_messages)
+    $thread w3 = LoadWsTls(Load::ws_messages)
+    $thread w4 = LoadWsTls(Load::ws_messages)
+    $join h1
+    $join h2
+    $join h3
+    $join h4
+    $join w1
+    $join w2
+    $join w3
+    $join w4
+    long elapsed2 = LoadNowMs() - t1
+    web_stop(&csrv)
+    $join ctls_thread
+    if Load::tls_errors != 0:
+        printl("web tls stress FAILED: ", Load::tls_errors, " error(s)")
+        return 7
+    if Load::tls_h2_responses != 4 * Load::h2_streams: return 8
+    if Load::tls_ws_messages != 4 * Load::ws_messages: return 9
+    if elapsed2 >= 5000:
+        printl("web tls stress FAILED: ", elapsed2, " ms")
+        return 10
+    printl("web tls stress ok (", Load::tls_h2_responses, " h2 streams, ", Load::tls_ws_messages, " ws messages, ", elapsed2, " ms)")
     return 0

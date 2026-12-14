@@ -294,6 +294,8 @@ one-line description from `web.ijr`.
 - `web_ws_route` - Register a WebSocket handler for a path pattern.
 - `web_ws_find` - Index of the ws route matching path, or -1.
 - `web_ws_mask` - XOR-mask payload with a 4-byte key (WebSocket masking, both directions).
+- `web_ws_payload_len` - Payload length of the first frame header, or -1 for an unsupported/overflowing 64-bit length.
+- `web_ws_header_len` - Header length of the first frame (before the payload).
 - `web_ws_frame_len` - Length of the first complete frame in raw, or -1 when more is needed.
 - `web_ws_frame` - Build a server (unmasked) frame.
 - `web_ws_client_frame` - Build a masked client frame (for tests and client code).
@@ -379,6 +381,7 @@ one-line description from `web.ijr`.
 
 - `web_tls_ctx` - Create a server TLS context from PEM certificate/key files (null on error).
 - `AlpnSelect` - ALPN select callback (OpenSSL C ABI); prefers h2 when the server can serve it, else http/1.1.
+- `web_alpn_selected` - The ALPN protocol negotiated on this TLS connection ("h2", "http/1.1" or ""), read per connection.
 - `web_tls_accept` - Wrap a connection fd in a TLS session (SSL_accept); null on handshake error.
 
 ### Server lifecycle
@@ -396,9 +399,9 @@ one-line description from `web.ijr`.
 
 - TLS is OpenSSL-based (link `-lssl -lcrypto`) and needs `Server.cert`/`key`.
   Client certificates are checked against `Server.ca` only (no system trust
-  store); the ALPN choice is recorded in one slot per server, so concurrent
-  handshakes on one `Server` race. HTTP/2 without ALPN needs `Server.h2` -
-  there is no `Upgrade: h2c` dance.
+  store). ALPN is read per connection from its SSL object, so concurrent
+  handshakes are safe. HTTP/2 without ALPN needs `Server.h2` - there is no
+  `Upgrade: h2c` dance.
 - HTTP/2 is minimal: MAX_CONCURRENT_STREAMS is enforced for peer streams and
   the peer's value caps pushed streams, the peer's MAX_FRAME_SIZE caps
   outgoing DATA frames, but sending is weighted round robin over the priority
