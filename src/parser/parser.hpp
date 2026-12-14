@@ -39,8 +39,6 @@ private:
     Ijr::TypeNode parse_type_ref(bool allow_union = false);
     Ijr::ParamNode parse_param();
     Ijr::ParamNode parse_param_base();
-    // `where T: Base, U: Other` (after a func return type or a class header).
-    void parse_constraints(std::vector<Ijr::TypeConstraint>& out);
 
     // ---- top level ----
     void parse_import();

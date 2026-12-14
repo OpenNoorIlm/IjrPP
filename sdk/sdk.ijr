@@ -851,6 +851,13 @@ class Device64():
     Public func(Tensor64, Tensor64) -> Tensor64 gpuVecadd = null
     Public func(Tensor64, Tensor64) -> Tensor64 gpuMul = null
     Public func(Tensor64, Tensor64) -> Tensor64 gpuSub = null
+    Public func(Tensor64, Tensor64) -> Tensor64 gpuDiv = null
+    Public func(Tensor64) -> Tensor64 gpuSqrt = null
+    Public func(Tensor64) -> Tensor64 gpuRelu = null
+    Public func(Tensor64, double) -> Tensor64 gpuScale = null
+    Public func(Tensor64) -> Tensor64 gpuNeg = null
+    Public func(Tensor64) -> double gpuSum = null
+    Public func(Tensor64, Tensor64) -> double gpuDot = null
 
     Public static func cpu() -> Device64:
         Device64 d
@@ -904,12 +911,30 @@ class Device64():
         Cpu64Mul(a, b, c)
 
     Public func div(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuDiv != null:
+                c.copy_from(self.gpuDiv(a, b))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Div(a, b, c)
 
     Public func scale(child: self, Tensor64(a), double(s), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuScale != null:
+                c.copy_from(self.gpuScale(a, s))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Scale(a, s, c)
 
     Public func neg(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuNeg != null:
+                c.copy_from(self.gpuNeg(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Neg(a, c)
 
     Public func abs(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
@@ -925,18 +950,40 @@ class Device64():
         Cpu64Exp(a, c)
 
     Public func sqrt(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuSqrt != null:
+                c.copy_from(self.gpuSqrt(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Sqrt(a, c)
 
     Public func log(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
         Cpu64Log(a, c)
 
     Public func relu(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuRelu != null:
+                c.copy_from(self.gpuRelu(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Relu(a, c)
 
     Public func sum(child: self, Tensor64(a)) -> double:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuSum != null:
+                return self.gpuSum(a)
+            if self.backend == "gpu":
+                NoGpu("gpu")
         return Cpu64Sum(a)
 
     Public func dot(child: self, Tensor64(a), Tensor64(b)) -> double:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuDot != null:
+                return self.gpuDot(a, b)
+            if self.backend == "gpu":
+                NoGpu("gpu")
         return Cpu64Dot(a, b)
 
     Public func matmul(child: self, Tensor64(a), Tensor64(b), int(rows), int(inner), int(cols)) -> Tensor64:

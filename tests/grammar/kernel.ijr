@@ -121,6 +121,44 @@ $kernel func mul64(array[double](a), array[double](b), ref array[double](c), int
 $kernel func sub64(array[double](a), array[double](b), ref array[double](c), int(i)) -> nothing:
     c[i] = a[i] - b[i]
 
+` CPU helper for the f64 sqrt kernel: the compiler matches the call by
+` name and lowers it to v_sqrt_f64 (there is no double sqrt builtin).
+func sqrt64(double(x)) -> double:
+    if x <= 0.0:
+        return 0.0
+    double g = x / 2.0
+    for (int i = 0; i < 40; i++):
+        g = (g + x / g) / 2.0
+    return g
+
+$kernel func div64(array[double](a), array[double](b), ref array[double](c), int(i)) -> nothing:
+    c[i] = a[i] / b[i]
+
+$kernel func sqrt64k(array[double](a), ref array[double](c), int(i)) -> nothing:
+    c[i] = sqrt64(a[i])
+
+$kernel func relu64(array[double](a), ref array[double](c), int(i)) -> nothing:
+    c[i] = a[i] > 0.0 ? a[i] : 0.0
+
+$kernel func scale64(array[double](a), double(s), ref array[double](c), int(i)) -> nothing:
+    c[i] = a[i] * s
+
+$kernel func neg64(array[double](a), ref array[double](c), int(i)) -> nothing:
+    c[i] = -a[i]
+
+` f64 reductions: like sumk/dotk, every lane walks the whole array serially.
+$kernel func sum64(array[double](a), ref array[double](c), int(n)) -> nothing:
+    double s = 0.0
+    for (int k = 0; k < n; k++):
+        s = s + a[k]
+    c[0] = s
+
+$kernel func dot64(array[double](a), array[double](b), ref array[double](c), int(n)) -> nothing:
+    double s = 0.0
+    for (int k = 0; k < n; k++):
+        s = s + a[k] * b[k]
+    c[0] = s
+
 ` $lane in arithmetic: the lane id as a float term (i % 64 on the CPU).
 $kernel func addlane(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] + float($lane)
@@ -270,4 +308,28 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         sub64(da, db, dc, i)
     if dc[0] != 1.0 or dc[1] != -6.25: return 31
+    ` div / sqrt / relu / scale / neg and the reductions on the CPU
+    array[double] dq = [4.0, 2.25]
+    for (int i = 0; i < 2; i++):
+        sqrt64k(dq, dc, i)
+    if dc[0] != 2.0 or dc[1] != 1.5: return 32
+    for (int i = 0; i < 2; i++):
+        div64(da, db, dc, i)
+    if dc[0] != 3.0 or dc[1] != -0.5625: return 33
+    array[double] dr = [-1.5, 2.5]
+    for (int i = 0; i < 2; i++):
+        relu64(dr, dc, i)
+    if dc[0] != 0.0 or dc[1] != 2.5: return 34
+    for (int i = 0; i < 2; i++):
+        scale64(da, 2.5, dc, i)
+    if dc[0] != 3.75 or dc[1] != -5.625: return 35
+    for (int i = 0; i < 2; i++):
+        neg64(da, dc, i)
+    if dc[0] != -1.5 or dc[1] != 2.25: return 36
+    array[double] dv = [1.5, 2.5, -1.0]
+    array[double] dout = [0.0]
+    sum64(dv, dout, 3)
+    if dout[0] != 3.0: return 37
+    dot64(dv, dv, dout, 3)
+    if dout[0] != 9.5: return 38
     return 0

@@ -17,43 +17,27 @@
 `   explicit route answers 204 + Allow. web_before installs a pre-handler
 `   hook: return a response with a nonzero status to short-circuit routing,
 `   or status 0 to continue.
-`   Responses can be chunked: mark one with web_chunked(resp) and the server
-`   frames the body with Transfer-Encoding: chunked (web_chunk / web_chunk_end
-`   are the raw writer pieces).
-`   WebSocket (RFC 6455): web_ws_route(router, path, handler) registers an
-`   upgrade route; the server answers the handshake (Sec-WebSocket-Accept =
-`   base64(SHA-1(key + GUID)), computed locally) and calls
-`   handler(WebSocket*, HttpRequest). web_ws_read / web_ws_send /
-`   web_ws_send_text / web_ws_close drive frames (masking both ways, ping,
-`   pong and close are delivered as frames).
 `   Server wraps the listening socket: web_bind (SO_REUSEADDR + listen), then
 `   web_run in a $thread (or web_run_n for a bounded number of connections).
-`   Server.workers > 1 runs that many accept loops on the shared socket, so
-`   slow clients cannot monopolize the server (workers == 1 is the default
-`   single-threaded mode).
 `   Connections are persistent (keep-alive) by default: each accepted socket
 `   serves requests until the peer closes, asks for Connection: close, or
 `   goes idle for Server.timeout_ms (SO_RCVTIMEO), so a stalled client can
 `   never block the accept loop forever. web_stop clears the running flag
-`   and wakes every accept() with throwaway connections, so web_run returns
-`   and the thread can be joined - a clean shutdown without signals.
+`   and wakes accept() with a throwaway connection, so web_run returns and
+`   the thread can be joined - a clean shutdown without signals.
 `
 ` Limits
-`   - HTTP/1.1 only; no HTTP/2 (needs HPACK/Huffman and binary framing), no
-`     TLS (out of scope).
-`   - Requests may be chunked; responses are Content-Length framed unless
-`     marked with web_chunked.
+`   - HTTP/1.1 only; no HTTP/2, no WebSocket upgrade, no TLS (out of scope).
+`   - Requests may be chunked; responses are always Content-Length framed.
 `   - Pipelined requests are buffered per connection; the buffer is capped
 `     at 1 MiB.
 `   - Path and query values are percent-decoded (web_url_decode), but
 `     :params capture whole decoded segments, so an encoded "/" (%2F)
 `     becomes a separator after decoding.
 `   - Header values are not parsed; bodies are read only up to their framing.
-`   - WebSocket: text/binary/close/ping/pong frames, no fragmentation
-`     reassembly (continuation frames arrive as-is), no extensions
-`     (permessage-deflate), no client-side handshake helper.
-`   - One connection at a time per worker thread; workers share the listen
-`     socket. Server functions take Server* so a $thread shares the state.
+`   - One blocking accept loop per Server: one connection at a time.
+`     Run several Server instances on different ports for concurrency.
+`   - Server functions take Server* so a $thread shares the same state.
 
 ` The C headers are `include`d rather than `import c::... <h>`: a library's
 ` C imports are not re-emitted when another program imports it, while
@@ -64,8 +48,6 @@ include <netinet/in.h>
 include <arpa/inet.h>
 include <unistd.h>
 include <stdlib.h>
-include <vector>
-include <thread>
 
 ` ---- HTTP data ----
 
@@ -89,7 +71,6 @@ class HttpResponse():
     Public array[str] header_names
     Public array[str] header_values
     Public str body = ""
-    Public bool chunked = false
 
 ` One routing entry: METHOD + pattern -> handler.
 class Route():
@@ -97,16 +78,10 @@ class Route():
     Public str pattern = ""
     Public func(HttpRequest) -> HttpResponse handler
 
-` One WebSocket routing entry: path pattern -> upgrade handler.
-class WsRoute():
-    Public str pattern = ""
-    Public func(WebSocket*, HttpRequest) -> nothing handler
-
 ` Ordered route table: the first matching route wins. `before` is an
 ` optional pre-handler (has_before says whether it is set).
 class Router():
     Public array[Route] routes
-    Public array[WsRoute] ws_routes
     Public bool has_before = false
     Public func(HttpRequest) -> HttpResponse before
 
@@ -119,26 +94,6 @@ class Server():
     Public int running = 0
     Public int requests = 0
     Public int timeout_ms = 5000
-    Public int workers = 1
-
-` One WebSocket frame (opcode -1 on EOF/error).
-class WebSocketFrame():
-    Public static int OP_CONT = 0
-    Public static int OP_TEXT = 1
-    Public static int OP_BINARY = 2
-    Public static int OP_CLOSE = 8
-    Public static int OP_PING = 9
-    Public static int OP_PONG = 10
-    Public int opcode = -1
-    Public bool fin = true
-    Public bool masked = false
-    Public str payload = ""
-
-` One upgraded WebSocket connection. Handed to ws route handlers.
-class WebSocket():
-    Public int fd = -1
-    Public bool open = false
-    Public str pending = ""
 
 ` ---- small string helpers (self-contained, no other Ijr modules) ----
 
@@ -320,125 +275,6 @@ func web_byte_str(int(v)) -> str:
     str r = ""
     r.append(tmp, 1)
     free(tmp)
-    return r
-
-` The bytes of s as ints 0..255.
-func web_bytes(str(s)) -> array[int]:
-    array[int] r
-    for (int i = 0; i < s.size(); i++):
-        r.push_back(web_byte_at(s, i))
-    return r
-
-` 32-bit left rotate (hash arithmetic wraps two's-complement). The left
-` shift is done on a masked, non-negative value so UBSan stays quiet.
-func web_rotl(int(x), int(n)) -> int:
-    int right = (x >> (32 - n)) & (0x7fffffff >> (31 - n))
-    int mask = 0x7fffffff >> (n - 1)
-    return ((x & mask) << n) | right
-
-` 32-bit wrapping add (hash rounds): 64-bit intermediate, keep the low word.
-func web_add32(int(a), int(b)) -> int:
-    long x = a
-    long y = b
-    return int(x + y)
-
-` MD-style padding: 0x80, zeros, then the 64-bit big-endian bit length.
-func web_pad(array[int](m)) -> array[int]:
-    int bits = m.size() * 8
-    m.push_back(0x80)
-    while (m.size() % 64) != 56:
-        m.push_back(0)
-    m.push_back(0)
-    m.push_back(0)
-    m.push_back(0)
-    m.push_back(0)
-    m.push_back((bits >> 24) & 255)
-    m.push_back((bits >> 16) & 255)
-    m.push_back((bits >> 8) & 255)
-    m.push_back(bits & 255)
-    return m
-
-` One big-endian 32-bit word of m at off.
-func web_word(array[int](m), int(off)) -> int:
-    return (m[off] << 24) | (m[off + 1] << 16) | (m[off + 2] << 8) | m[off + 3]
-
-` SHA-1 (RFC 3174) of msg as 20 raw bytes (needed for the ws handshake).
-func web_sha1(str(msg)) -> str:
-    array[int] m = web_pad(web_bytes(msg))
-    int h0 = 1732584193
-    int h1 = -271733879
-    int h2 = -1732584194
-    int h3 = 271733878
-    int h4 = -1009589776
-    for (int off = 0; off < m.size(); off+64):
-        array[int] w
-        for (int j = 0; j < 16; j++):
-            w.push_back(web_word(m, off + j * 4))
-        for (int i = 16; i < 80; i++):
-            w.push_back(web_rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1))
-        int a = h0
-        int b = h1
-        int c = h2
-        int d = h3
-        int e = h4
-        for (int i = 0; i < 80; i++):
-            int f = 0
-            int k = 0
-            if i < 20:
-                f = (b & c) | (~b & d)
-                k = 1518500249
-            else if i < 40:
-                f = b ^ c ^ d
-                k = 1859775393
-            else if i < 60:
-                f = (b & c) | (b & d) | (c & d)
-                k = -1894007588
-            else:
-                f = b ^ c ^ d
-                k = -899497514
-            int temp = web_add32(web_add32(web_rotl(a, 5), f), web_add32(web_add32(e, k), w[i]))
-            e = d
-            d = c
-            c = web_rotl(b, 30)
-            b = a
-            a = temp
-        h0 = web_add32(h0, a)
-        h1 = web_add32(h1, b)
-        h2 = web_add32(h2, c)
-        h3 = web_add32(h3, d)
-        h4 = web_add32(h4, e)
-    str r = ""
-    array[int] state = [h0, h1, h2, h3, h4]
-    for v in state:
-        r = r + web_byte_str((v >> 24) & 255) + web_byte_str((v >> 16) & 255) + web_byte_str((v >> 8) & 255) + web_byte_str(v & 255)
-    return r
-
-` Standard base64 of a raw byte string.
-func web_base64_encode(str(text)) -> str:
-    str alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    str r = ""
-    int i = 0
-    int n = text.size()
-    while i < n:
-        int c1 = web_byte_at(text, i)
-        int c2 = 0
-        int c3 = 0
-        bool h2 = i + 1 < n
-        bool h3 = i + 2 < n
-        if h2: c2 = web_byte_at(text, i + 1)
-        if h3: c3 = web_byte_at(text, i + 2)
-        int v = c1 * 65536 + c2 * 256 + c3
-        r = r + alpha.substr(v / 262144, 1)
-        r = r + alpha.substr((v / 4096) % 64, 1)
-        if h2:
-            r = r + alpha.substr((v / 64) % 64, 1)
-        else:
-            r = r + "="
-        if h3:
-            r = r + alpha.substr(v % 64, 1)
-        else:
-            r = r + "="
-        i = i + 3
     return r
 
 ` Percent-decode a URL component: %XX -> byte. With plus == true, "+"
@@ -724,56 +560,27 @@ func web_reason(int(code)) -> str:
     return "Unknown"
 
 ` Status line + headers, with Content-Length and Connection: close defaults.
-` A chunked response advertises Transfer-Encoding instead of Content-Length.
 func web_format_headers(HttpResponse(r)) -> str:
     str res = "HTTP/1.1 " + str(r.status) + " " + web_reason(r.status) + "\r\n"
     bool has_len = false
-    bool has_te = false
     bool has_conn = false
     for (int i = 0; i < r.header_names.size(); i++):
         str n = web_lower(r.header_names[i])
         if n == "content-length": has_len = true
-        if n == "transfer-encoding": has_te = true
         if n == "connection": has_conn = true
         res = res + r.header_names[i] + ": " + r.header_values[i] + "\r\n"
     int len = r.body.size()
-    if r.chunked:
-        if not has_te:
-            res = res + "Transfer-Encoding: chunked\r\n"
-    else if not has_len:
+    if not has_len:
         res = res + "Content-Length: " + str(len) + "\r\n"
     if not has_conn:
         res = res + "Connection: close\r\n"
     res = res + "\r\n"
     return res
 
-` One HTTP chunk (empty for an empty payload).
-func web_chunk(str(payload)) -> str:
-    if payload.size() == 0: return ""
-    str hex = "0123456789abcdef"
-    int n = payload.size()
-    str size = ""
-    while n > 0:
-        size = hex.substr(n % 16, 1) + size
-        n = n / 16
-    return size + "\r\n" + payload + "\r\n"
-
-` The terminating chunk of a chunked body.
-func web_chunk_end() -> str:
-    return "0\r\n\r\n"
-
-` Mark a response for chunked Transfer-Encoding framing.
-func web_chunked(HttpResponse(r)) -> HttpResponse:
-    HttpResponse c = r
-    c.chunked = true
-    return c
-
-` Serialize a full response. Chunked responses (and 204/304) carry no
-` Content-Length; HEAD callers use web_format_head instead.
+` Serialize a full response (headers + body; no body for 204/304).
 func web_format_response(HttpResponse(r)) -> str:
     str head = web_format_headers(r)
     if r.status == 204 or r.status == 304: return head
-    if r.chunked: return head + web_chunk(r.body) + web_chunk_end()
     return head + r.body
 
 ` Serialize a HEAD response: the same headers as GET (real Content-Length)
@@ -901,199 +708,6 @@ func web_dispatch(ref Router(router), ref HttpRequest(req)) -> HttpResponse:
             return r
     return web_status(404, "404 Not Found")
 
-` ---- WebSocket (RFC 6455) ----
-
-` True when req asks for a WebSocket upgrade.
-func web_is_websocket(HttpRequest(req)) -> bool:
-    if web_header(req, "Sec-WebSocket-Key").size() == 0: return false
-    str up = web_lower(web_header(req, "Upgrade"))
-    str conn = web_lower(web_header(req, "Connection"))
-    return up == "websocket" and web_find(conn, "upgrade") >= 0
-
-` Sec-WebSocket-Accept for a client key: base64(SHA-1(key + GUID)).
-func web_ws_accept_key(str(key)) -> str:
-    return web_base64_encode(web_sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
-
-` The handshake reply: 101 on success, 426 for an unsupported version,
-` "" when the request is not an upgrade.
-func web_ws_handshake(HttpRequest(req)) -> str:
-    if not web_is_websocket(req): return ""
-    if web_header(req, "Sec-WebSocket-Version") != "13":
-        return "HTTP/1.1 426 Upgrade Required\r\nSec-WebSocket-Version: 13\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    str res = "HTTP/1.1 101 Switching Protocols\r\n"
-    res = res + "Upgrade: websocket\r\n"
-    res = res + "Connection: Upgrade\r\n"
-    res = res + "Sec-WebSocket-Accept: " + web_ws_accept_key(web_header(req, "Sec-WebSocket-Key")) + "\r\n"
-    res = res + "\r\n"
-    return res
-
-` Register a WebSocket handler for a path pattern.
-func web_ws_route(ref Router(router), str(pattern), handler: func(WebSocket*, HttpRequest) -> nothing) -> nothing:
-    WsRoute r
-    r.pattern = web_normalize_path(pattern)
-    r.handler = handler
-    router.ws_routes.push_back(r)
-
-` Index of the ws route matching path, or -1.
-func web_ws_find(ref Router(router), str(path)) -> int:
-    for (int i = 0; i < router.ws_routes.size(); i++):
-        array[str] names
-        array[str] values
-        if web_match(router.ws_routes[i].pattern, path, names, values):
-            return i
-    return -1
-
-` XOR-mask payload with a 4-byte key (WebSocket masking, both directions).
-func web_ws_mask(str(payload), str(key)) -> str:
-    str r = ""
-    for (int i = 0; i < payload.size(); i++):
-        r = r + web_byte_str(web_byte_at(payload, i) ^ web_byte_at(key, i % 4))
-    return r
-
-` Length of the first complete frame in raw, or -1 when more is needed.
-func web_ws_frame_len(str(raw)) -> int:
-    if raw.size() < 2: return -1
-    int b1 = web_byte_at(raw, 1)
-    int len = b1 & 0x7F
-    int off = 2
-    if len == 126:
-        if raw.size() < 4: return -1
-        len = web_byte_at(raw, 2) * 256 + web_byte_at(raw, 3)
-        off = 4
-    else if len == 127:
-        if raw.size() < 10: return -1
-        ` 64-bit length: the high word must be 0 for us
-        len = web_byte_at(raw, 6) * 16777216 + web_byte_at(raw, 7) * 65536 + web_byte_at(raw, 8) * 256 + web_byte_at(raw, 9)
-        off = 10
-    if (b1 & 0x80) != 0: off = off + 4
-    if raw.size() < off + len: return -1
-    return off + len
-
-` Build a server (unmasked) frame.
-func web_ws_frame(int(opcode), str(payload), bool(fin = true)) -> str:
-    int b0 = opcode
-    if fin: b0 = b0 | 0x80
-    int len = payload.size()
-    str r = web_byte_str(b0)
-    if len < 126:
-        r = r + web_byte_str(len)
-    else if len <= 65535:
-        r = r + web_byte_str(126) + web_byte_str((len >> 8) & 255) + web_byte_str(len & 255)
-    else:
-        r = r + web_byte_str(127) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0)
-        r = r + web_byte_str((len >> 24) & 255) + web_byte_str((len >> 16) & 255) + web_byte_str((len >> 8) & 255) + web_byte_str(len & 255)
-    return r + payload
-
-` Build a masked client frame (for tests and client code).
-func web_ws_client_frame(int(opcode), str(payload), str(mask)) -> str:
-    int len = payload.size()
-    str r = web_byte_str(opcode | 0x80)
-    if len < 126:
-        r = r + web_byte_str(128 | len)
-    else if len <= 65535:
-        r = r + web_byte_str(128 | 126) + web_byte_str((len >> 8) & 255) + web_byte_str(len & 255)
-    else:
-        r = r + web_byte_str(128 | 127) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0)
-        r = r + web_byte_str((len >> 24) & 255) + web_byte_str((len >> 16) & 255) + web_byte_str((len >> 8) & 255) + web_byte_str(len & 255)
-    return r + mask + web_ws_mask(payload, mask)
-
-` Parse the first frame of raw (opcode -1 when incomplete).
-func web_ws_parse(str(raw)) -> WebSocketFrame:
-    WebSocketFrame f
-    int total = web_ws_frame_len(raw)
-    if total < 0: return f
-    int b0 = web_byte_at(raw, 0)
-    int b1 = web_byte_at(raw, 1)
-    f.fin = (b0 & 0x80) != 0
-    f.opcode = b0 & 0x0F
-    f.masked = (b1 & 0x80) != 0
-    int len = b1 & 0x7F
-    int off = 2
-    if len == 126:
-        len = web_byte_at(raw, 2) * 256 + web_byte_at(raw, 3)
-        off = 4
-    else if len == 127:
-        len = web_byte_at(raw, 6) * 16777216 + web_byte_at(raw, 7) * 65536 + web_byte_at(raw, 8) * 256 + web_byte_at(raw, 9)
-        off = 10
-    str mask = ""
-    if f.masked:
-        mask = raw.substr(off, 4)
-        off = off + 4
-    str payload = raw.substr(off, len)
-    if f.masked: payload = web_ws_mask(payload, mask)
-    f.payload = payload
-    return f
-
-` Read up to n bytes into ws.pending (one recv); false on EOF/error.
-func web_ws_fill(WebSocket*(ws), int(n)) -> bool:
-    if ws->pending.size() >= n: return true
-    int want = n - ws->pending.size()
-    if want > 4096: want = 4096
-    char* buf = malloc(4096)
-    int got = recv(ws->fd, buf, want, 0)
-    if got > 0:
-        ws->pending.append(buf, got)
-    else:
-        ws->open = false
-    free(buf)
-    return ws->open
-
-` Read one frame from ws (opcode -1 on close/error/timeout).
-func web_ws_read(WebSocket*(ws)) -> WebSocketFrame:
-    WebSocketFrame f
-    if not ws->open: return f
-    web_ws_fill(ws, 2)
-    int total = web_ws_frame_len(ws->pending)
-    while total < 0 and ws->open:
-        web_ws_fill(ws, ws->pending.size() + 4096)
-        total = web_ws_frame_len(ws->pending)
-    if total < 0: return f
-    f = web_ws_parse(ws->pending.substr(0, total))
-    ws->pending = ws->pending.substr(total, ws->pending.size() - total)
-    return f
-
-` Send a frame; false when the connection is gone.
-func web_ws_send(WebSocket*(ws), int(opcode), str(payload)) -> bool:
-    if not ws->open: return false
-    if web_send(ws->fd, web_ws_frame(opcode, payload)) <= 0:
-        ws->open = false
-        return false
-    return true
-
-` Send a text frame.
-func web_ws_send_text(WebSocket*(ws), str(msg)) -> bool:
-    return web_ws_send(ws, WebSocketFrame::OP_TEXT, msg)
-
-` Send a close frame (code 1000 by default) and close the socket.
-func web_ws_close(WebSocket*(ws), int(code = 1000)) -> nothing:
-    if ws->open:
-        web_send(ws->fd, web_ws_frame(WebSocketFrame::OP_CLOSE, web_byte_str((code >> 8) & 255) + web_byte_str(code & 255)))
-        ws->open = false
-    if ws->fd >= 0:
-        close(ws->fd)
-        ws->fd = -1
-
-` Run the ws route matching req on fd. Returns true when it consumed the
-` connection (the socket is closed by the time it returns true).
-func web_ws_serve(ref Router(router), int(fd), HttpRequest(req), ref str(pending)) -> bool:
-    if not web_is_websocket(req): return false
-    int idx = web_ws_find(router, req.path)
-    if idx < 0: return false
-    str hs = web_ws_handshake(req)
-    web_send(fd, hs)
-    if web_find(hs, "101") < 0:
-        close(fd)
-        return true
-    WebSocket ws
-    ws.fd = fd
-    ws.open = true
-    ws.pending = pending
-    pending = ""
-    router.ws_routes[idx].handler(&ws, req)
-    if ws.open:
-        web_ws_close(&ws, 1000)
-    return true
-
 ` ---- server ----
 
 ` An IPv4 sockaddr for host:port.
@@ -1146,9 +760,6 @@ func web_handle(Server*(s), int(fd)) -> nothing:
                 web_header_set(bad, "Connection", "close")
                 web_send(fd, web_format_response(bad))
             break
-        if web_ws_serve(s->router, fd, req, pending):
-            $atomic s->requests += 1
-            return
         HttpResponse resp = web_dispatch(s->router, req)
         if req.keep_alive:
             web_header_set(resp, "Connection", "keep-alive")
@@ -1158,12 +769,12 @@ func web_handle(Server*(s), int(fd)) -> nothing:
             web_send(fd, web_format_head(resp))
         else:
             web_send(fd, web_format_response(resp))
-        $atomic s->requests += 1
+        s->requests = s->requests + 1
         if not req.keep_alive: break
     close(fd)
 
-` One accept loop: serve connections until web_stop clears the flag.
-func web_accept_loop(Server*(s)) -> nothing:
+` Accept and serve until web_stop clears the running flag. Run in a $thread.
+func web_run(Server*(s)) -> nothing:
     while s->running != 0:
         int fd = accept(s->listen_fd, null, null)
         if s->running == 0:
@@ -1171,20 +782,6 @@ func web_accept_loop(Server*(s)) -> nothing:
             break
         if fd < 0: continue
         web_handle(s, fd)
-
-` Accept and serve until web_stop clears the running flag. Run in a $thread.
-` Server.workers > 1 runs that many accept loops on the shared socket.
-func web_run(Server*(s)) -> nothing:
-    if s->workers <= 1:
-        web_accept_loop(s)
-        web_close(s)
-        return
-    std::vector[std::thread] pool
-    for (int i = 1; i < s->workers; i++):
-        pool.push_back(std::thread(web_accept_loop, s))
-    web_accept_loop(s)
-    for (int i = 0; i < pool.size(); i++):
-        pool[i].join()
     web_close(s)
 
 ` Serve at most n connections, then return (handy for tests).
@@ -1196,17 +793,14 @@ func web_run_n(Server*(s), int(n)) -> nothing:
         web_handle(s, fd)
         served = served + 1
 
-` Ask web_run to stop: clears the flag, then wakes every accept() with a
-` throwaway connection to the listening port (each is closed on accept).
+` Ask web_run to stop: clears the flag, then wakes accept() by connecting
+` to the listening port once (that throwaway connection is closed).
 func web_stop(Server*(s)) -> nothing:
     s->running = 0
-    int n = s->workers
-    if n < 1: n = 1
-    for (int i = 0; i < n; i++):
-        int fd = socket(AF_INET, SOCK_STREAM, 0)
-        if fd < 0: continue
-        sockaddr_in addr = web_sockaddr(s->host, s->port)
-        void* ap = &addr
-        sockaddr* sa = ap
-        connect(fd, sa, sizeof(sockaddr_in))
-        close(fd)
+    int fd = socket(AF_INET, SOCK_STREAM, 0)
+    if fd < 0: return
+    sockaddr_in addr = web_sockaddr(s->host, s->port)
+    void* ap = &addr
+    sockaddr* sa = ap
+    connect(fd, sa, sizeof(sockaddr_in))
+    close(fd)

@@ -60,8 +60,6 @@ private:
     void emit_error_class(ErrorClassDecl& c);
     void emit_func(FuncDecl& f, const std::string& classname);
     void emit_constraint_asserts(const FuncDecl& f);
-    void emit_constraint_asserts(const std::vector<TypeConstraint>& constraints,
-                                 const std::vector<TemplateParam>& template_params);
     std::string func_cname(FuncDecl& f);
     std::string param_list(FuncDecl& f, bool with_defaults);
     void emit_dyn_runtime();

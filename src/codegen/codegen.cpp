@@ -148,14 +148,6 @@ std::string CodeGen::emit(Program& prog) {
         if (!f->template_params.empty()) template_funcs_.insert(f->name);
     // Preamble: forward declarations so fragments compile standalone.
     out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n#include <cmath>\n#include <functional>\n";
-    // where-constraints are enforced with std::is_base_of_v / std::is_same_v.
-    bool has_constraints = false;
-    for (auto& f : prog.free_funcs) if (!f->constraints.empty()) has_constraints = true;
-    for (auto& c : prog.classes) {
-        if (!c->constraints.empty()) has_constraints = true;
-        for (auto& m : c->funcs) if (!m->constraints.empty()) has_constraints = true;
-    }
-    if (has_constraints) out << "#include <type_traits>\n";
     if (prog.uses_thread) out << "#include <thread>\n";
     if (prog.uses_insn) out << R"(
 // $insn: exact instructions. Portable builtins where GCC has one; the
@@ -458,9 +450,6 @@ void CodeGen::emit_class(ClassDecl& c) {
     if (c.packed) layout += " __attribute__((packed))";
     out << "struct" << layout << " " << c.name << inherit << " {\n";
     indent = 1;
-    // where T: Base on the class - a static_assert member is checked when the
-    // class template is instantiated (C++17 allows it at class scope).
-    emit_constraint_asserts(c.constraints, c.template_params);
     std::vector<std::pair<std::string, std::string>> bitfields;
     for (auto& f : c.fields) {
         if (f->is_signal) {
@@ -623,14 +612,9 @@ std::string CodeGen::param_list(FuncDecl& f, bool with_defaults) {
 // primitive constraint (T: int) is an exact match. Value template params
 // are skipped (the constraint names a type).
 void CodeGen::emit_constraint_asserts(const FuncDecl& f) {
-    emit_constraint_asserts(f.constraints, f.template_params);
-}
-
-void CodeGen::emit_constraint_asserts(const std::vector<TypeConstraint>& constraints,
-                                      const std::vector<TemplateParam>& template_params) {
-    for (auto& tc : constraints) {
+    for (auto& tc : f.constraints) {
         bool is_type = true;
-        for (auto& tp : template_params)
+        for (auto& tp : f.template_params)
             if (tp.name == tc.param && tp.kind != "type") is_type = false;
         if (!is_type) continue;
         std::string c = type_to_str(tc.type);
@@ -1680,6 +1664,10 @@ bool isFloat(const TypeNode& t) {
     return t.names.size() == 1 && t.names[0] == "float";
 }
 
+bool isDouble(const TypeNode& t) {
+    return t.names.size() == 1 && t.names[0] == "double";
+}
+
 bool isInt(const TypeNode& t) {
     return t.names.size() == 1 && t.names[0] == "int";
 }
@@ -1904,17 +1892,20 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
 // ============================================================
 //  f64 elementwise kernels: c[i] = a[i] op b[i] over array[double].
 //  A double is two dwords: the shader shifts the lane offset by 3
-//  (lane*8) and moves the value as a VGPR pair.
+//  (lane*8) and moves the value as a VGPR pair. Supported ops: add, sub,
+//  mul, div (a * rcp(b) - gfx90c has no v_div_f64), sqrt, relu, neg and
+//  scale by a double scalar.
 // ============================================================
 
 bool matchKernel64(FuncDecl& f, GpuPlan& plan) {
-    std::vector<std::string> arrays;
+    std::vector<std::string> arrays, scalars;
     std::string idx;
     for (auto& p : f.params) {
         if (isDoubleArray(p.type)) arrays.push_back(pname(p));
+        else if (isDouble(p.type)) scalars.push_back(pname(p));
         else if (isInt(p.type)) idx = pname(p);
     }
-    if (arrays.size() < 2 || idx.empty() || f.body.size() != 1) return false;
+    if (arrays.empty() || idx.empty() || f.body.size() != 1) return false;
 
     auto* es = dynamic_cast<ExprStmt*>(f.body[0].get());
     if (!es || !es->expr) return false;
@@ -1933,15 +1924,76 @@ bool matchKernel64(FuncDecl& f, GpuPlan& plan) {
         nm = o->name;
         return true;
     };
+    auto isZero = [](const Expr* e) -> bool {
+        if (auto* fl = dynamic_cast<const FloatLit*>(e)) return fl->value == 0.0;
+        if (auto* il = dynamic_cast<const IntLit*>(e)) return il->value == 0;
+        return false;
+    };
     std::string x, y;
-    auto* bin = dynamic_cast<BinaryExpr*>(as->value.get());
-    if (!bin || !arrIndex(bin->l.get(), x) || !arrIndex(bin->r.get(), y)) return false;
-    if (bin->op == BinOp::Add) plan.op = GpuOp::Add;
-    else if (bin->op == BinOp::Sub) plan.op = GpuOp::Sub;
-    else if (bin->op == BinOp::Mul) plan.op = GpuOp::Mul;
-    else return false;
-    plan.usesB = true;
-    return true;
+    if (auto* bin = dynamic_cast<BinaryExpr*>(as->value.get())) {
+        if (bin->op == BinOp::Add) {
+            if (!arrIndex(bin->l.get(), x) || !arrIndex(bin->r.get(), y)) return false;
+            plan.op = GpuOp::Add;
+            plan.usesB = true;
+            return true;
+        }
+        if (bin->op == BinOp::Sub) {
+            if (!arrIndex(bin->l.get(), x) || !arrIndex(bin->r.get(), y)) return false;
+            plan.op = GpuOp::Sub;
+            plan.usesB = true;
+            return true;
+        }
+        if (bin->op == BinOp::Mul) {
+            if (arrIndex(bin->l.get(), x) && arrIndex(bin->r.get(), y)) {
+                plan.op = GpuOp::Mul;
+                plan.usesB = true;
+                return true;
+            }
+            auto* sl = dynamic_cast<IdentExpr*>(bin->l.get());
+            auto* sr = dynamic_cast<IdentExpr*>(bin->r.get());
+            if (arrIndex(bin->l.get(), x) && sr && inList(sr->name, scalars)) {
+                plan.op = GpuOp::MulScalar;
+                plan.usesScalar = true;
+                return true;
+            }
+            if (arrIndex(bin->r.get(), x) && sl && inList(sl->name, scalars)) {
+                plan.op = GpuOp::MulScalar;
+                plan.usesScalar = true;
+                return true;
+            }
+            return false;
+        }
+        if (bin->op == BinOp::Div) {
+            if (!arrIndex(bin->l.get(), x) || !arrIndex(bin->r.get(), y)) return false;
+            plan.op = GpuOp::Div;
+            plan.usesB = true;
+            return true;
+        }
+        return false;
+    }
+    if (auto* u = dynamic_cast<UnaryExpr*>(as->value.get())) {
+        if (u->op == UnOp::Neg && arrIndex(u->operand.get(), x)) { plan.op = GpuOp::Neg; return true; }
+        return false;
+    }
+    if (auto* cl = dynamic_cast<CallExpr*>(as->value.get())) {
+        // sqrt64(a[i]) - the double square root (CPU helper, v_sqrt_f64)
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "sqrt64")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Sqrt;
+            return true;
+        }
+        return false;
+    }
+    if (auto* ter = dynamic_cast<TernaryExpr*>(as->value.get())) {
+        auto* cond = dynamic_cast<BinaryExpr*>(ter->cond.get());
+        if (!cond || cond->op != BinOp::Gt) return false;
+        if (!arrIndex(cond->l.get(), x) || !isZero(cond->r.get())) return false;
+        std::string t;
+        if (!arrIndex(ter->then_e.get(), t) || t != x || !isZero(ter->else_e.get())) return false;
+        plan.op = GpuOp::Relu;
+        return true;
+    }
+    return false;
 }
 
 // ============================================================
@@ -2210,6 +2262,59 @@ bool matchReduce(FuncDecl& f, ReducePlan& plan) {
     return zero && zero->value == 0 && sameIdent(as2->value.get(), "s");
 }
 
+// The f64 twin of matchReduce: array[double] parameters, a double
+// accumulator, and v_add_f64 / v_fma_f64 in the loop.
+bool matchReduce64(FuncDecl& f, ReducePlan& plan) {
+    if (f.params.size() != 3 && f.params.size() != 4) return false;
+    std::vector<std::string> ar;
+    std::string N;
+    for (auto& p : f.params) {
+        if (isDoubleArray(p.type)) ar.push_back(pname(p));
+        else if (isInt(p.type)) N = pname(p);
+        else return false;
+    }
+    if (N.empty() || (ar.size() != 2 && ar.size() != 3)) return false;
+    const std::string& A = ar[0];
+    const std::string& C = ar[ar.size() - 1];
+    const bool hasB = ar.size() == 3;
+    if (hasB) plan.usesB = true;
+    if (f.body.size() != 3) return false;
+
+    auto* s = dynamic_cast<VarDecl*>(f.body[0].get());
+    if (!s || s->name != "s" || !s->init) return false;
+    auto* z = dynamic_cast<const FloatLit*>(s->init.get());
+    if (!z || z->value != 0.0) return false;
+
+    auto* fs = dynamic_cast<ForStmt*>(f.body[1].get());
+    if (!fs || !fs->init || fs->init->name != "k" || fs->inc_op != IncOp::Inc) return false;
+    auto* cond = asBin(fs->cond.get(), BinOp::Lt);
+    if (!cond || !sameIdent(cond->l.get(), "k") || !sameIdent(cond->r.get(), N)) return false;
+    if (fs->body.size() != 1) return false;
+    auto* es = dynamic_cast<ExprStmt*>(fs->body[0].get());
+    auto* as = es ? dynamic_cast<AssignExpr*>(es->expr.get()) : nullptr;
+    if (!as || !sameIdent(as->target.get(), "s")) return false;
+    auto* add = asBin(as->value.get(), BinOp::Add);
+    if (!add || !sameIdent(add->l.get(), "s")) return false;
+    if (hasB) {
+        auto* mul = asBin(add->r.get(), BinOp::Mul);
+        if (!mul) return false;
+        auto* ia2 = asIndex(mul->l.get(), A);
+        auto* ib2 = asIndex(mul->r.get(), ar[1]);
+        if (!ia2 || !ib2 || !sameIdent(index_of(ia2), "k") || !sameIdent(index_of(ib2), "k")) return false;
+    } else {
+        auto* ia = asIndex(add->r.get(), A);
+        if (!ia || !sameIdent(index_of(ia), "k")) return false;
+    }
+
+    auto* es2 = dynamic_cast<ExprStmt*>(f.body[2].get());
+    auto* as2 = es2 ? dynamic_cast<AssignExpr*>(es2->expr.get()) : nullptr;
+    if (!as2) return false;
+    auto* dst = asIndex(as2->target.get(), C);
+    if (!dst) return false;
+    auto* zero = dynamic_cast<const IntLit*>(index_of(dst));
+    return zero && zero->value == 0 && sameIdent(as2->value.get(), "s");
+}
+
 // ============================================================
 //  ISA assembly with patch points and branch fixups.
 // ============================================================
@@ -2369,14 +2474,22 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
 // f64 elementwise: one double per lane. The lane offset becomes lane*8 and
 // every value travels as a VGPR pair (global_load/store_dwordx2). The
 // instruction encodings are llvm-mc output for gfx90c; gfx90c has no
-// v_sub_f64, so subtraction is v_add_f64 with a negated source operand.
+// v_sub_f64 (subtraction is v_add_f64 with a negated source) and no
+// v_div_f64 (division is v_mul_f64 by v_rcp_f64).
 void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
     prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
+    if (plan.usesScalar) {
+        g.emit(0xBE8700FF, "s_mov_b32 s7, x0");
+        g.mark("x0");
+        g.emit(0);
+    }
     g.emit(0x24000081, "v_lshlrev_b32 v0, 1, v0");             // lane*4 -> lane*8
     g.emit(0xDC548000, "global_load_dwordx2 v[1:2], v0, s[0:1]");
     g.emit(0x01000000);
-    g.emit(0xDC548000, "global_load_dwordx2 v[3:4], v0, s[2:3]");
-    g.emit(0x03020000);
+    if (plan.usesB) {
+        g.emit(0xDC548000, "global_load_dwordx2 v[3:4], v0, s[2:3]");
+        g.emit(0x03020000);
+    }
     g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
     if (plan.op == GpuOp::Add) {
         g.emit(0xD2800001, "v_add_f64 v[1:2], v[1:2], v[3:4]");
@@ -2387,6 +2500,23 @@ void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
     } else if (plan.op == GpuOp::Sub) {
         g.emit(0xD2800001, "v_add_f64 v[1:2], v[1:2], -v[3:4]");
         g.emit(0x40020701);
+    } else if (plan.op == GpuOp::Div) {
+        g.emit(0x7E064B03, "v_rcp_f64 v[3:4], v[3:4]");
+        g.emit(0xD2810001, "v_mul_f64 v[1:2], v[1:2], v[3:4]");
+        g.emit(0x00020701);
+    } else if (plan.op == GpuOp::Sqrt) {
+        g.emit(0x7E025101, "v_sqrt_f64 v[1:2], v[1:2]");
+    } else if (plan.op == GpuOp::Relu) {
+        g.emit(0x7E060280, "v_mov_b32 v3, 0");
+        g.emit(0x7E080280, "v_mov_b32 v4, 0");
+        g.emit(0xD2830001, "v_max_f64 v[1:2], v[1:2], v[3:4]");
+        g.emit(0x00020701);
+    } else if (plan.op == GpuOp::Neg) {
+        g.emit(0x2A0404FF, "v_xor_b32 v2, 0x80000000, v2");   // flip the sign bit (high dword)
+        g.emit(0x80000000);
+    } else if (plan.op == GpuOp::MulScalar) {
+        g.emit(0xD2810001, "v_mul_f64 v[1:2], v[1:2], s[6:7]");
+        g.emit(0x00000D01);
     }
     g.emit(0xDC748000, "global_store_dwordx2 v0, v[1:2], s[4:5]");
     g.emit(0x00040100);
@@ -2551,6 +2681,48 @@ void buildReduce(GpuAsm& g, const ReducePlan& plan) {
     g.resolve();
 }
 
+// f64 reduction: one double accumulator, dwordx2 loads, 8-byte stride.
+// n lives in s6 and is decremented in place, so the whole kernel fits in
+// 9 VGPRs (the caller raises PGM_RSRC1 to 12 for these kinds).
+void buildReduce64(GpuAsm& g, const ReducePlan& plan) {
+    prologue(g, {"a_lo", "a_hi", "b_lo", "b_hi", "c_lo", "c_hi", "scalar"});
+    g.emit(0x7E000280, "v_mov_b32 v0, 0");          // store offset
+    g.emit(0x7E020280, "v_mov_b32 v1, 0");          // acc lo
+    g.emit(0x7E040280, "v_mov_b32 v2, 0");          // acc hi
+    g.emit(0x7E060280, "v_mov_b32 v3, 0");          // a offset
+    if (plan.usesB)
+        g.emit(0x7E080280, "v_mov_b32 v4, 0");      // b offset
+    g.emit(0xBF068006, "s_cmp_eq_u32 s6, 0");
+    g.branch(0xBF850000, "s_cbranch_scc1 done", "done");
+    g.label("kloop");
+    g.emit(0xDC548000, "global_load_dwordx2 v[5:6], v3, s[0:1]");
+    g.emit(0x05000003);
+    if (plan.usesB) {
+        g.emit(0xDC548000, "global_load_dwordx2 v[7:8], v4, s[2:3]");
+        g.emit(0x07020004);
+    }
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    if (plan.usesB) {
+        g.emit(0xD1CC0001, "v_fma_f64 v[1:2], v[5:6], v[7:8], v[1:2]");
+        g.emit(0x04060F05);
+    } else {
+        g.emit(0xD2800001, "v_add_f64 v[1:2], v[1:2], v[5:6]");
+        g.emit(0x00020B01);
+    }
+    g.emit(0x68060688, "v_add_u32 v3, 8, v3");
+    if (plan.usesB)
+        g.emit(0x68080888, "v_add_u32 v4, 8, v4");
+    g.emit(0x80868106, "s_sub_u32 s6, s6, 1");
+    g.emit(0xBF068006, "s_cmp_eq_u32 s6, 0");
+    g.branch(0xBF840000, "s_cbranch_scc0 kloop", "kloop");
+    g.label("done");
+    g.emit(0xDC748000, "global_store_dwordx2 v0, v[1:2], s[4:5]");
+    g.emit(0x00040100);
+    g.emit(0xBF8C0F70, "s_waitcnt vmcnt(0)");
+    g.emit(0xBF810000, "s_endpgm");
+    g.resolve();
+}
+
 } // namespace
 
 std::string emit_gpu_kernels(Program& prog) {
@@ -2617,6 +2789,9 @@ std::string emit_gpu_kernels(Program& prog) {
             emitFunc(f->name, g);
         } else if (ReducePlan rp; matchReduce(*f, rp)) {
             buildReduce(g, rp);
+            emitFunc(f->name, g);
+        } else if (ReducePlan rp; matchReduce64(*f, rp)) {
+            buildReduce64(g, rp);
             emitFunc(f->name, g);
         } else if (WgPlan wg; matchWorkgroup(*f, wg)) {
             buildWorkgroup(g, wg);

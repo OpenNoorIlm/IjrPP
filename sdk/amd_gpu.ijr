@@ -154,7 +154,11 @@ func Fail() -> array[float]:
 
 ` The f64 elementwise kinds: each lane owns one double (two dwords).
 func IsF64Kind(str(kind)) -> bool:
-    return kind == "add64" or kind == "mul64" or kind == "sub64"
+    return kind == "add64" or kind == "mul64" or kind == "sub64" or kind == "div64" or kind == "sqrt64" or kind == "relu64" or kind == "scale64" or kind == "neg64" or kind == "sum64" or kind == "dot64"
+
+` The f64 reductions walk the whole array serially like sum/dot.
+func IsF64ReduceKind(str(kind)) -> bool:
+    return kind == "sum64" or kind == "dot64"
 
 ` mtype selects the GPU cache policy of the output mapping (0 = default):
 ` AMDGPU_VM_MTYPE_UC (uncached, safe readback), _CC (cache coherent),
@@ -330,6 +334,7 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     int cap = 64
     if kind == "sum" or kind == "dot": cap = 1024   ` reductions read the whole buffer serially
     if IsF64Kind(kind): cap = 128                   ` 64 doubles: two dwords per lane
+    if IsF64ReduceKind(kind): cap = 2048            ` the whole array, two dwords each
     if na > cap: na = cap
     if upA < 0 and na > 0: memcpy(GpuState::aMap, &inA[0], na * 4)
     int nb = inB.size()
@@ -402,6 +407,30 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
         shader = Isa_mul64(at)
     else if kind == "sub64":
         shader = Isa_sub64(at)
+    else if kind == "div64":
+        shader = Isa_div64(at)
+    else if kind == "sqrt64":
+        shader = Isa_sqrt64k(at)
+    else if kind == "relu64":
+        shader = Isa_relu64(at)
+    else if kind == "scale64":
+        ` the double scalar travels in inB[0..1]; the shader multiplies by s[6:7]
+        int s0 = 0
+        int s1 = 0
+        if inB.size() >= 2:
+            memcpy(&s0, &inB[0], 4)
+            memcpy(&s1, &inB[1], 4)
+        at.scalar = s0
+        at.x0 = s1
+        shader = Isa_scale64(at)
+    else if kind == "neg64":
+        shader = Isa_neg64(at)
+    else if kind == "sum64":
+        at.scalar = args[0]   ` element count
+        shader = Isa_sum64(at)
+    else if kind == "dot64":
+        at.scalar = args[0]   ` element count
+        shader = Isa_dot64(at)
     else if kind == "popc":
         shader = Isa_popc(at)
     else if kind == "clz":
@@ -441,7 +470,9 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     if kind == "reverse":
         ` LDS_SIZE is in units of 128 dwords
         rsrc2 = ((IsaLds_reverse() + 127) / 128) * 32768
-    EmitSetSh(ib, 530, [2097217, rsrc2])        ` PGM_RSRC1 (8 VGPRs, 16 SGPRs, DX10 clamp), RSRC2
+    int rsrc1 = 2097217
+    if IsF64ReduceKind(kind): rsrc1 = 2097218   ` 12 VGPRs: the f64 reduce uses v0..v8
+    EmitSetSh(ib, 530, [rsrc1, rsrc2])          ` PGM_RSRC1 (VGPRs, 16 SGPRs, DX10 clamp), RSRC2
     EmitSetSh(ib, 533, [0])                     ` RESOURCE_LIMITS
     EmitSetSh(ib, 534, [0])                     ` TMPRING_SIZE (0xB858 on GFX9)
     EmitDispatch(ib, 1, 1, 1, 69)                 ` COMPUTE_SHADER_EN | FORCE_START | ORDER_MODE
@@ -643,8 +674,9 @@ func GpuMap64(str(kind), array[double](inA), array[double](inB)) -> array[double
         memcpy(&af[0], &inA[0], inA.size() * 8)
     if inB.size() > 0:
         memcpy(&bf[0], &inB[0], inB.size() * 8)
-    array[int] noargs
-    array[float] raw = GpuMap(kind, af, bf, noargs, 0)
+    array[int] kargs
+    kargs.push_back(inA.size())   ` reductions read args[0] = element count
+    array[float] raw = GpuMap(kind, af, bf, kargs, 0)
     array[double] res
     res.resize(64)
     if raw.size() >= 128:
@@ -702,6 +734,92 @@ func GpuSub64T(Tensor64(a), Tensor64(b)) -> Tensor64:
     for (int i = 0; i < a.size(); i++):
         t.set(i, c[i])
     return t
+
+func GpuDiv64T(Tensor64(a), Tensor64(b)) -> Tensor64:
+    if a.size() != b.size():
+        printl("div64: size mismatch")
+        Tensor64 none
+        return none
+    array[double] av
+    array[double] bv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+        bv.push_back(b.get(i))
+    array[double] c = GpuMap64("div64", av, bv)
+    Tensor64 t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuSqrt64T(Tensor64(a)) -> Tensor64:
+    array[double] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[double] empty
+    array[double] c = GpuMap64("sqrt64", av, empty)
+    Tensor64 t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuRelu64T(Tensor64(a)) -> Tensor64:
+    array[double] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[double] empty
+    array[double] c = GpuMap64("relu64", av, empty)
+    Tensor64 t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuScale64T(Tensor64(a), double(s)) -> Tensor64:
+    array[double] av
+    array[double] sv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    sv.push_back(s)
+    array[double] c = GpuMap64("scale64", av, sv)
+    Tensor64 t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuNeg64T(Tensor64(a)) -> Tensor64:
+    array[double] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[double] empty
+    array[double] c = GpuMap64("neg64", av, empty)
+    Tensor64 t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+` The f64 reductions: every lane sums the array, out[0] holds the total.
+func GpuSum64T(Tensor64(a)) -> double:
+    array[double] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[double] c = GpuMap64("sum64", av, av)
+    return c[0]
+
+func GpuDot64T(Tensor64(a), Tensor64(b)) -> double:
+    if a.size() != b.size():
+        printl("dot64: size mismatch")
+        return 0.0
+    array[double] av
+    array[double] bv
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+        bv.push_back(b.get(i))
+    array[double] c = GpuMap64("dot64", av, bv)
+    return c[0]
 
 
 ` Tensor-level softmax on the GPU (every lane reduces serially).

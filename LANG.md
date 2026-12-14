@@ -1053,31 +1053,17 @@ parameters, with as many arguments as the template takes:
 templates are used too: `std::map[int, str]()` becomes
 `std::map<int, std::string>()` (`tests/grammar/template_call.ijr`).
 
-Constraints on a generic parameter: `where T: Base` after the return type
-of a function, or after a class header (before the body colon).
+Constraints on a generic parameter: `where T: Base` after the return type.
 `T` must be `Base` or inherit from it; for a primitive constraint
 (`where T: int`) the type must match exactly. Multiple constraints are
 comma-separated (`where T: Animal, U: Drawable`). The compiled backend
-enforces them with a `static_assert` (`std::is_base_of_v` or
-`std::is_same_v`) in the function body or in the class body, the
-interpreter with a runtime check on the argument bound to `T` (functions)
-or on the class template argument at instantiation (classes). Method-level
-constraints inside a generic class keep working
-(`tests/grammar/generic_where.ijr`, `tests/compile_fail/where_unsatisfied.ijr`,
-`tests/compile_fail/where_class_unsatisfied.ijr`, `tests/interp/generic_where.ijr`).
+enforces them with a `static_assert` in the function body, the
+interpreter with a runtime check on the argument bound to `T`
+(`tests/grammar/generic_where.ijr`, `tests/compile_fail/where_unsatisfied.ijr`).
 
 ```ijr
 temp@type[T] func describe(T a) -> str where T: Animal:
     return a.speak()
-
-temp@type[T] class Box(int(value)) where T: Shape:
-    Public func get(child: self) -> int:
-        return self.value
-
-func main() -> int:
-    Box[Shape] b
-    b.value = 14
-    return b.get()
 ```
 
 ### SIMD

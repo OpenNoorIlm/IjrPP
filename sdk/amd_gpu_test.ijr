@@ -36,6 +36,37 @@ func CheckRaw64(str(name), array[float](raw), array[double](want)) -> int:
     memcpy(&got[0], &raw[0], want.size() * 8)
     return CheckD(name, got, want)
 
+` f64 results with an explicit relative tolerance (div/sqrt are approximate).
+func CheckTol(str(name), array[double](got), array[double](want), double(tol)) -> int:
+    if got.size() < want.size():
+        printl(name, ": dispatch failed")
+        return 1
+    for (int i = 0; i < want.size(); i++):
+        double diff = got[i] - want[i]
+        if diff < 0.0: diff = -diff
+        double mag = want[i]
+        if mag < 0.0: mag = -mag
+        if diff > tol * (1.0 + mag):
+            printl(name, " mismatch at ", i, ": ", got[i], " != ", want[i])
+            return 1
+    return 0
+
+` CPU reference for the f64 square root (no double sqrt builtin).
+func Sqrt64(double(x)) -> double:
+    if x <= 0.0:
+        return 0.0
+    double g = x / 2.0
+    for (int i = 0; i < 40; i++):
+        g = (g + x / g) / 2.0
+    return g
+
+func Near(double(got), double(want), double(tol)) -> bool:
+    double diff = got - want
+    if diff < 0.0: diff = -diff
+    double mag = want
+    if mag < 0.0: mag = -mag
+    return diff <= tol * (1.0 + mag)
+
 func main() -> int:
     array[int] noargs
     array[float] a
@@ -416,6 +447,83 @@ func main() -> int:
         double diff = tc.get(i) - (ta.get(i) - tb.get(i))
         if diff < 0.0: diff = -diff
         if diff > 0.000000001: return 62
+
+    ` ---- the rest of the f64 elementwise kernels ----
+    array[double] wDiv
+    array[double] wSqrt
+    array[double] wRelu
+    array[double] wScale
+    array[double] wNeg
+    array[double] dpos
+    for (int i = 0; i < 64; i++):
+        double x = da[i]
+        double y = db[i]
+        wDiv.push_back(x / y)
+        double p = x
+        if p < 0.0: p = -p
+        p = p + 0.5
+        dpos.push_back(p)
+        wSqrt.push_back(Sqrt64(p))
+        wRelu.push_back(x > 0.0 ? x : 0.0)
+        wScale.push_back(x * 2.5)
+        wNeg.push_back(-x)
+    array[double] none64
+    if CheckTol("gpu div64", GpuMap64("div64", da, db), wDiv, 0.000001) != 0: return 63
+    if CheckTol("gpu sqrt64", GpuMap64("sqrt64", dpos, none64), wSqrt, 0.000001) != 0: return 64
+    if CheckTol("gpu relu64", GpuMap64("relu64", da, none64), wRelu, 0.000000001) != 0: return 65
+    array[double] s25 = [2.5]
+    if CheckTol("gpu scale64", GpuMap64("scale64", da, s25), wScale, 0.000000001) != 0: return 66
+    if CheckTol("gpu neg64", GpuMap64("neg64", da, none64), wNeg, 0.000000001) != 0: return 67
+
+    ` ---- f64 reductions over 100 doubles (the serial loop, > one wave) ----
+    array[double] drv
+    array[double] drw
+    double wantSum64 = 0.0
+    double wantDot64 = 0.0
+    for (int i = 0; i < 100; i++):
+        double x = double(i) * 0.25 - 7.0
+        double y = 1.0 / (double(i % 5) + 1.0)
+        drv.push_back(x)
+        drw.push_back(y)
+        wantSum64 = wantSum64 + x
+        wantDot64 = wantDot64 + x * y
+    array[double] gotSum64 = GpuMap64("sum64", drv, drv)
+    array[double] gotDot64 = GpuMap64("dot64", drv, drw)
+    if not Near(gotSum64[0], wantSum64, 0.000000001): return 68
+    if not Near(gotDot64[0], wantDot64, 0.000000001): return 69
+
+    ` ---- the Device64 hooks for the new ops ----
+    d64.gpuDiv = GpuDiv64T
+    d64.gpuSqrt = GpuSqrt64T
+    d64.gpuRelu = GpuRelu64T
+    d64.gpuScale = GpuScale64T
+    d64.gpuNeg = GpuNeg64T
+    d64.gpuSum = GpuSum64T
+    d64.gpuDot = GpuDot64T
+    d64.div(ta, tb, tc)
+    for (int i = 0; i < 4; i++):
+        if not Near(tc.get(i), ta.get(i) / tb.get(i), 0.000001): return 70
+    d64.sqrt(ta, tc)
+    for (int i = 0; i < 4; i++):
+        if not Near(tc.get(i), Sqrt64(ta.get(i)), 0.000001): return 71
+    d64.relu(ta, tc)
+    for (int i = 0; i < 4; i++):
+        if not Near(tc.get(i), ta.get(i), 0.000000001): return 72
+    d64.scale(ta, 2.5, tc)
+    for (int i = 0; i < 4; i++):
+        if not Near(tc.get(i), ta.get(i) * 2.5, 0.000000001): return 73
+    d64.neg(ta, tc)
+    for (int i = 0; i < 4; i++):
+        if not Near(tc.get(i), -ta.get(i), 0.000000001): return 74
+    double devSum = d64.sum(ta)
+    double devDot = d64.dot(ta, tb)
+    double cpuSum = 0.0
+    double cpuDot = 0.0
+    for (int i = 0; i < 4; i++):
+        cpuSum = cpuSum + ta.get(i)
+        cpuDot = cpuDot + ta.get(i) * tb.get(i)
+    if not Near(devSum, cpuSum, 0.000000001): return 75
+    if not Near(devDot, cpuDot, 0.000000001): return 76
 
     printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic, abs, max, min, tanh, sigmoid, userptr, userptr output, f64)")
     return 0
