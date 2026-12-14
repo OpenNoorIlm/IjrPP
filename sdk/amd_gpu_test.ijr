@@ -271,8 +271,62 @@ func main() -> int:
     ` and must return exactly the same result as the ordinary path.
     memcpy(pa + 4, &a[0], 256)
     if Check("userptr fallback", GpuMapUserptr("vecadd", pa + 4, 4092, pb, 4096, noargs, 0), want) != 0: return 35
+
+    ` ---- zero-copy output (GEM userptr as the GPU write target) ----
+    ` The shader stores into caller memory; the values below are read from
+    ` pc directly, not from the SDK's output buffer.
+    void* pc = mmap(null, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    if pc == MAP_FAILED: return 45
+    memset(pc, 0, 4096)
+    memcpy(pa, &a[0], 256)
+    memcpy(pb, &b[0], 256)
+    array[float] gotOut = GpuMapUserptr("vecadd", pa, 4096, pb, 4096, noargs, 0, pc, 4096)
+    if Check("userptr output", gotOut, want) != 0: return 46
+    array[float] directOut
+    directOut.resize(64)
+    memcpy(&directOut[0], pc, 256)
+    if Check("userptr output direct", directOut, want) != 0: return 47
+
+    ` Output is pinned while A is unaligned: A goes through the copy buffer,
+    ` C is the caller's page - the temporary BO list must hold both.
+    memcpy(pa + 4, &a[0], 256)
+    if Check("userptr output + copy input", GpuMapUserptr("vecadd", pa + 4, 4092, pb, 4096, noargs, 0, pc, 4096), want) != 0: return 53
+
+    ` A live output handle: the pinned pages ARE caller memory, so a CPU
+    ` write between two dispatches is visible there, and the next dispatch
+    ` overwrites it again (a copy into a private buffer would lose the write).
+    __u64 outVa = GpuState::va + 2097152
+    int outH = UserptrMap(GpuState::fd, pc, 4096, outVa, AMDGPU_VM_MTYPE_UC)
+    if outH >= 0:
+        array[float] outFirst = GpuMap("copy", a, b, noargs, 0, -1, -1, 0, 0, outH, outVa, pc)
+        float mutated = 123.0
+        memcpy(pc, &mutated, 4)
+        array[float] outMid
+        outMid.resize(64)
+        memcpy(&outMid[0], pc, 256)
+        array[float] outSecond = GpuMap("copy", a, b, noargs, 0, -1, -1, 0, 0, outH, outVa, pc)
+        UserptrUnmap(GpuState::fd, outH, outVa, 4096)
+        if Check("userptr output first", outFirst, a) != 0: return 48
+        array[float] wantMid = a
+        wantMid[0] = 123.0
+        if Check("userptr output alias", outMid, wantMid) != 0: return 49
+        if Check("userptr output second", outSecond, a) != 0: return 50
+    else:
+        printl("output userptr rejected by the driver - the copy fallback covers this")
+
+    ` Unaligned result buffer: the dispatch uses the session output and the
+    ` result is copied back into pc + 4, exactly like the ordinary path.
+    memset(pc, 0, 4096)
+    memcpy(pa, &a[0], 256)
+    array[float] fb = GpuMapUserptr("vecadd", pa, 4096, pb, 4096, noargs, 0, pc + 4, 4092)
+    if Check("userptr output fallback", fb, want) != 0: return 51
+    array[float] fbDirect
+    fbDirect.resize(64)
+    memcpy(&fbDirect[0], pc + 4, 256)
+    if Check("userptr output fallback direct", fbDirect, want) != 0: return 52
+    munmap(pc, 4096)
     munmap(pa, 4096)
     munmap(pb, 4096)
 
-    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic, abs, max, min, tanh, sigmoid, userptr)")
+    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic, abs, max, min, tanh, sigmoid, userptr, userptr output)")
     return 0

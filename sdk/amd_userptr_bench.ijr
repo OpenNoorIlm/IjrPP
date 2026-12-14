@@ -106,6 +106,45 @@ func main() -> int:
     printl("userptr path:  ", upMs, " ms/iter  (", upMibs, " MiB/s)")
     printl("speedup:       ", copyMs / upMs, "x")
 
+    ` ---- input-only vs input+output zero-copy on the same 4 MiB tensors ----
+    ` The dispatch is identical; the only difference is whether the result
+    ` buffer is caller memory too (pinned per call) or the SDK's GEM buffer
+    ` (always mapped, 256 bytes copied back).
+    void* dst = mmap(null, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    if dst == MAP_FAILED:
+        printl("mmap failed")
+        return 13
+    memset(dst, 0, bytes)
+    __u64 inNs = 0
+    __u64 ioNs = 0
+    __u64 ioSmallNs = 0
+    for (int it = 0; it < iters; it++):
+        __u64 z0 = NowNs()
+        array[float] r1 = GpuMapUserptr("vecadd", src, bytes, src2, bytes, noargs, 0)
+        __u64 z1 = NowNs()
+        array[float] r2 = GpuMapUserptr("vecadd", src, bytes, src2, bytes, noargs, 0, dst, bytes)
+        __u64 z2 = NowNs()
+        array[float] r3 = GpuMapUserptr("vecadd", src, bytes, src2, bytes, noargs, 0, dst, 4096)
+        __u64 z3 = NowNs()
+        if Check("input-only", r1, want) != 0: return 14
+        if Check("input+output", r2, want) != 0: return 15
+        if Check("input+output 4k", r3, want) != 0: return 16
+        array[float] dv
+        dv.resize(64)
+        memcpy(&dv[0], dst, 256)
+        if Check("output memory", dv, want) != 0: return 17
+        inNs = inNs + (z1 - z0)
+        ioNs = ioNs + (z2 - z1)
+        ioSmallNs = ioSmallNs + (z3 - z2)
+    float inMs = float(inNs) / 1000000.0 / float(iters)
+    float ioMs = float(ioNs) / 1000000.0 / float(iters)
+    float ioSmallMs = float(ioSmallNs) / 1000000.0 / float(iters)
+    printl("zero-copy 1M floats (A+B pinned, dispatch each):")
+    printl("input-only:          ", inMs, " ms/iter")
+    printl("input+output 4 MiB:  ", ioMs, " ms/iter")
+    printl("input+output 4 KiB:  ", ioSmallMs, " ms/iter")
+    printl("full zero-copy vs copy path: ", copyMs / ioMs, "x")
+
     ` ---- the public zero-copy entry point on the whole 4 MiB tensor ----
     if Check("GpuMapUserptr 4 MiB", GpuMapUserptr("vecadd", src, bytes, src2, bytes, noargs, 0), want) != 0:
         return 9
@@ -134,6 +173,7 @@ func main() -> int:
 
     munmap(pa, 4096)
     munmap(pb, 4096)
+    munmap(dst, bytes)
     munmap(src, bytes)
     munmap(src2, bytes)
     close(fd)
