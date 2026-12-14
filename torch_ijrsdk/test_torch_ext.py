@@ -63,6 +63,11 @@ def main():
     torch.ops.torch_ijrsdk.mul(v, q).sum().backward()
     if not torch.equal(v.grad, q.detach()) or not torch.equal(q.grad, v.detach()): return 15
 
+    e = torch.tensor([0.0, 1.0, -1.0], requires_grad=True)
+    if close("exp", torch.ops.torch_ijrsdk.exp(e), torch.exp(e)) != 0: return 16
+    torch.ops.torch_ijrsdk.exp(e).sum().backward()
+    if close("exp grad", e.grad, torch.exp(e.detach())) != 0: return 17
+
     # the nn layers on top of the ops
     from torch_ijrsdk import nn
     net = nn.MLP([4, 8, 2])

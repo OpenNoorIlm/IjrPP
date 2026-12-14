@@ -25,6 +25,17 @@ func main() -> int:
     ` copy: c[i] = a[i]
     if Check("copy", GpuMap("copy", a, b, noargs, 0), a) != 0: return 3
 
+    ` exp: hardware e^x (compare with a tolerance)
+    array[float] gotExp = GpuMap("exp", a, a, noargs, 0)
+    if gotExp.size() < 64: return 19
+    for (int i = 0; i < 64; i++):
+        float wantE = exp(a[i])
+        float diffE = gotExp[i] - wantE
+        if diffE < 0.0: diffE = -diffE
+        if diffE > 0.01 * (1.0 + wantE):
+            printl("exp mismatch at ", i, ": ", gotExp[i], " != ", wantE)
+            return 19
+
     ` mul: c[i] = a[i] * b[i]
     array[float] wantMul
     for (int i = 0; i < 64; i++):

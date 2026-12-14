@@ -27,6 +27,8 @@ lib.ijrsdk_vecadd.argtypes = [PF, PF, PF, ctypes.c_int]
 lib.ijrsdk_vecadd.restype = ctypes.c_int
 lib.ijrsdk_softmax.argtypes = [PF, PF, ctypes.c_int]
 lib.ijrsdk_softmax.restype = ctypes.c_int
+lib.ijrsdk_exp.argtypes = [PF, PF, ctypes.c_int]
+lib.ijrsdk_exp.restype = ctypes.c_int
 lib.ijrsdk_mul.argtypes = [PF, PF, PF, ctypes.c_int]
 lib.ijrsdk_mul.restype = ctypes.c_int
 lib.ijrsdk_relu.argtypes = [PF, PF, ctypes.c_int]
@@ -83,6 +85,14 @@ def set_backend(which):
 
 def backend():
     return lib.ijrsdk_backend()
+
+
+def exp(a, n):
+    c = (F * n)()
+    st = lib.ijrsdk_exp(_fptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_exp failed: %d" % st)
+    return c
 
 
 def mul(a, b, n):

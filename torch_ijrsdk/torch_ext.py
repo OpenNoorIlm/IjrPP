@@ -75,6 +75,22 @@ class IjrMul(torch.autograd.Function):
         return da, db
 
 
+class IjrExp(torch.autograd.Function):
+    """e^x computed by IjrSDK; backward is g * out."""
+
+    @staticmethod
+    def forward(ctx, a):
+        import torch_ijrsdk as ti
+        y = _flat(ti.exp(a.contiguous(), a.numel()), a.shape)
+        ctx.save_for_backward(y)
+        return y
+
+    @staticmethod
+    def backward(ctx, g):
+        (y,) = ctx.saved_tensors
+        return g * y
+
+
 class IjrRelu(torch.autograd.Function):
     """max(x, 0) computed by IjrSDK."""
 
@@ -140,12 +156,14 @@ def register():
     lib.define("softmax(Tensor a) -> Tensor")
     lib.define("relu(Tensor a) -> Tensor")
     lib.define("mul(Tensor a, Tensor b) -> Tensor")
+    lib.define("exp(Tensor a) -> Tensor")
     lib.define("scale(Tensor a, float s) -> Tensor")
     lib.impl("matmul", IjrMatmul.apply)
     lib.impl("vecadd", IjrVecadd.apply)
     lib.impl("softmax", IjrSoftmax.apply)
     lib.impl("relu", IjrRelu.apply)
     lib.impl("mul", IjrMul.apply)
+    lib.impl("exp", IjrExp.apply)
     lib.impl("scale", IjrScale.apply)
     _registered = lib
     return lib
