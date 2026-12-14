@@ -246,6 +246,30 @@ func exp64(double(x)) -> double:
 $kernel func exp64k(array[double](a), ref array[double](c), int(i)) -> nothing:
     c[i] = exp64(a[i])
 
+` f64 log: range-reduce m in [1,2), then the atanh series in f64.
+func log64(double(x)) -> double:
+    if x <= 0.0:
+        return 0.0
+    int k = 0
+    double m = x
+    while m >= 2.0:
+        m = m / 2.0
+        k = k + 1
+    while m < 1.0:
+        m = m * 2.0
+        k = k - 1
+    double z = (m - 1.0) / (m + 1.0)
+    double u = z * z
+    double term = z
+    double total = 0.0
+    for (int j = 0; j <= 18; j++):
+        total = total + term / double(2 * j + 1)
+        term = term * u
+    return double(k) * 0.6931471805599453 + 2.0 * total
+
+$kernel func log64k(array[double](a), ref array[double](c), int(i)) -> nothing:
+    c[i] = log64(a[i])
+
 $kernel func softmax64(array[double](a), ref array[double](c), int(n), int(i)) -> nothing:
     double s = 0.0
     for (int k = 0; k < n; k++):
@@ -502,4 +526,13 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         softmax64(sl64, so64, 2, i)
     if so64[0] < 0.499 or so64[0] > 0.501 or so64[1] < 0.499 or so64[1] > 0.501: return 49
+    ` f64 exp / log on the CPU
+    array[double] exv = [0.0, 1.0]
+    for (int i = 0; i < 2; i++):
+        exp64k(exv, dc, i)
+    if dc[0] != 1.0 or dc[1] < 2.718 or dc[1] > 2.719: return 50
+    array[double] lgv = [2.0, 10.0]
+    for (int i = 0; i < 2; i++):
+        log64k(lgv, dc, i)
+    if dc[0] < 0.6931 or dc[0] > 0.6932 or dc[1] < 2.3025 or dc[1] > 2.3026: return 51
     return 0

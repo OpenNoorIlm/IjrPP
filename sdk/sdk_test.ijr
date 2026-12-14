@@ -177,11 +177,26 @@ func main() -> int:
     if not near64(sdk_sqrt64(9.0), 3.0, 0.000000000001): return 72
     if not near64(sdk_log64(1.0), 0.0, 0.000000000001): return 73
 
+    ` ---- f64 SIMD backend: ijr::SIMD<double> lanes ----
+    Device64 ds64 = Device64::simd_cpu()
+    if ds64.name() != "simd": return 74
+    Tensor64 sfc = ds64.tensor(0)
+    ds64.vecadd(fa, fb, sfc)
+    if not near64(sfc.get(0), 1.0, 0.000000000001) or not near64(sfc.get(3), 10.0, 0.000000000001): return 75
+    ds64.scale(fa, 2.5, sfc)
+    if not near64(sfc.get(3), 10.0, 0.000000000001): return 76
+    ds64.relu(fneg, sfc)
+    if not near64(sfc.get(0), 0.0, 0.000000000001): return 77
+    if not near64(ds64.sum(fa), 10.0, 0.000000000001): return 78
+    if not near64(ds64.dot(fa, fb), 40.0, 0.000000000001): return 79
+    Tensor64 smm = ds64.matmul(fm1, fm2, 2, 3, 2)
+    if not near64(smm.get(0), 58.0, 0.000000000001) or not near64(smm.get(3), 154.0, 0.000000000001): return 80
+
     ` the GPU backend exists as a mode; compute reports a clear error for now.
     Device gd = Device::open("gpu")
     if gd.name() != "gpu": return 20
     gd.set_mode("cpu")
     if gd.name() != "cpu": return 21
 
-    printl("sdk ok (backends cpu, simd, gpu-mode; f64 cpu)")
+    printl("sdk ok (backends cpu, simd, gpu-mode; f64 cpu+simd)")
     return 0

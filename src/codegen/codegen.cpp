@@ -2321,10 +2321,15 @@ bool matchKernel64(FuncDecl& f, GpuPlan& plan) {
             plan.op = GpuOp::Sqrt;
             return true;
         }
-        // exp64(a[i]) - the software f64 exponential
+        // exp64(a[i]) / log64(a[i]) - the software f64 exp and log
         if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "exp64")) {
             if (!arrIndex(cl->args[0].get(), x)) return false;
             plan.op = GpuOp::Exp;
+            return true;
+        }
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "log64")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Log;
             return true;
         }
         // abs64(a[i]) - clears the sign bit (no v_abs_f64)
@@ -2983,6 +2988,8 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
 // Software f64 exponential (defined with the softmax64 builder below).
 void emitExp64(GpuAsm& g);
 void emitExp64Consts(GpuAsm& g);
+void emitLog64(GpuAsm& g);
+void emitLog64Consts(GpuAsm& g);
 
 // f64 elementwise: one double per lane. The lane offset becomes lane*8 and
 // every value travels as a VGPR pair (global_load/store_dwordx2). The
@@ -2994,14 +3001,16 @@ void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
     if (plan.op == GpuOp::Exp) {
         emitExp64Consts(g);
     }
+    if (plan.op == GpuOp::Log) {
+        emitLog64Consts(g);
+    }
     g.emit(0x24000081, "v_lshlrev_b32 v0, 1, v0");             // lane*4 -> lane*8
     // Grid-stride loop over the whole buffer, one double (8 bytes) per lane,
     // 64 lanes per step; v_cmpx masks the tail wave.
-    g.emit(0x7E0A0206, "v_mov_b32 v5, s6");                    // n
-    g.emit(0x240A0A83, "v_lshlrev_b32 v5, 3, v5");             // limit = n*8 bytes
+    g.emit(0x8E078306, "s_lshl_b32 s7, s6, 3");                // limit = n*8 bytes
     g.label("eloop");
-    g.emit(0xD0D9007E, "v_cmpx_lt_u32 exec, v0, v5");
-    g.emit(0x00020B00);
+    g.emit(0xD0D9007E, "v_cmpx_lt_u32 exec, v0, s7");
+    g.emit(0x00000F00);
     g.branch(0xBF880000, "s_cbranch_execz edone", "edone");
     if (plan.op == GpuOp::Exp) {
         g.emit(0xDC548000, "global_load_dwordx2 v[7:8], v0, s[0:1]");
@@ -3059,6 +3068,8 @@ void buildElementwise64(GpuAsm& g, const GpuPlan& plan) {
     } else if (plan.op == GpuOp::Min) {
         g.emit(0xD2820001, "v_min_f64 v[1:2], v[1:2], v[3:4]");
         g.emit(0x00020701);
+    } else if (plan.op == GpuOp::Log) {
+        emitLog64(g);
     }
         g.emit(0xDC748000, "global_store_dwordx2 v0, v[1:2], s[4:5]");
         g.emit(0x00040100);
@@ -3341,6 +3352,90 @@ void emitExp64(GpuAsm& g) {
     g.emit(0x0416130B);
     g.emit(0xD2810007, "v_mul_f64 v[7:8], v[11:12], v[13:14]");           // * 2^k
     g.emit(0x00021B0B);
+}
+
+// log64(x) = k*ln2 + 2z*(1 + u/3 + u^2/5 + ...), m = x with exponent 1023,
+// z = (m-1)/(m+1), u = z*z, |z| <= 1/3. Constants in SGPR pairs: s8:9 -1.0,
+// s10:11 1.0, s12:13 2.0, s14:15 ln2, s16:17 -1023.0, s18:19..s54:55 c0..c18
+// (cj = 1/(2j+1)). Input v[1:2], output v[1:2]; clobbers v5..v15.
+void emitLog64Consts(GpuAsm& g) {
+    static const unsigned long long kConsts[] = {
+        0xBFF0000000000000ull,   // -1.0
+        0x3FF0000000000000ull,   // 1.0
+        0x4000000000000000ull,   // 2.0
+        0x3FE62E42FEFA39EFull,   // ln2
+        0xC08FF80000000000ull,   // -1023.0
+        0x3FF0000000000000ull,   // c0 = 1/1
+        0x3FD5555555555555ull,   // c1 = 1/3
+        0x3FC999999999999Aull,   // c2 = 1/5
+        0x3FC2492492492492ull,   // c3 = 1/7
+        0x3FBC71C71C71C71Cull,   // c4 = 1/9
+        0x3FB745D1745D1746ull,   // c5 = 1/11
+        0x3FB3B13B13B13B14ull,   // c6 = 1/13
+        0x3FB1111111111111ull,   // c7 = 1/15
+        0x3FAE1E1E1E1E1E1Eull,   // c8 = 1/17
+        0x3FAAF286BCA1AF28ull,   // c9 = 1/19
+        0x3FA8618618618618ull,   // c10 = 1/21
+        0x3FA642C8590B2164ull,   // c11 = 1/23
+        0x3FA47AE147AE147Bull,   // c12 = 1/25
+        0x3FA2F684BDA12F68ull,   // c13 = 1/27
+        0x3FA1A7B9611A7B96ull,   // c14 = 1/29
+        0x3FA0842108421084ull,   // c15 = 1/31
+        0x3F9F07C1F07C1F08ull,   // c16 = 1/33
+        0x3F9D41D41D41D41Dull,   // c17 = 1/35
+        0x3F9BACF914C1BAD0ull,   // c18 = 1/37
+    };
+    int sreg = 8;
+    for (auto bits : kConsts) {
+        g.emit(0xBE8000FFu | (unsigned(sreg) << 16), "s_mov_b32 sN, constant lo");
+        g.emit((unsigned)(bits & 0xffffffffu));
+        g.emit(0xBE8000FFu | (unsigned(sreg + 1) << 16), "s_mov_b32 sN, constant hi");
+        g.emit((unsigned)(bits >> 32));
+        sreg += 2;
+    }
+}
+
+void emitLog64(GpuAsm& g) {
+    g.emit(0x201E0494, "v_lshrrev_b32 v15, 20, v2");            // biased exponent
+    g.emit(0x260404FF, "v_and_b32 v2, 0x800fffff, v2");
+    g.emit(0x800FFFFF);
+    g.emit(0x280404FF, "v_or_b32 v2, 0x3ff00000, v2");          // m in [1,2)
+    g.emit(0x3FF00000);
+    g.emit(0xD2800009, "v_add_f64 v[9:10], v[1:2], s[8:9]");    // num = m - 1
+    g.emit(0x00001101);
+    g.emit(0xD280000B, "v_add_f64 v[11:12], v[1:2], s[10:11]"); // den = m + 1
+    g.emit(0x00001501);
+    g.emit(0x7E1A4B0B, "v_rcp_f64 v[13:14], v[11:12]");
+    g.emit(0xD281000B, "v_mul_f64 v[11:12], v[11:12], v[13:14]"); // den*q
+    g.emit(0x00021B0B);
+    g.emit(0xD280000B, "v_add_f64 v[11:12], -v[11:12], s[12:13]"); // 2 - den*q
+    g.emit(0x2000190B);
+    g.emit(0xD281000D, "v_mul_f64 v[13:14], v[13:14], v[11:12]"); // q = q*(2-den*q)
+    g.emit(0x0002170D);
+    g.emit(0xD2810005, "v_mul_f64 v[5:6], v[9:10], v[13:14]");   // z = num*q
+    g.emit(0x00021B09);
+    g.emit(0xD2810009, "v_mul_f64 v[9:10], v[5:6], v[5:6]");     // u = z*z
+    g.emit(0x00020B05);
+    g.emit(0x7E020236, "v_mov_b32 v1, s54");                     // p = c18
+    g.emit(0x7E040237, "v_mov_b32 v2, s55");
+    // Horner: p = p*u + c. The coefficient is the addend, so it is staged in
+    // v[13:14]. The 0x7E1A0200 / 0x7E1C0200 bases are llvm-mc's v_mov_b32
+    // v13/v14, s0 encodings; the FMA is constant (all-VGPR operands).
+    for (int s = 52; s >= 18; s -= 2) {
+        g.emit(0x7E1A0200u | (unsigned)s, "v_mov_b32 v13, sN");
+        g.emit(0x7E1C0200u | (unsigned)(s + 1), "v_mov_b32 v14, sN+1");
+        g.emit(0xD1CC0001, "v_fma_f64 v[1:2], v[1:2], v[9:10], v[13:14]");
+        g.emit(0x04361301);
+    }
+    g.emit(0xD2810001, "v_mul_f64 v[1:2], v[5:6], v[1:2]");      // z*p
+    g.emit(0x00020305);
+    g.emit(0xD2800001, "v_add_f64 v[1:2], v[1:2], v[1:2]");      // 2*z*p
+    g.emit(0x00020301);
+    g.emit(0x7E0A090F, "v_cvt_f64_i32 v[5:6], v15");             // kf = biased exp
+    g.emit(0xD2800005, "v_add_f64 v[5:6], v[5:6], s[16:17]");    // - 1023
+    g.emit(0x00002105);
+    g.emit(0xD1CC0001, "v_fma_f64 v[1:2], v[5:6], s[14:15], v[1:2]"); // + k*ln2
+    g.emit(0x04041D05);
 }
 
 // f64 softmax: the f32 structure with a software exp64 and a Newton-corrected

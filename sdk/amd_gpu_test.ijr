@@ -703,6 +703,21 @@ func main() -> int:
     for (int i = 0; i < 8; i++):
         if not Near(tsm.get(i), sw64[i], 0.000000001): return 86
 
+    ` ---- f64 exp64 / log64 on the GPU (software exp/log in f64 FMAs) ----
+    array[double] exv
+    array[double] lpv
+    array[double] wexp64
+    array[double] wlog64
+    for (int i = 0; i < 64; i++):
+        double x = double(i) * 0.25 - 8.0
+        exv.push_back(x)
+        wexp64.push_back(sdk_exp64(x))
+        double q = double(i) * 1.5 + 0.5
+        lpv.push_back(q)
+        wlog64.push_back(sdk_log64(q))
+    if CheckTol("gpu exp64", GpuMap64("exp64", exv, none64), wexp64, 0.000000000001) != 0: return 87
+    if CheckTol("gpu log64", GpuMap64("log64", lpv, none64), wlog64, 0.00000000001) != 0: return 88
+
     ` ---- any size in one dispatch: the grid-stride loop ----
     array[float] bigA
     array[float] bigB
@@ -734,6 +749,37 @@ func main() -> int:
             if not Near(double(mmC[r * mmN + col]), double(acc), 0.000001):
                 printl("256x256 matmul mismatch at ", r, ",", col, ": ", mmC[r * mmN + col], " != ", acc)
                 return 103
+
+    ` ---- f64: 256k grid-stride vecadd and a 256x256 matmul64 ----
+    array[double] bdA
+    array[double] bdB
+    for (int i = 0; i < 262144; i++):
+        bdA.push_back(double(i % 97) * 0.5)
+        bdB.push_back(double(i % 13) + 1.0)
+    array[double] bdC = GpuMap64("add64", bdA, bdB)
+    if bdC.size() < bdA.size(): return 104
+    for (int i = 0; i < bdA.size(); i++):
+        if bdC[i] != bdA[i] + bdB[i]:
+            printl("256k vecadd64 mismatch at ", i, ": ", bdC[i], " != ", bdA[i] + bdB[i])
+            return 105
+
+    int mmN64 = 256
+    array[double] mmA64
+    array[double] mmB64
+    for (int i = 0; i < mmN64 * mmN64; i++):
+        mmA64.push_back(double(i % 7) - 3.0)
+        mmB64.push_back(double(i % 5) * 0.25)
+    array[int] mmArgs64 = [mmN64, mmN64, mmN64]
+    array[double] mmC64 = GpuMap64Args("matmul64", mmA64, mmB64, mmArgs64)
+    if mmC64.size() < mmN64 * mmN64: return 106
+    for (int mr = 0; mr < mmN64; mr++):
+        for (int mc = 0; mc < mmN64; mc++):
+            double macc = 0.0
+            for (int mk = 0; mk < mmN64; mk++):
+                macc = macc + mmA64[mr * mmN64 + mk] * mmB64[mk * mmN64 + mc]
+            if not Near(mmC64[mr * mmN64 + mc], macc, 0.000000001):
+                printl("256x256 matmul64 mismatch at ", mr, ",", mc, ": ", mmC64[mr * mmN64 + mc], " != ", macc)
+                return 107
 
     printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic, abs, max, min, tanh, sigmoid, userptr, userptr output, f64, 256k, 256x256)")
     return 0

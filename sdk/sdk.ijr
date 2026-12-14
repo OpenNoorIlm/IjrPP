@@ -544,6 +544,124 @@ class Device():
 func NoGpu(str(backend)) -> nothing:
     call @ERROR SdkError("backend '" + backend + "' has no compute path yet - see sdk/amd_probe.ijr (M2)")
 
+` ---------------- f64 SIMD backend (ijr::SIMD<double>) ----------------
+` The same four-lane accumulation as the f32 SIMD backend. The compiler maps
+` SIMD::double to ijr::SIMD<double>, so the double lanes are real when the
+` selected SIMD SDK has them (AVX2/AVX-512 on x86).
+
+func Simd64Vecadd(Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+    if a.size() != b.size():
+        call @ERROR SdkError("vecadd64: size mismatch")
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        SIMD::double vb = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+            vb[l] = b.get(i + l)
+        SIMD::double vc = va + vb
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, vc[l])
+        i = i + 4
+    while i < n:
+        c.set(i, a.get(i) + b.get(i))
+        i = i + 1
+
+func Simd64Scale(Tensor64(a), double(s), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+        SIMD::double vc = va * s
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, vc[l])
+        i = i + 4
+    while i < n:
+        c.set(i, a.get(i) * s)
+        i = i + 1
+
+func Simd64Relu(Tensor64(a), ref Tensor64(c)) -> nothing:
+    c.resize(a.size())
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+        for (int l = 0; l < 4; l++):
+            double v = va[l]
+            va[l] = v > 0.0 ? v : 0.0
+        for (int l = 0; l < 4; l++):
+            c.set(i + l, va[l])
+        i = i + 4
+    while i < n:
+        double v = a.get(i)
+        c.set(i, v > 0.0 ? v : 0.0)
+        i = i + 1
+
+func Simd64Dot(Tensor64(a), Tensor64(b)) -> double:
+    if a.size() != b.size():
+        call @ERROR SdkError("dot64: size mismatch")
+    SIMD::double acc = 0.0
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        SIMD::double vb = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+            vb[l] = b.get(i + l)
+        acc = acc + va * vb
+        i = i + 4
+    double s = acc.sum()
+    while i < n:
+        s = s + a.get(i) * b.get(i)
+        i = i + 1
+    return s
+
+func Simd64Sum(Tensor64(a)) -> double:
+    SIMD::double acc = 0.0
+    int n = a.size()
+    int i = 0
+    while i + 4 <= n:
+        SIMD::double va = 0.0
+        for (int l = 0; l < 4; l++):
+            va[l] = a.get(i + l)
+        acc = acc + va
+        i = i + 4
+    double s = acc.sum()
+    while i < n:
+        s = s + a.get(i)
+        i = i + 1
+    return s
+
+func Simd64Matmul(Tensor64(a), Tensor64(b), int(rows), int(inner), int(cols)) -> Tensor64:
+    Tensor64 c
+    c.resize(rows * cols)
+    for (int i = 0; i < rows; i++):
+        for (int j = 0; j < cols; j++):
+            SIMD::double acc = 0.0
+            int k = 0
+            while k + 4 <= inner:
+                SIMD::double va = 0.0
+                SIMD::double vb = 0.0
+                for (int l = 0; l < 4; l++):
+                    va[l] = a.get(i * inner + k + l)
+                    vb[l] = b.get((k + l) * cols + j)
+                acc = acc + va * vb
+                k = k + 4
+            double s = acc.sum()
+            while k < inner:
+                s = s + a.get(i * inner + k) * b.get(k * cols + j)
+                k = k + 1
+            c.set(i * cols + j, s)
+    return c
+
 ` ---------------- CPU backend (pure Ijr++) ----------------
 
 func CpuVecadd(Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
@@ -972,6 +1090,8 @@ class Device64():
     Public func(Tensor64) -> Tensor64 gpuRelu = null
     Public func(Tensor64, double) -> Tensor64 gpuScale = null
     Public func(Tensor64) -> Tensor64 gpuNeg = null
+    Public func(Tensor64) -> Tensor64 gpuExp = null
+    Public func(Tensor64) -> Tensor64 gpuLog = null
     Public func(Tensor64) -> Tensor64 gpuAbs = null
     Public func(Tensor64, Tensor64) -> Tensor64 gpuMax = null
     Public func(Tensor64, Tensor64) -> Tensor64 gpuMin = null
@@ -988,6 +1108,11 @@ class Device64():
     Public static func gpu() -> Device64:
         Device64 d
         d.backend = "gpu"
+        return d
+
+    Public static func simd_cpu() -> Device64:
+        Device64 d
+        d.backend = "simd"
         return d
 
     Public static func open() -> Device64:
@@ -1011,7 +1136,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Vecadd(a, b, c)
+        if self.backend == "simd":
+            Simd64Vecadd(a, b, c)
+        else:
+            Cpu64Vecadd(a, b, c)
 
     Public func sub(child: self, Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1047,7 +1175,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Scale(a, s, c)
+        if self.backend == "simd":
+            Simd64Scale(a, s, c)
+        else:
+            Cpu64Scale(a, s, c)
 
     Public func neg(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1086,6 +1217,12 @@ class Device64():
         Cpu64Min(a, b, c)
 
     Public func exp(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuExp != null:
+                c.copy_from(self.gpuExp(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Exp(a, c)
 
     Public func sqrt(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
@@ -1098,6 +1235,12 @@ class Device64():
         Cpu64Sqrt(a, c)
 
     Public func log(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuLog != null:
+                c.copy_from(self.gpuLog(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
         Cpu64Log(a, c)
 
     Public func relu(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
@@ -1107,7 +1250,10 @@ class Device64():
                 return
             if self.backend == "gpu":
                 NoGpu("gpu")
-        Cpu64Relu(a, c)
+        if self.backend == "simd":
+            Simd64Relu(a, c)
+        else:
+            Cpu64Relu(a, c)
 
     Public func sum(child: self, Tensor64(a)) -> double:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1115,6 +1261,8 @@ class Device64():
                 return self.gpuSum(a)
             if self.backend == "gpu":
                 NoGpu("gpu")
+        if self.backend == "simd":
+            return Simd64Sum(a)
         return Cpu64Sum(a)
 
     Public func dot(child: self, Tensor64(a), Tensor64(b)) -> double:
@@ -1123,6 +1271,8 @@ class Device64():
                 return self.gpuDot(a, b)
             if self.backend == "gpu":
                 NoGpu("gpu")
+        if self.backend == "simd":
+            return Simd64Dot(a, b)
         return Cpu64Dot(a, b)
 
     Public func matmul(child: self, Tensor64(a), Tensor64(b), int(rows), int(inner), int(cols)) -> Tensor64:
@@ -1131,6 +1281,8 @@ class Device64():
                 return self.gpuMatmul(a, b, rows, inner, cols)
             if self.backend == "gpu":
                 NoGpu("gpu")
+        if self.backend == "simd":
+            return Simd64Matmul(a, b, rows, inner, cols)
         return Cpu64Matmul(a, b, rows, inner, cols)
 
     Public func softmax(child: self, Tensor64(a)) -> Tensor64:

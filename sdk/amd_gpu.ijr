@@ -154,7 +154,7 @@ func Fail() -> array[float]:
 
 ` The f64 elementwise kinds: each lane owns one double (two dwords).
 func IsF64Kind(str(kind)) -> bool:
-    return kind == "add64" or kind == "mul64" or kind == "sub64" or kind == "div64" or kind == "sqrt64" or kind == "relu64" or kind == "scale64" or kind == "neg64" or kind == "sum64" or kind == "dot64" or kind == "abs64" or kind == "max64" or kind == "min64" or kind == "matmul64" or kind == "softmax64" or kind == "exp64"
+    return kind == "add64" or kind == "mul64" or kind == "sub64" or kind == "div64" or kind == "sqrt64" or kind == "relu64" or kind == "scale64" or kind == "neg64" or kind == "sum64" or kind == "dot64" or kind == "abs64" or kind == "max64" or kind == "min64" or kind == "matmul64" or kind == "softmax64" or kind == "exp64" or kind == "log64"
 
 ` The f64 reductions walk the whole array serially like sum/dot.
 func IsF64ReduceKind(str(kind)) -> bool:
@@ -481,6 +481,8 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
         shader = Isa_softmax64(at)
     else if kind == "exp64":
         shader = Isa_exp64k(at)
+    else if kind == "log64":
+        shader = Isa_log64k(at)
     else if kind == "reverse":
         shader = Isa_reverse(at)
     else if kind == "lane":
@@ -581,6 +583,7 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     int rsrc1 = 2097217
     if IsF64ReduceKind(kind) or kind == "matmul64": rsrc1 = 2097218   ` 12 VGPRs: the f64 kernels use v0..v10
     if kind == "softmax64" or kind == "exp64": rsrc1 = 2097475   ` 16 VGPRs + 48 SGPRs: the software exp64
+    if kind == "log64": rsrc1 = 2097539   ` 16 VGPRs + 56 SGPRs: the software log64
     EmitSetSh(ib, 530, [rsrc1, rsrc2])          ` PGM_RSRC1 (VGPRs, 16 SGPRs, DX10 clamp), RSRC2
     EmitSetSh(ib, 533, [0])                     ` RESOURCE_LIMITS
     EmitSetSh(ib, 534, [0])                     ` TMPRING_SIZE (0xB858 on GFX9)
@@ -797,9 +800,8 @@ func GpuMap64Args(str(kind), array[double](inA), array[double](inB), array[int](
         memcpy(&bf[0], &inB[0], inB.size() * 8)
     array[float] raw = GpuMap(kind, af, bf, args, 0)
     array[double] res
-    res.resize(64)
     int nd = raw.size() / 2
-    if nd > 64: nd = 64
+    res.resize(nd)
     if nd > 0:
         memcpy(&res[0], &raw[0], nd * 8)
     return res
@@ -909,6 +911,30 @@ func GpuScale64T(Tensor64(a), double(s)) -> Tensor64:
         av.push_back(a.get(i))
     sv.push_back(s)
     array[double] c = GpuMap64("scale64", av, sv)
+    Tensor64 t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuExp64T(Tensor64(a)) -> Tensor64:
+    array[double] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[double] empty
+    array[double] c = GpuMap64("exp64", av, empty)
+    Tensor64 t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+func GpuLog64T(Tensor64(a)) -> Tensor64:
+    array[double] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[double] empty
+    array[double] c = GpuMap64("log64", av, empty)
     Tensor64 t
     t.resize(a.size())
     for (int i = 0; i < a.size(); i++):
