@@ -7,10 +7,10 @@
   ],
   "patterns": [
     {
-      "include": "#functype"
+      "include": "#comments"
     },
     {
-      "include": "#comments"
+      "include": "#functype"
     },
     {
       "include": "#imports"
@@ -63,11 +63,73 @@
         }
       ]
     },
+    "functype": {
+      "patterns": [
+        {
+          "match": "\\b(func)\\b\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "storage.type.function.ijr"
+            }
+          }
+        }
+      ]
+    },
     "imports": {
       "patterns": [
         {
-          "match": "\\b(import|using|include)\\b\\s*([^\\n`]*)",
-          "name": "meta.import.ijr",
+          "match": "\\b(include)\\s+(<)([^>\\n`]+)(>)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.ijr"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.ijr"
+            },
+            "3": {
+              "name": "string.unquoted.include.ijr"
+            },
+            "4": {
+              "name": "punctuation.definition.string.end.ijr"
+            }
+          }
+        },
+        {
+          "match": "\\b(include)\\s+(\")([^\"\\n`]*)(\")",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.ijr"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.ijr"
+            },
+            "3": {
+              "name": "string.quoted.double.include.ijr"
+            },
+            "4": {
+              "name": "punctuation.definition.string.end.ijr"
+            }
+          }
+        },
+        {
+          "match": "\\b(import|from)\\b[^\\n`]*?(<)([^>\\n`]+)(>)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.ijr"
+            },
+            "2": {
+              "name": "punctuation.definition.string.begin.ijr"
+            },
+            "3": {
+              "name": "string.unquoted.include.ijr"
+            },
+            "4": {
+              "name": "punctuation.definition.string.end.ijr"
+            }
+          }
+        },
+        {
+          "match": "\\b(import|from)\\s+([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)",
           "captures": {
             "1": {
               "name": "keyword.control.import.ijr"
@@ -76,6 +138,21 @@
               "name": "entity.name.namespace.ijr"
             }
           }
+        },
+        {
+          "match": "\\b(using)\\s+(@[A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.import.ijr"
+            },
+            "2": {
+              "name": "entity.name.namespace.ijr"
+            }
+          }
+        },
+        {
+          "match": "\\b(import|using|include|from|as)\\b",
+          "name": "keyword.control.import.ijr"
         }
       ]
     },
@@ -86,8 +163,127 @@
           "name": "keyword.other.bitwidth.ijr"
         },
         {
-          "match": "\\$[A-Za-z_][A-Za-z0-9_]*",
-          "name": "keyword.other.dollar.ijr"
+          "match": "(\\$)(fence)\\s*(\\()\\s*(acquire|release|acq_rel|seq_cst)\\s*(\\))",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.sigil.ijr"
+            },
+            "2": {
+              "name": "keyword.control.concurrency.ijr"
+            },
+            "3": {
+              "name": "punctuation.section.parens.begin.ijr"
+            },
+            "4": {
+              "name": "constant.language.memory-order.ijr"
+            },
+            "5": {
+              "name": "punctuation.section.parens.end.ijr"
+            }
+          }
+        },
+        {
+          "match": "(\\$)(cc)\\s*(\\()\\s*(sysv|ms|fast|std|cdecl)\\s*(\\))",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.sigil.ijr"
+            },
+            "2": {
+              "name": "storage.modifier.decorator.ijr"
+            },
+            "3": {
+              "name": "punctuation.section.parens.begin.ijr"
+            },
+            "4": {
+              "name": "constant.language.calling-convention.ijr"
+            },
+            "5": {
+              "name": "punctuation.section.parens.end.ijr"
+            }
+          }
+        },
+        {
+          "match": "(\\$)(insn)\\s*(\\()\\s*(popcnt|clz|ctz|bswap|pause|nop|rdtsc)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.sigil.ijr"
+            },
+            "2": {
+              "name": "support.function.intrinsic.ijr"
+            },
+            "3": {
+              "name": "punctuation.section.parens.begin.ijr"
+            },
+            "4": {
+              "name": "support.function.instruction.ijr"
+            }
+          }
+        },
+        {
+          "match": "(\\$)(insn|syscall|typename|fields)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.sigil.ijr"
+            },
+            "2": {
+              "name": "support.function.intrinsic.ijr"
+            }
+          }
+        },
+        {
+          "match": "(\\$)(comptime)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.sigil.ijr"
+            },
+            "2": {
+              "name": "keyword.control.comptime.ijr"
+            }
+          }
+        },
+        {
+          "match": "(\\$)(lane)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.sigil.ijr"
+            },
+            "2": {
+              "name": "variable.language.lane.ijr"
+            }
+          }
+        },
+        {
+          "match": "(\\$)(atomic|thread|join)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.sigil.ijr"
+            },
+            "2": {
+              "name": "keyword.control.concurrency.ijr"
+            }
+          }
+        },
+        {
+          "match": "(\\$)(align|packed|bits|section|export|naked|kernel|QML|SIMD|balloc|alloc|move|const|volatile|DYN|ANY)\\b",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.sigil.ijr"
+            },
+            "2": {
+              "name": "storage.modifier.decorator.ijr"
+            }
+          }
+        },
+        {
+          "match": "(\\$)([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.definition.sigil.ijr"
+            },
+            "2": {
+              "name": "keyword.other.dollar.ijr"
+            }
+          }
         },
         {
           "match": "@[A-Za-z_][A-Za-z0-9_]*",
@@ -108,6 +304,20 @@
             },
             "3": {
               "name": "entity.name.type.class.ijr"
+            }
+          }
+        },
+        {
+          "match": "\\b(temp)(@)(type|int|bool|value)\\b",
+          "captures": {
+            "1": {
+              "name": "storage.type.template.ijr"
+            },
+            "2": {
+              "name": "punctuation.definition.template.ijr"
+            },
+            "3": {
+              "name": "entity.name.type.template-parameter.ijr"
             }
           }
         },
@@ -154,17 +364,51 @@
               "name": "entity.name.function.property.ijr"
             }
           }
+        },
+        {
+          "match": "\\b(where)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(:)\\s*([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*(?:\\[[^\\]\\n]*\\])?)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.where.ijr"
+            },
+            "2": {
+              "name": "variable.parameter.generic.ijr"
+            },
+            "3": {
+              "name": "punctuation.separator.colon.ijr"
+            },
+            "4": {
+              "name": "entity.name.type.constraint.ijr"
+            }
+          }
+        },
+        {
+          "match": "(,)\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(:)\\s*([A-Z][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*(?:\\[[^\\]\\n]*\\])?)",
+          "captures": {
+            "1": {
+              "name": "punctuation.separator.comma.ijr"
+            },
+            "2": {
+              "name": "variable.parameter.generic.ijr"
+            },
+            "3": {
+              "name": "punctuation.separator.colon.ijr"
+            },
+            "4": {
+              "name": "entity.name.type.constraint.ijr"
+            }
+          }
         }
       ]
     },
     "keywords": {
       "patterns": [
         {
-          "match": "\\b(if|else|while|for|break|continue|return|import|using|from|as|include|class|data|func|inherits|static|scoped|ref|out|signal|emit|property|new|alloc|free|delete|call|not|and|or|get|set)\\b",
+          "match": "\\b(if|else|while|for|break|continue|return|import|using|from|as|include|class|data|func|inherits|static|scoped|ref|out|signal|emit|property|new|alloc|free|delete|call|not|and|or|get|set|super)\\b",
           "name": "keyword.control.ijr"
         },
         {
-          "match": "\\bself\\b",
+          "match": "\\b(self|SELF)\\b",
           "name": "variable.language.self.ijr"
         },
         {
@@ -190,13 +434,17 @@
         {
           "match": "\\bnull\\b",
           "name": "constant.language.null.ijr"
+        },
+        {
+          "match": "\\bIDK\\b",
+          "name": "constant.language.idk.ijr"
         }
       ]
     },
     "builtins": {
       "patterns": [
         {
-          "match": "\\b(print|printl|input|inputl|input_int|input_float|exp|barrier)\\s*(?=\\()",
+          "match": "\\b(print|printl|input|inputl|input_int|input_float|exp|barrier|sizeof|alignof|offsetof)\\s*(?=\\()",
           "name": "support.function.builtin.ijr"
         },
         {
@@ -207,6 +455,17 @@
     },
     "calls": {
       "patterns": [
+        {
+          "match": "(\\))\\s*(->)",
+          "captures": {
+            "1": {
+              "name": "punctuation.section.parens.end.ijr"
+            },
+            "2": {
+              "name": "keyword.operator.arrow.ijr"
+            }
+          }
+        },
         {
           "match": "(\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()",
           "captures": {
@@ -226,6 +485,25 @@
             },
             "2": {
               "name": "entity.name.function.method.ijr"
+            }
+          }
+        },
+        {
+          "match": "(->&?)\\s*([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.pointer.ijr"
+            },
+            "2": {
+              "name": "variable.other.property.ijr"
+            }
+          }
+        },
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\[[^\\]\\n]*\\]\\s*\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.call.ijr"
             }
           }
         },
@@ -253,6 +531,20 @@
     "scoped": {
       "patterns": [
         {
+          "match": "\\b(SIMD)(::)(int|float|bool|str|IDK|[A-Z][A-Za-z0-9_]*)\\b",
+          "captures": {
+            "1": {
+              "name": "storage.type.simd.ijr"
+            },
+            "2": {
+              "name": "punctuation.separator.namespace.ijr"
+            },
+            "3": {
+              "name": "storage.type.ijr"
+            }
+          }
+        },
+        {
           "match": "\\b([A-Z][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)\\b",
           "captures": {
             "1": {
@@ -279,7 +571,7 @@
     "types": {
       "patterns": [
         {
-          "match": "\\b(int|float|str|bool|void|nothing|auto|Dyn|Any|IjrBig|array|local|SIMD)\\b",
+          "match": "\\b(int|float|str|bool|void|nothing|auto|double|Dyn|Any|IjrBig|array|local)\\b",
           "name": "storage.type.ijr"
         },
         {
@@ -305,8 +597,16 @@
           }
         },
         {
-          "match": "\\b[Bb]'[0-9]+",
+          "match": "\\b0[xX][0-9A-Fa-f]+\\b",
+          "name": "constant.numeric.hex.ijr"
+        },
+        {
+          "match": "\\b0[bB][01]+\\b",
           "name": "constant.numeric.binary.ijr"
+        },
+        {
+          "match": "\\b[Bb]'(?:\\d+|IDK)",
+          "name": "keyword.other.bitwidth.ijr"
         },
         {
           "match": "\\b\\d+\\.\\d+\\b",
@@ -321,7 +621,7 @@
     "strings": {
       "patterns": [
         {
-          "begin": "f\"",
+          "begin": "\\bf\"",
           "beginCaptures": {
             "0": {
               "name": "punctuation.definition.string.begin.ijr"
@@ -384,20 +684,20 @@
     "operators": {
       "patterns": [
         {
-          "match": "->&|->|:=|::|==|!=|<=|>=|\\+\\+|--|\\*\\*|//",
+          "match": "->&|->|:=|::|==|!=|<=|>=|<<=|>>=|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|\\+\\+|--|\\*\\*|//|<<|>>|\\.\\.\\.|\\.\\.|\\$\\$",
           "name": "keyword.operator.ijr"
         },
         {
-          "match": "[+\\-*/%<>=!&|?:.@]",
+          "match": "[+\\-*/%<>=!&|?:.@~^]",
           "name": "keyword.operator.ijr"
-        }
-      ]
-    },
-    "functype": {
-      "patterns": [
+        },
         {
-          "match": "\\bfunc\\s*\\([^)]*\\)\\s*(->\\s*[A-Za-z_][A-Za-z0-9_\\[\\]::, ]*)?",
-          "name": "storage.type.function.ijr"
+          "match": "\\\\",
+          "name": "keyword.operator.ijr"
+        },
+        {
+          "match": "[()\\[\\]{}]",
+          "name": "punctuation.section.ijr"
         }
       ]
     }

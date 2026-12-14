@@ -264,22 +264,25 @@ class IjrCodeLensProvider {
 
 const KEYWORDS = [
     'func', 'class', 'data', 'ERROR', 'Public', 'Private', 'Protected', 'Custom',
-    'static', 'self', 'inherits', 'return', 'if', 'else', 'for', 'while',
+    'static', 'self', 'SELF', 'inherits', 'return', 'if', 'else', 'for', 'while',
     'break', 'continue', 'import', 'using', 'include', 'from', 'as', 'new',
     'alloc', 'delete', 'signal', 'emit', 'property', 'ref', 'out', 'scoped',
     'and', 'or', 'not', 'true', 'false', 'null', 'Risk', 'Try', 'Except', 'call',
-    'simd'
+    'simd', 'super', 'temp', 'where', 'local', 'get', 'set'
 ];
 
 const TYPES = [
     'int', 'float', 'str', 'bool', 'void', 'nothing', 'auto', 'array', 'Dyn',
-    'Any', 'IjrBig', 'SIMD', 'local'
+    'Any', 'IjrBig', 'SIMD', 'local', 'double'
 ];
 
 const BUILTINS = [
     'print', 'printl', 'input', 'inputl', 'input_int', 'input_float',
-    'str', 'int', 'float', 'bool', 'exp', 'barrier'
+    'str', 'int', 'float', 'bool', 'exp', 'barrier', 'sizeof', 'alignof',
+    'offsetof'
 ];
+
+const COMPOUND_OPS = ['+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>='];
 
 function snippetItem(label, body, detail) {
     const item = new vscode.CompletionItem(label, vscode.CompletionItemKind.Snippet);
@@ -307,6 +310,12 @@ class IjrCompletionProvider {
             it.sortText = '1' + b;
             items.push(it);
         }
+        for (const op of COMPOUND_OPS) {
+            const it = new vscode.CompletionItem(op, vscode.CompletionItemKind.Operator);
+            it.detail = 'Compound assignment';
+            it.sortText = '4' + op;
+            items.push(it);
+        }
         items.push(snippetItem('main', 'func main() -> int:\n    ${0:return 0}\n', 'Ijr++ program entry point'));
         items.push(snippetItem('func', 'func ${1:name}(${2:int(x)}) -> ${3:int}:\n    ${0:return $2}\n', 'Function declaration'));
         items.push(snippetItem('class', 'Public class ${1:Name}(${2:int(value)}):\n    Public func ${3:method}(child: self) -> ${4:int}:\n        ${0:return self.value}\n', 'Class declaration'));
@@ -317,6 +326,9 @@ class IjrCompletionProvider {
         items.push(snippetItem('import', 'import ${1:ijr}::${0:module}', 'Import a module'));
         items.push(snippetItem('printl', 'printl(${0:value})', 'Print with newline'));
         items.push(snippetItem('input', '${1:int} ${2:a} = input_int("${3:a = }")', 'Read user input'));
+        items.push(snippetItem('where', 'where ${1:T}: ${2:Base}', 'Generic constraint'));
+        items.push(snippetItem('comptime', '$comptime ${1:int} ${2:N} = ${0:4096}', 'Compile-time constant'));
+        items.push(snippetItem('comptimeif', '$comptime if ${1:cond}:\n    ${2:}\nelse:\n    ${0:}\n', 'Compile-time branch'));
         return items;
     }
 }
@@ -340,7 +352,30 @@ const HOVER = {
     input_int: '`input_int(prompt)` reads a line and converts it to int.',
     input_float: '`input_float(prompt)` reads a line and converts it to float.',
     print: '`print(...)` writes to stdout without a newline (variadic).',
-    printl: '`printl(...)` writes to stdout with a newline (variadic).'
+    printl: '`printl(...)` writes to stdout with a newline (variadic).',
+    comptime: '`$comptime` is compile-time: `$comptime T x = e` (constexpr), `$comptime if` (if constexpr) and `$comptime:` (a block of constexpr declarations).',
+    typename: '`$typename(T)` is the Ijr spelling of a type, as a string.',
+    fields: '`$fields(T)` is the field names of a class, as `array[str]`.',
+    lane: '`$lane` is the wave lane id inside a `$kernel`: the hardware lane on the GPU, `i % 64` on the CPU.',
+    insn: '`$insn(name, x)` is an exact instruction: popcnt, clz, ctz, bswap, pause, nop, rdtsc.',
+    atomic: '`$atomic x += n` is a lock-free read-modify-write (integer/pointer).',
+    fence: '`$fence` is a memory fence; `$fence(acquire|release|acq_rel|seq_cst)` picks the order.',
+    thread: '`$thread t = f(args)` starts a thread; wait for it with `$join t`.',
+    join: '`$join t` waits for a thread started with `$thread t = ...`.',
+    syscall: '`$syscall(n, args...)` is a direct kernel syscall (x86-64 Linux).',
+    align: '`$align(N)` aligns a class (whole object) or a field to N bytes.',
+    packed: '`$packed` removes padding between class members.',
+    bits: '`$bits(N)` declares an N-bit bitfield; the declared type gives the signedness.',
+    section: '`$section("name")` places a function or static field in a linker section.',
+    export: '`$export` gives a free function C linkage and default visibility.',
+    cc: '`$cc(sysv|ms|fast|std|cdecl)` sets a function calling convention.',
+    naked: '`$naked` removes the prologue/epilogue; the body must be instruction-only.',
+    kernel: '`$kernel` marks a GPU kernel; it stays a normal function on the CPU/SIMD/interpreter backends.',
+    local: '`local[T]` is workgroup-shared memory inside a `$kernel` (LDS on the GPU).',
+    where: '`where T: Base` constrains a generic parameter: T must be Base or inherit from it.',
+    barrier: '`barrier()` synchronises the workgroup lanes (s_barrier on the GPU, no-op on the CPU).',
+    exp: '`exp(x)` is e raised to x (also a GPU kernel builtin).',
+    super: '`super()` calls the base implementation in a constructor.'
 };
 
 class IjrHoverProvider {
@@ -348,7 +383,8 @@ class IjrHoverProvider {
         const range = document.getWordRangeAtPosition(position);
         if (!range) return null;
         const word = document.getText(range);
-        if (HOVER[word]) return new vscode.Hover(HOVER[word]);
+        const entry = HOVER[word] || HOVER[word.replace(/^[$@]/, '')];
+        if (entry) return new vscode.Hover(entry);
         return null;
     }
 }

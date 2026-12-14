@@ -233,5 +233,70 @@
       "func(${1:int}) -> ${2:int} ${3:f} = ${4:|x| x}"
     ],
     "description": "A function value with an explicit type"
+  },
+  "where clause": {
+    "prefix": "where",
+    "body": [
+      "temp@type[T] func ${1:describe}(T a) -> ${2:str} where T: ${3:Animal}:",
+      "    ${0:return a.speak()}",
+      ""
+    ],
+    "description": "Generic function with a where constraint"
+  },
+  "comptime block": {
+    "prefix": "comptime",
+    "body": [
+      "$comptime:",
+      "    ${1:int} ${2:N} = ${0:4096}",
+      ""
+    ],
+    "description": "Compile-time block (constexpr declarations)"
+  },
+  "comptime if": {
+    "prefix": "comptimeif",
+    "body": [
+      "$comptime if ${1:cond}:",
+      "    ${2:}",
+      "else:",
+      "    ${0:}",
+      ""
+    ],
+    "description": "Compile-time branch (if constexpr)"
+  },
+  "atomic": {
+    "prefix": "atomic",
+    "body": [
+      "\\$atomic ${1:x} ${2|+=,-=,=|} ${0:1}"
+    ],
+    "description": "Atomic read-modify-write"
+  },
+  "thread": {
+    "prefix": "thread",
+    "body": [
+      "\\$thread ${1:t} = ${2:Work}(${3:1})",
+      "\\$join ${0:$1}"
+    ],
+    "description": "Start a thread and join it"
+  },
+  "compound assignment": {
+    "prefix": "op=",
+    "body": [
+      "${1:x} ${2|+=,-=,*=,/=,%=,&=,|=,^=,<<=,>>=| } ${0:1}"
+    ],
+    "description": "Compound assignment (+= -= *= /= %= &= |= ^= <<= >>=)"
+  },
+  "insn": {
+    "prefix": "insn",
+    "body": [
+      "\\$insn(${1|popcnt,clz,ctz,bswap,pause,nop,rdtsc|}$0)"
+    ],
+    "description": "Exact instruction intrinsic"
+  },
+  "syscall": {
+    "prefix": "syscall",
+    "body": [
+      "int ${1:pid} = \\$syscall(${0:39})"
+    ],
+    "description": "Direct kernel syscall"
   }
 }
