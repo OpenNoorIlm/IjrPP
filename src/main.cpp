@@ -105,7 +105,8 @@ std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const st
 
 // Transpile already-merged prog to C++, compile with ASan+UBSan, run it, and
 // report. Returns the run's exit code (0 on success).
-int run_sanitized(Ijr::Program& prog, const std::string& tag, const std::string& source_dir) {
+int run_sanitized(Ijr::Program& prog, const std::string& tag, const std::string& source_dir,
+                  const std::vector<std::string>& link_flags = {}) {
     std::string cpp = emit_cpp(prog, source_dir, "");
 
     std::string src = "/tmp/ijr_" + tag + ".cpp";
@@ -114,12 +115,14 @@ int run_sanitized(Ijr::Program& prog, const std::string& tag, const std::string&
         std::ofstream o(src);
         o << cpp;
     }
+    std::string linkflags;
+    for (auto& x : link_flags) linkflags += " " + x;
     std::string cc = "g++ -std=c++17 -g -O1 "
                      "-fsanitize=address,undefined,leak "
                      "-fno-sanitize-recover=all -fno-omit-frame-pointer "
                      "-D_GLIBCXX_ASSERTIONS -D_GLIBCXX_DEBUG -fstack-protector-all "
                      + (source_dir.empty() ? std::string() : "-iquote " + shell_quote(source_dir) + " ")
-                     + shell_quote(src) + " -o " + shell_quote(bin);
+                     + shell_quote(src) + " -o " + shell_quote(bin) + linkflags;
     if (std::system(cc.c_str()) != 0) {
         std::cerr << "[" << tag << "-error] compile failed\n";
         return 2;
@@ -514,11 +517,11 @@ int main(int argc, char** argv) {
 
             int result = 0;
             if (want_internal) {
-                int r = run_sanitized(*tbProg, "internal", dir_of(tb));
+                int r = run_sanitized(*tbProg, "internal", dir_of(tb), copts.link_flags);
                 if (r != 0) result = r;
             }
             if (want_external || !want_internal) {
-                int r = run_sanitized(*tbProg, "external", dir_of(tb));
+                int r = run_sanitized(*tbProg, "external", dir_of(tb), copts.link_flags);
                 if (r != 0) result = r;
             }
             return result;
@@ -544,7 +547,7 @@ int main(int argc, char** argv) {
             auto prog = parse_file(files[0]);
             Ijr::ModuleLoader().load(*prog, dir_of(files[0]), copts.module_paths);
             Ijr::SemanticChecker().check(*prog);
-            if (want_internal) run_sanitized(*prog, "internal", dir_of(files[0]));
+            if (want_internal) run_sanitized(*prog, "internal", dir_of(files[0]), copts.link_flags);
             // Qt modes: --qt-project defaults to inbuilt when a Qt folder was
             // given (it can build), otherwise to outbuild (it only writes files).
             if (copts.qt_project) {
@@ -597,7 +600,7 @@ int main(int argc, char** argv) {
             } else if (want_internal || want_external) {
                 Ijr::SemanticChecker sema;
                 sema.check(*prog);
-                return run_sanitized(*prog, want_internal ? "internal" : "external", dir_of(fname));
+                return run_sanitized(*prog, want_internal ? "internal" : "external", dir_of(fname), copts.link_flags);
             } else {
                 std::cout << "OK: parsed " << fname << "\n";
             }

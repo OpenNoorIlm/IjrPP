@@ -1089,10 +1089,20 @@ StmtPtr Parser::parse_statement() {
             // `x * x` is ambiguous with a pointer declaration `x* x`; if the base
             // name is a known value, prefer the multiplication interpretation.
             bool ambiguous_mul = t.pointer && !t.names.empty() && is_declared(t.names[0]);
-            if (!t.names.empty() && !ambiguous_mul && check(TokenKind::IDENT)) {
+            // The parenthesized name form is only taken for pointer types:
+            // `close(fd)` must stay a call, not become `close fd;`.
+            if (!t.names.empty() && !ambiguous_mul &&
+                (check(TokenKind::IDENT) || (t.pointer && check(TokenKind::LPAREN)))) {
                 auto v = std::make_unique<VarDecl>();
                 v->type = std::move(t);
-                v->name = advance().text;
+                // Type name   or   Type(name) - the parenthesized form lets a
+                // C-style type end in '*' without swallowing the name.
+                if (match(TokenKind::LPAREN)) {
+                    v->name = expect_ident("variable name").text;
+                    expect(TokenKind::RPAREN, ")");
+                } else {
+                    v->name = advance().text;
+                }
                 if (match(TokenKind::EQ)) v->init = parse_expr();
                 parse_bit_suffix(*v);
                 declare(v->name);

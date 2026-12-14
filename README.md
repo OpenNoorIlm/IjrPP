@@ -52,7 +52,9 @@ language feature and `tests/brute/brute_tb.rsijr` asserts each one.
 
 Useful flags: `-O0..-O3`, `--debug`, `--native`, `--no-cache`, `--keep-cpp`,
 `-Xcc <g++ flag>`, `--link <linker flag>`, `--simd-sdk amd|intel|riscv|arm|none`,
-`--internal-error`, `--external-error` (run under ASan/UBSan/leak detection).
+`--internal-error`, `--external-error` (run under ASan/UBSan/leak detection;
+`--link` flags are forwarded to the sanitizer build too, so C-library
+testbenches work in that mode).
 
 The front end can also be used on its own:
 

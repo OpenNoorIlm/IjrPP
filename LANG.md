@@ -120,7 +120,9 @@ pointer levels: `const unsigned char*`, `unsigned long long`, `signed short`,
 `char**`. The leading words are qualifiers and the last word is the base
 type. This lets an Ijr function name an exact C parameter type (no cast):
 `func len(const char*(s)) -> int: return int(strlen(s))`
-(`tests/grammar/c_types.ijr`).
+(`tests/grammar/c_types.ijr`). In a declaration, `Type(name)` works for
+these too - useful when the type ends in `*`:
+`const unsigned char*(raw) = sqlite3_column_text(stmt, 0)`.
 
 Fixed-width numbers use the `$b'` sigil after a value:
 
