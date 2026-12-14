@@ -160,9 +160,14 @@ that is landed:
     the call site (`co_await (ijr::await_or(call))`), so template contexts that
     cannot deduce through `Task<T>` (`printl(f())`, `str(f())`, array
     literals, ...) work. Contexts where an inserted `co_await` would be
-    ill-formed are excluded: a lambda body, an else-guarded value or else arm
-    (a lambda / catch), and `auto x = f()` (which keeps the task so it can be
-    awaited later).
+    ill-formed are excluded: a lambda body, an else arm (a catch), and
+    `auto x = f()` (which keeps the task so it can be awaited later).
+  - An else-guarded call in a coroutine is awaited too: the else lowering
+    becomes a coroutine lambda (`ijr::Task<T>`) whose guarded region may
+    `co_await`, while its arm stays in the catch. An explicit `await` in the
+    guarded value still blocks: the value type would have to be spelled with
+    `decltype`, and a `co_await` in `decltype` is ill-formed
+    (`tests/interp/await_else.ijr`).
   - Where propagation stopped, an unawaited async call relies on
     `Task<T>::operator T()` at the call site (the compiled backend drives the
     task, the interpreter already ran it on its fiber). That conversion covers
@@ -177,9 +182,17 @@ that is landed:
   - a function reference to an async function.
   A call site that cannot convert is a compile-time error, not silent
   misbehaviour. Making the stopping functions themselves coroutines (e.g. a
-  coroutine `main`, or a lambda with a declared task type) would remove these;
-  propagation is also by name, so overloads and shadowed names are treated
-  conservatively.
+  coroutine `main`, or a lambda with a declared task type) would remove these.
+- A lambda containing `await` still forces its enclosing function onto the
+  blocking path: a C++ lambda coroutine needs a fixed coroutine return type,
+  and an Ijr lambda's return type is deduced from its body - codegen has no
+  type information to spell `ijr::Task<T>` (and callers would then have to
+  await the lambda's task, which they cannot name either). Its awaits lower to
+  `await_wait`, which is correct, just blocking.
+- Propagation matches callers to callees by name; a call to a locally declared
+  name is not counted (it shadows the function), but overloads sharing a name
+  are treated together: if one overload is async, every caller of that name is
+  made async (harmless: a plain value goes through `ijr::await_or`).
 - The coroutine path is disabled per function for `main`, constructors and
   destructors, `@Risk Except` bodies, lambdas, and kernels; those keep the
   blocking fallback. `await` in a lambda or handler makes the whole enclosing

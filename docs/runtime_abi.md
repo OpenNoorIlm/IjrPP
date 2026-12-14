@@ -94,10 +94,14 @@ The runtime surface:
   `await_value` (the value of an else-guarded expression; the await runtime
   adds a `Task<T>` overload that drives the task inside the guarded region),
   `await_or` (co_await on anything: a handle stays awaitable, any other value
-  gets a `Ready<T>` awaiter), and the operator overloads for the value types.
+  gets a `Ready<T>` awaiter), `AwaitResult`/`AwaitResultT` (the value type a
+  `co_await` produces, as a trait - a `co_await` inside `decltype` is
+  ill-formed), and the operator overloads for the value types.
 
 <!-- runtime-abi:begin -->
 Any
+AwaitResult
+AwaitResultT
 AwaitSource
 AwaitableAwaiter
 AwaitState

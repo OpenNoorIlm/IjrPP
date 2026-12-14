@@ -1,0 +1,33 @@
+` An else-guarded async call: the guarded region may await (the else lowers
+` to a coroutine lambda inside a coroutine), and the arm still catches.
+ERROR class Boom(str(text)) -> str:
+    Public func InMySelf(child: self, str(text)) -> str:
+        return text
+
+func risky(int(n)) -> int:
+    int v = await ijr::after(1, n)
+    if v < 0:
+        call @ERROR Boom("negative")
+    return v
+
+` The call is awaited at the call site inside the guarded region.
+func guarded_call(int(n)) -> int:
+    int e = 0
+    int x = risky(n) else (e = 7)
+    if e != 0: return 7
+    return x
+
+` The same with an explicit await in the guarded expression (stays blocking).
+func guarded_await(int(n)) -> int:
+    int e = 0
+    int x = await risky(n) else (e = 7)
+    if e != 0: return 7
+    return x
+
+func main() -> int:
+    if guarded_call(3) != 3: return 1
+    if guarded_call(-1) != 7: return 2
+    if guarded_await(4) != 4: return 3
+    if guarded_await(-2) != 7: return 4
+    printl("await else ok")
+    return 0

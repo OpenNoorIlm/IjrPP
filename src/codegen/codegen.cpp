@@ -1495,19 +1495,53 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     if (auto* ce = dynamic_cast<CallErrExpr*>(&e))
         return "throw " + type_to_str(ce->type) + "(" + exprs_csv(ce->args) + ")";
     if (auto* el = dynamic_cast<ElseExpr*>(&e)) {
-        // value else arm -> lambda so it can be an expression. await_value
-        // drives a Task inside the try, so its exception reaches this arm.
-        // co_await is ill-formed in the lambda / catch below: no auto-await.
+        // The guarded value runs inside a lambda (the else must be an
+        // expression) and the arm inside its catch.
+        if (async_func_ && !no_auto_await_) {
+            // In a coroutine the lambda is a coroutine too, so the guarded
+            // region may co_await; the arm is still in a catch (no co_await).
+            FlagGuard allow_auto(no_auto_await_, false);
+            std::string vdecl;
+            {
+                // The type must be computed without an inserted co_await (a
+                // co_await in decltype is ill-formed): same expression, no
+                // auto-await, then map the awaited type.
+                FlagGuard no_auto_decl(no_auto_await_, true);
+                vdecl = expr_str(*el->value, false);
+            }
+            std::string v = expr_str(*el->value, false);
+            std::string ao = "ijr::await_or(" + v + ")";
+            std::string ty = "ijr::AwaitResultT<decltype(ijr::await_or(" + vdecl + "))>";
+            std::string arm;
+            {
+                FlagGuard no_auto_arm(no_auto_await_, true);
+                for (auto& st : el->els.stmts) {
+                    if (auto* c = dynamic_cast<CallErrStmt*>(st.get()))
+                        arm += "throw " + type_to_str(c->type) + "(" + exprs_csv(c->args) + "); ";
+                    else if (auto* rs = dynamic_cast<ReturnStmt*>(st.get()))
+                        arm += "co_return " + (rs->value ? expr_str(*rs->value, false) : ty + "{}") + "; ";
+                    else if (auto* esx = dynamic_cast<ExprStmt*>(st.get()))
+                        arm += expr_str(*esx->expr, false) + "; ";
+                }
+            }
+            return "co_await ([&]() -> ijr::Task<" + ty + "> { try { co_return co_await (" + ao + "); } catch (const std::exception& __e) { ijr::set_error(__e.what()); " + arm + "co_return " + ty + "{}; } }())";
+        }
+        // Not a coroutine: await_value drives a Task inside the try, so its
+        // exception reaches this arm. co_await is ill-formed in the lambda /
+        // catch below: no auto-await.
         FlagGuard no_auto(no_auto_await_, true);
         std::string v = expr_str(*el->value, false);
         std::string av = "ijr::await_value(" + v + ")";
         std::string arm;
-        for (auto& es : el->els.stmts) {
-            if (auto* c = dynamic_cast<CallErrStmt*>(es.get())) arm += "throw " + type_to_str(c->type) + "(" + exprs_csv(c->args) + "); ";
-            else if (auto* rs = dynamic_cast<ReturnStmt*>(es.get())) arm += "return " + (rs->value ? expr_str(*rs->value, false) : "") + "; ";
-            else if (auto* esx = dynamic_cast<ExprStmt*>(es.get())) arm += expr_str(*esx->expr, false) + "; ";
+        for (auto& st : el->els.stmts) {
+            if (auto* c = dynamic_cast<CallErrStmt*>(st.get()))
+                arm += "throw " + type_to_str(c->type) + "(" + exprs_csv(c->args) + "); ";
+            else if (auto* rs = dynamic_cast<ReturnStmt*>(st.get()))
+                arm += "return " + (rs->value ? expr_str(*rs->value, false) : "") + "; ";
+            else if (auto* esx = dynamic_cast<ExprStmt*>(st.get()))
+                arm += expr_str(*esx->expr, false) + "; ";
         }
-        return "([&]() -> decltype(" + av + ") { try { return " + av + "; } catch (const std::exception& __e) { ijr::set_error(__e.what()); " + arm + " return (decltype(" + av + ")){}; } }())";
+        return "([&]() -> decltype(" + av + ") { try { return " + av + "; } catch (const std::exception& __e) { ijr::set_error(__e.what()); " + arm + "return (decltype(" + av + ")){}; } }())";
     }
     return "/* expr */";
 }
@@ -1957,6 +1991,22 @@ template<class T>
 inline Task<T> await_or(Task<T>&& t) { return std::move(t); }
 template<class T>
 inline Task<T> await_or(Task<T>& t) { return std::move(t); }
+
+// The value co_await(await_or(x)) produces. Spelled as a trait because a
+// co_await inside decltype (an unevaluated operand) is ill-formed.
+template<class X> struct AwaitResult {
+    using type = X;
+};
+template<class T> struct AwaitResult<Awaitable<T>> {
+    using type = T;
+};
+template<class T> struct AwaitResult<Task<T>> {
+    using type = T;
+};
+template<class T> struct AwaitResult<Ready<T>> {
+    using type = T;
+};
+template<class X> using AwaitResultT = typename AwaitResult<std::decay_t<X>>::type;
 }
 )CPP";
 }

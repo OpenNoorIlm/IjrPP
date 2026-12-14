@@ -1418,7 +1418,15 @@ ExprPtr Parser::parse_postfix() {
             auto c = std::make_unique<CallExpr>();
             c->callee = std::move(e);
             parse_call_args(*c);
-            if (cur_func_) call_nodes_.push_back({cur_func_, c.get()});
+            if (cur_func_) {
+                // Record the callee by name, unless a local of that name
+                // shadows the function (then it is not a call to it).
+                if (auto* id = dynamic_cast<IdentExpr*>(c->callee.get())) {
+                    if (!is_declared(id->name)) call_nodes_.push_back({cur_func_, c.get()});
+                } else if (dynamic_cast<MemberExpr*>(c->callee.get())) {
+                    call_nodes_.push_back({cur_func_, c.get()});
+                }
+            }
             e = std::move(c);
         } else if (match(TokenKind::LBRACKET)) {
             auto ix = std::make_unique<IndexExpr>();

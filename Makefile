@@ -350,6 +350,8 @@ interpreter-test: ijr-compile host-await-test coop-await-test debug-api-test
 	/tmp/ijr_await_prop; \
 	./ijr-compile tests/interp/await_chain.ijr -o /tmp/ijr_await_chain >/dev/null; \
 	/tmp/ijr_await_chain; \
+	./ijr-compile tests/interp/await_else.ijr -o /tmp/ijr_await_else >/dev/null; \
+	/tmp/ijr_await_else; \
 	echo "=== await really suspends (compiled coroutine path)"; \
 	./ijr-compile tests/e2e/await_suspend.ijr -o /tmp/ijr_await_suspend >/dev/null; \
 	/tmp/ijr_await_suspend; \
