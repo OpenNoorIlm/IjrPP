@@ -329,3 +329,226 @@ func wsgiref_util_setup_testing_defaults(ref Environ(e)) -> nothing:
         e.setdefault("SERVER_PORT", "80")
     else if e.get("wsgi.url_scheme") == "https":
         e.setdefault("SERVER_PORT", "443")
+
+` ------------------------------------------------ wsgiref.simple_server
+
+` The C headers are included directly (like ijr::web) so the library stays
+` self-contained: no cross-imports.
+include <sys/socket.h>
+include <netinet/in.h>
+include <arpa/inet.h>
+include <unistd.h>
+include <stdlib.h>
+
+` A listening WSGI server socket (bind/listen/accept/close).
+Public class WSGIServer():
+    Public int listen_fd = -1
+    Public str host = "127.0.0.1"
+    Public int port = 0
+    Public int bound_port = 0
+    Public int running = 0
+
+func wsgiref_sockaddr(str(host), int(port)) -> sockaddr_in:
+    sockaddr_in addr
+    addr.sin_family = AF_INET
+    addr.sin_port = htons(port)
+    inet_pton(AF_INET, host.c_str(), &addr.sin_addr)
+    return addr
+
+` Bind and listen on s->host:s->port.  Returns 0 or a negative error code
+` (the socket is closed on failure).  Port 0 lets the OS choose; the chosen
+` port is stored in bound_port.
+func wsgiref_server_bind(WSGIServer*(s)) -> int:
+    s->listen_fd = socket(AF_INET, SOCK_STREAM, 0)
+    if s->listen_fd < 0:
+        return -1
+    int one = 1
+    setsockopt(s->listen_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(int))
+    sockaddr_in addr = wsgiref_sockaddr(s->host, s->port)
+    void* ap = &addr
+    sockaddr* sa = ap
+    if bind(s->listen_fd, sa, sizeof(sockaddr_in)) != 0:
+        close(s->listen_fd)
+        s->listen_fd = -1
+        return -2
+    if listen(s->listen_fd, 16) != 0:
+        close(s->listen_fd)
+        s->listen_fd = -1
+        return -3
+    sockaddr_in bound
+    socklen_t len = sizeof(sockaddr_in)
+    void* bp = &bound
+    sockaddr* bsa = bp
+    getsockname(s->listen_fd, bsa, &len)
+    s->bound_port = ntohs(bound.sin_port)
+    s->running = 1
+    return 0
+
+func wsgiref_server_accept(WSGIServer*(s)) -> int:
+    return accept(s->listen_fd, null, null)
+
+func wsgiref_server_close(WSGIServer*(s)) -> nothing:
+    if s->listen_fd >= 0:
+        close(s->listen_fd)
+        s->listen_fd = -1
+    s->running = 0
+
+` Read up to maxbytes from fd ("" at EOF/error).
+func wsgiref_recv(int(fd), int(maxbytes)) -> str:
+    str r = ""
+    if maxbytes <= 0:
+        return r
+    char* buf = malloc(maxbytes)
+    int got = recv(fd, buf, maxbytes, 0)
+    if got > 0:
+        r.append(buf, got)
+    free(buf)
+    return r
+
+` Write all of payload; returns the number of bytes sent.
+func wsgiref_send(int(fd), str(payload)) -> int:
+    int sent = 0
+    while sent < payload.size():
+        int n = send(fd, payload.substr(sent, payload.size() - sent).c_str(), payload.size() - sent, MSG_NOSIGNAL)
+        if n <= 0:
+            break
+        sent = sent + n
+    return sent
+
+` One parsed HTTP request (WSGIRequestHandler shape).
+Public class WSGIRequest():
+    Public str method = ""
+    Public str path = ""
+    Public str query = ""
+    Public str version = ""
+    Public Headers headers
+    Public str body = ""
+
+` One response to send back.
+Public class WSGIResponse():
+    Public int status = 200
+    Public str reason = "OK"
+    Public Headers headers
+    Public str body = ""
+
+func wsgiref_trim(str(s)) -> str:
+    int a = 0
+    int b = s.size()
+    while a < b and (s.substr(a, 1) == " " or s.substr(a, 1) == "\t"):
+        a = a + 1
+    while b > a and (s.substr(b - 1, 1) == " " or s.substr(b - 1, 1) == "\t" or s.substr(b - 1, 1) == "\r"):
+        b = b - 1
+    return s.substr(a, b - a)
+
+func wsgiref_split_lines(str(s)) -> array[str]:
+    array[str] lines
+    str cur = ""
+    for (int i = 0; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        if c == "\n":
+            if cur.size() > 0 and cur.substr(cur.size() - 1, 1) == "\r":
+                cur = cur.substr(0, cur.size() - 1)
+            lines.push_back(cur)
+            cur = ""
+        else:
+            cur = cur + c
+    if cur.size() > 0:
+        lines.push_back(cur)
+    return lines
+
+func wsgiref_split_spaces(str(s)) -> array[str]:
+    array[str] parts
+    str cur = ""
+    for (int i = 0; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        if c == " " or c == "\t":
+            if cur.size() > 0:
+                parts.push_back(cur)
+                cur = ""
+        else:
+            cur = cur + c
+    if cur.size() > 0:
+        parts.push_back(cur)
+    return parts
+
+` Parse a raw request head + body into method/path/query/version/headers.
+func wsgiref_parse_request(str(raw)) -> WSGIRequest:
+    WSGIRequest req
+    int hend = raw.find("\r\n\r\n")
+    int body_at = 0
+    str head = raw
+    if hend == -1:
+        int hend2 = raw.find("\n\n")
+        if hend2 != -1:
+            head = raw.substr(0, hend2)
+            body_at = hend2 + 2
+    else:
+        head = raw.substr(0, hend)
+        body_at = hend + 4
+    if body_at > 0:
+        req.body = raw.substr(body_at)
+    array[str] lines = wsgiref_split_lines(head)
+    if lines.size() == 0:
+        return req
+    array[str] first = wsgiref_split_spaces(lines[0])
+    if first.size() >= 1:
+        req.method = first[0]
+    if first.size() >= 2:
+        int q = first[1].find("?")
+        if q == -1:
+            req.path = first[1]
+        else:
+            req.path = first[1].substr(0, q)
+            req.query = first[1].substr(q + 1)
+    if first.size() >= 3:
+        req.version = first[2]
+    for (int i = 1; i < lines.size(); i++):
+        str ln = lines[i]
+        int c = ln.find(":")
+        if c > 0:
+            req.headers.add(wsgiref_trim(ln.substr(0, c)), wsgiref_trim(ln.substr(c + 1)))
+    return req
+
+` Serialize a response (Content-Length/Type defaults added).
+func wsgiref_build_response(WSGIResponse(r)) -> str:
+    str reason = r.reason
+    if reason.size() == 0:
+        reason = "OK"
+    Headers h = r.headers
+    if not h.contains("Content-Length"):
+        h.set("Content-Length", str(r.body.size()))
+    if not h.contains("Content-Type"):
+        h.set("Content-Type", "text/plain")
+    str res = "HTTP/1.0 " + str(r.status) + " " + reason + "\r\n"
+    res = res + h.str()
+    return res + r.body
+
+` The sample application from Python's wsgiref (Hello world!).
+func wsgiref_demo_app(WSGIRequest(req)) -> WSGIResponse:
+    WSGIResponse r
+    r.status = 200
+    r.reason = "OK"
+    r.headers.add("Content-Type", "text/plain")
+    r.body = "Hello world!\n"
+    return r
+
+` Accept one connection, run app on it and send the response back.
+` Returns the raw response that was sent ("" when accept failed).
+func wsgiref_serve_one(WSGIServer*(s), app: func(WSGIRequest) -> WSGIResponse) -> str:
+    int fd = wsgiref_server_accept(s)
+    if fd < 0:
+        return ""
+    str raw = wsgiref_recv(fd, 65536)
+    WSGIRequest req = wsgiref_parse_request(raw)
+    WSGIResponse resp = app(req)
+    str res = wsgiref_build_response(resp)
+    wsgiref_send(fd, res)
+    close(fd)
+    return res
+
+` Serve n connections (default 1) while the server is running.
+func wsgiref_serve(WSGIServer*(s), app: func(WSGIRequest) -> WSGIResponse, int(n = 1)) -> nothing:
+    int served = 0
+    while served < n and s->running != 0:
+        wsgiref_serve_one(s, app)
+        served = served + 1

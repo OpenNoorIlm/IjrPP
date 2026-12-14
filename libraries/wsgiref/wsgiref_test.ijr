@@ -74,5 +74,46 @@ func main() -> int:
     hs.set("SERVER_PORT", "443")
     if wsgiref_util_application_uri(hs) != "https://h/": return 49
 
+    ` ---- wsgiref.simple_server
+    WSGIRequest req = wsgiref_parse_request("GET /x/y?a=1 HTTP/1.1\r\nHost: h\r\nX-Test: 1\r\n\r\nbody")
+    if req.method != "GET": return 50
+    if req.path != "/x/y": return 51
+    if req.query != "a=1": return 52
+    if req.version != "HTTP/1.1": return 53
+    if req.headers.get("host") != "h": return 54
+    if req.headers.get("x-test") != "1": return 55
+    if req.body != "body": return 56
+    WSGIRequest req2 = wsgiref_parse_request("POST /p HTTP/1.0\r\nContent-Length: 0\r\n\r\n")
+    if req2.method != "POST" or req2.path != "/p" or req2.query != "": return 57
+
+    ` response building
+    WSGIResponse resp
+    resp.status = 404
+    resp.reason = "Not Found"
+    resp.headers.add("Content-Type", "text/html")
+    resp.body = "nf"
+    str txt = wsgiref_build_response(resp)
+    if txt.find("HTTP/1.0 404 Not Found\r\n") != 0: return 58
+    if txt.find("Content-Length: 2\r\n") == -1: return 59
+    if txt.find("\r\n\r\nnf") == -1: return 60
+
+    ` demo app
+    WSGIResponse demo = wsgiref_demo_app(req)
+    str demotxt = wsgiref_build_response(demo)
+    if demotxt.find("Hello world!") == -1: return 61
+    if demotxt.find("HTTP/1.0 200 OK") != 0: return 62
+
+    ` real socket: bind on an ephemeral port, then close
+    WSGIServer* srv = new WSGIServer()
+    srv->host = "127.0.0.1"
+    srv->port = 0
+    int rc = wsgiref_server_bind(srv)
+    if rc != 0: return 63
+    if srv->bound_port <= 0: return 64
+    if srv->running != 1: return 65
+    wsgiref_server_close(srv)
+    if srv->listen_fd != -1 or srv->running != 0: return 66
+    if wsgiref_server_accept(srv) >= 0: return 67
+
     printl("wsgiref ok")
     return 0
