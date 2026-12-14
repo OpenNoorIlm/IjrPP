@@ -289,6 +289,8 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
         shader = Isa_subk(at)
     else if kind == "sqrt":
         shader = Isa_sqrtk(at)
+    else if kind == "log":
+        shader = Isa_logk(at)
     else if kind == "copy":
         shader = Isa_copy(at)
     else if kind == "relu":
@@ -463,6 +465,19 @@ func GpuSubT(Tensor(a), Tensor(b)) -> Tensor:
         bv.push_back(b.get(i))
     array[int] noargs
     array[float] c = GpuMap("sub", av, bv, noargs)
+    Tensor t
+    t.resize(a.size())
+    for (int i = 0; i < a.size(); i++):
+        t.set(i, c[i])
+    return t
+
+` Tensor-level natural log on the GPU.
+func GpuLogT(Tensor(a)) -> Tensor:
+    array[float] av
+    for (int i = 0; i < a.size(); i++):
+        av.push_back(a.get(i))
+    array[int] noargs
+    array[float] c = GpuMap("log", av, av, noargs)
     Tensor t
     t.resize(a.size())
     for (int i = 0; i < a.size(); i++):

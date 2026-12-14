@@ -63,6 +63,7 @@ loss.backward()
 | `neg(a)` | IjrSDK | `-g` |
 | `sub(a, b)` | IjrSDK | trivial |
 | `sqrt(a)` | IjrSDK | `g / (2 * out)` |
+| `log(a)` | IjrSDK | `g / a` |
 | `scale(a, s)` | IjrSDK | `s * g` |
 | `softmax(a)` | IjrSDK | in Torch |
 | `dot(a, b)` | IjrSDK | `g*b`, `g*a` |

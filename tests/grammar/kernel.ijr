@@ -26,6 +26,9 @@ $kernel func subk(array[float](a), array[float](b), ref array[float](c), int(i))
 $kernel func sqrtk(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = sqrt(a[i])
 
+$kernel func logk(array[float](a), ref array[float](c), int(i)) -> nothing:
+    c[i] = log(a[i])
+
 $kernel func relu(array[float](a), ref array[float](c), int(i)) -> nothing:
     c[i] = a[i] > 0.0 ? a[i] : 0.0
 
@@ -113,6 +116,9 @@ func main() -> int:
     for (int i = 0; i < 2; i++):
         sqrtk(a, c, i)
     if c[0] != 1.0 or c[1] < 1.414 or c[1] > 1.415: return 22
+    for (int i = 0; i < 2; i++):
+        logk(b, c, i)
+    if c[0] < 1.098 or c[0] > 1.099 or c[1] < 1.386 or c[1] > 1.387: return 23
     for (int i = 0; i < 2; i++):
         scale(a, 2.0, c, i)
     if c[0] != 2.0 or c[1] != 4.0: return 2

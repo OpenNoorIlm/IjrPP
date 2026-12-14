@@ -62,6 +62,17 @@ func main() -> int:
         wantNeg.push_back(-a[i])
     if Check("neg", GpuMap("neg", a, a, noargs, 0), wantNeg) != 0: return 21
 
+    ` log: c[i] = ln(a[i]) (a[i] = 0 at i=0 -> the SDK returns 0 there)
+    array[float] gotLog = GpuMap("log", a, a, noargs, 0)
+    if gotLog.size() < 64: return 24
+    for (int i = 1; i < 64; i++):
+        float wantL = log(a[i])
+        float diffL = gotLog[i] - wantL
+        if diffL < 0.0: diffL = -diffL
+        if diffL > 0.001 * (1.0 + wantL):
+            printl("log mismatch at ", i, ": ", gotLog[i], " != ", wantL)
+            return 24
+
     ` sub: c[i] = a[i] - b[i]
     array[float] wantSub
     for (int i = 0; i < 64; i++):

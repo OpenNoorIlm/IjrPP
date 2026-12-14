@@ -38,6 +38,28 @@ func sdk_sqrt(float(x)) -> float:
         g = (g + x / g) / 2.0
     return g
 
+` Natural log: range-reduce to [1,2) (ln x = k*ln2 + ln m), then the
+` atanh series ln m = 2*(z + z^3/3 + z^5/5 + ...) with z = (m-1)/(m+1).
+func sdk_log(float(x)) -> float:
+    if x <= 0.0:
+        return 0.0
+    int k = 0
+    float m = x
+    while m >= 2.0:
+        m = m / 2.0
+        k = k + 1
+    while m < 1.0:
+        m = m * 2.0
+        k = k - 1
+    float z = (m - 1.0) / (m + 1.0)
+    float z2 = z * z
+    float term = z
+    float total = 0.0
+    for (int i = 1; i <= 21; i + 2):
+        total = total + term / float(i)
+        term = term * z2
+    return float(k) * 0.6931471805599453 + 2.0 * total
+
 func sdk_abs(float(x)) -> float:
     return x < 0.0 ? -x : x
 
@@ -107,6 +129,7 @@ class Device():
     Public func(Tensor) -> Tensor gpuNeg = null
     Public func(Tensor, Tensor) -> Tensor gpuSub = null
     Public func(Tensor) -> Tensor gpuSqrt = null
+    Public func(Tensor) -> Tensor gpuLog = null
     Public func(Tensor) -> Tensor gpuRelu = null
     Public func(Tensor, float) -> Tensor gpuScale = null
 
@@ -205,6 +228,18 @@ class Device():
         c.resize(a.size())
         for (int i = 0; i < a.size(); i++):
             c.set(i, a.get(i) - b.get(i))
+
+    ` Elementwise natural log, routed to the GPU backend when it has one.
+    Public func log(child: self, Tensor(a), ref Tensor(c)) -> nothing:
+        if self.backend == "gpu" or self.backend == "hybrid":
+            if self.gpuLog != null:
+                c.copy_from(self.gpuLog(a))
+                return
+            if self.backend == "gpu":
+                NoGpu("gpu")
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            c.set(i, sdk_log(a.get(i)))
 
     ` Elementwise square root, routed to the GPU backend when it has one.
     Public func sqrt(child: self, Tensor(a), ref Tensor(c)) -> nothing:

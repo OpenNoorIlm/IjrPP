@@ -31,6 +31,8 @@ lib.ijrsdk_sub.argtypes = [PF, PF, PF, ctypes.c_int]
 lib.ijrsdk_sub.restype = ctypes.c_int
 lib.ijrsdk_sqrt.argtypes = [PF, PF, ctypes.c_int]
 lib.ijrsdk_sqrt.restype = ctypes.c_int
+lib.ijrsdk_log.argtypes = [PF, PF, ctypes.c_int]
+lib.ijrsdk_log.restype = ctypes.c_int
 lib.ijrsdk_div.argtypes = [PF, PF, PF, ctypes.c_int]
 lib.ijrsdk_div.restype = ctypes.c_int
 lib.ijrsdk_neg.argtypes = [PF, PF, ctypes.c_int]
@@ -108,6 +110,14 @@ def sqrt(a, n):
     st = lib.ijrsdk_sqrt(_fptr(a), c, n)
     if st != 0:
         raise RuntimeError("ijrsdk_sqrt failed: %d" % st)
+    return c
+
+
+def log(a, n):
+    c = (F * n)()
+    st = lib.ijrsdk_log(_fptr(a), c, n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_log failed: %d" % st)
     return c
 
 

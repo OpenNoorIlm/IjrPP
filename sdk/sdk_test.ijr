@@ -47,6 +47,11 @@ func main() -> int:
     d.sqrt(a, rt)               ` sqrt(1 2 3 4)
     if not near(rt.get(3), 2.0, 0.0001): return 25
 
+    Tensor lg = d.tensor(0)
+    d.log(a, lg)                ` ln(1 2 3 4)
+    if not near(lg.get(3), 1.386294361, 0.0001): return 26
+    if not near(lg.get(0), 0.0, 0.0001): return 27
+
     ` 2x3 * 3x2 = 2x2
     Tensor m1 = d.tensor(6)        ` [[1,2,3],[4,5,6]]
     Tensor m2 = d.tensor(6)        ` [[7,8],[9,10],[11,12]]

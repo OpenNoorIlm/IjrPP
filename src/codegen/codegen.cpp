@@ -1610,7 +1610,7 @@ bool isMulIdents(const Expr* e, const std::string& x, const std::string& y) {
 //  Elementwise kernels: c[i] = f(a[i], b[i], s)
 // ============================================================
 
-enum class GpuOp { Copy, Add, Sub, Mul, Div, MulScalar, Relu, Exp, Sqrt, Neg, LaneFloat, AddLane, MulLane, Popc, Clz, Ctz };
+enum class GpuOp { Copy, Add, Sub, Mul, Div, MulScalar, Relu, Exp, Sqrt, Log, Neg, LaneFloat, AddLane, MulLane, Popc, Clz, Ctz };
 
 struct GpuPlan {
     GpuOp op = GpuOp::Copy;
@@ -1725,6 +1725,12 @@ bool matchKernel(FuncDecl& f, GpuPlan& plan) {
         if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "sqrt")) {
             if (!arrIndex(cl->args[0].get(), x)) return false;
             plan.op = GpuOp::Sqrt;
+            return true;
+        }
+        // log(a[i]) - the natural logarithm of each element
+        if (cl->args.size() == 1 && sameIdent(cl->callee.get(), "log")) {
+            if (!arrIndex(cl->args[0].get(), x)) return false;
+            plan.op = GpuOp::Log;
             return true;
         }
         // float($lane) - the lane id as a float
@@ -2121,6 +2127,12 @@ void buildElementwise(GpuAsm& g, const GpuPlan& plan) {
             break;
         case GpuOp::Neg: g.emit(0x04020280, "v_sub_f32 v1, 0, v1"); break;
         case GpuOp::Sqrt: g.emit(0x7E024F01, "v_sqrt_f32 v1, v1"); break;
+        case GpuOp::Log:
+            g.emit(0x7E024301, "v_log_f32 v1, v1");      // hardware log2
+            g.emit(0x7E0402FF, "v_mov_b32 v2, ln(2)");
+            g.emit(0x3F317218);
+            g.emit(0x0A020501, "v_mul_f32 v1, v1, v2");  // ln(x) = log2(x) * ln(2)
+            break;
         case GpuOp::Exp:
             g.emit(0x7E0402FF, "v_mov_b32 v2, log2(e)");
             g.emit(0x3FB8AA3B);

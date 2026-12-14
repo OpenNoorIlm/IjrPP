@@ -158,6 +158,22 @@ class IjrSqrt(torch.autograd.Function):
         return g / (2 * y)
 
 
+class IjrLog(torch.autograd.Function):
+    """log(x) computed by IjrSDK; backward is g / x."""
+
+    @staticmethod
+    def forward(ctx, a):
+        _f32(a)
+        import torch_ijrsdk as ti
+        ctx.save_for_backward(a)
+        return _flat(ti.log(a.contiguous(), a.numel()), a.shape)
+
+    @staticmethod
+    def backward(ctx, g):
+        (a,) = ctx.saved_tensors
+        return g / a
+
+
 class IjrNeg(torch.autograd.Function):
     """-a computed by IjrSDK; backward is -g."""
 
@@ -294,6 +310,7 @@ def register():
     lib.define("neg(Tensor a) -> Tensor")
     lib.define("sub(Tensor a, Tensor b) -> Tensor")
     lib.define("sqrt(Tensor a) -> Tensor")
+    lib.define("log(Tensor a) -> Tensor")
     lib.define("scale(Tensor a, float s) -> Tensor")
     lib.define("dot(Tensor a, Tensor b) -> Tensor")
     lib.define("sum(Tensor a) -> Tensor")
@@ -307,6 +324,7 @@ def register():
     lib.impl("neg", IjrNeg.apply)
     lib.impl("sub", IjrSub.apply)
     lib.impl("sqrt", IjrSqrt.apply)
+    lib.impl("log", IjrLog.apply)
     lib.impl("scale", IjrScale.apply)
     lib.impl("dot", IjrDot.apply)
     lib.impl("sum", IjrSum.apply)

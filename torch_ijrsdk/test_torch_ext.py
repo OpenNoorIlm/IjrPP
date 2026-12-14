@@ -102,6 +102,11 @@ def main():
     torch.ops.torch_ijrsdk.sum(sm).backward()
     if not torch.equal(sm.grad, torch.ones_like(sm)): return 30
 
+    lx = torch.tensor([1.0, 2.0, 4.0], requires_grad=True)
+    if close("log", torch.ops.torch_ijrsdk.log(lx), torch.log(lx)) != 0: return 36
+    torch.ops.torch_ijrsdk.log(lx).sum().backward()
+    if close("log grad", lx.grad, 1.0 / lx.detach()) != 0: return 37
+
     # broadcasting: the elementwise ops follow Torch's shape rules
     def bcast_check(op, ref, *shapes):
         got = [torch.randn(sh, requires_grad=True) for sh in shapes]
