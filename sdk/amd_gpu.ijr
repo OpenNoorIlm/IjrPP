@@ -88,6 +88,64 @@ func GemVa(int(fd), int(handle), __u64(va), int(size), int(flags)) -> int:
         gva.operation = AMDGPU_VA_OP_UNMAP
     return ioctl(fd, DRM_IOCTL_AMDGPU_GEM_VA, &gva)
 
+` ---------------- zero-copy caller memory (GEM userptr) ----------------
+
+` Wrap caller memory in a GEM object: the driver pins these pages and every
+` GPU access goes to the caller's memory - no copy. flags is a mask of
+` AMDGPU_GEM_USERPTR_* (ANONONLY for anonymous pages, REGISTER keeps the
+` mmu notifier while the object lives). The kernel ABI struct is
+` { __u64 addr; __u64 size; __u32 flags; __u32 handle; } - it has no offset
+` field, the object starts at the first byte of addr. Returns the handle or -1.
+func GemUserptr(int(fd), void*(addr), int(size), int(flags)) -> int:
+    drm_amdgpu_gem_userptr up
+    memset(&up, 0, sizeof(up))
+    up.addr = uintptr_t(addr)
+    up.size = size
+    up.flags = flags
+    if ioctl(fd, DRM_IOCTL_AMDGPU_GEM_USERPTR, &up) != 0:
+        return -1
+    return int(up.handle)
+
+func GemClose(int(fd), int(handle)) -> int:
+    drm_gem_close ca
+    memset(&ca, 0, sizeof(ca))
+    ca.handle = handle
+    return ioctl(fd, DRM_IOCTL_GEM_CLOSE, &ca)
+
+` The kernel pins userptr pages only when the address and the size are both
+` page aligned; it rejects anything else with EINVAL.
+func IsPageAligned(void*(addr), int(bytes)) -> bool:
+    if addr == null or bytes <= 0:
+        return false
+    return uintptr_t(addr) % 4096 == 0 and bytes % 4096 == 0
+
+` Pin caller memory and map it into the GPU address space at va.
+` amdgpu_drm.h calls userptr "not a reliable API", so the flags are tried
+` from strictest to plainest: some kernels reject REGISTER (no mmu
+` notifier) or ANONONLY (file-backed pages). Returns the GEM handle or -1.
+func UserptrMap(int(fd), void*(addr), int(size), __u64(va)) -> int:
+    if not IsPageAligned(addr, size):
+        return -1
+    int handle = GemUserptr(fd, addr, size, AMDGPU_GEM_USERPTR_ANONONLY | AMDGPU_GEM_USERPTR_REGISTER)
+    if handle < 0:
+        handle = GemUserptr(fd, addr, size, AMDGPU_GEM_USERPTR_ANONONLY)
+    if handle < 0:
+        handle = GemUserptr(fd, addr, size, 0)
+    if handle < 0:
+        return -1
+    int page = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE
+    if GemVa(fd, handle, va, size, page) != 0:
+        GemClose(fd, handle)
+        return -1
+    return handle
+
+` Unmap from the GPU and free the object (the driver unpins the pages).
+func UserptrUnmap(int(fd), int(handle), __u64(va), int(size)) -> nothing:
+    if handle < 0:
+        return
+    GemVa(fd, handle, va, size, 0)
+    GemClose(fd, handle)
+
 func Fail() -> array[float]:
     array[float] none
     return none
@@ -234,7 +292,9 @@ func GpuOpen() -> int:
     return 0
 
 ` One dispatch. kind selects the shader; see the kinds below.
-func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), int(mtype = 0)) -> array[float]:
+` upA/upB: optional GEM userptr handles already mapped at upAVa/upBVa - when
+` given, the GPU reads that caller memory directly and inA/inB are not copied.
+func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), int(mtype = 0), int(upA = -1), int(upB = -1), __u64(upAVa = 0), __u64(upBVa = 0)) -> array[float]:
     if mtype == 0:
         mtype = AMDGPU_VM_MTYPE_UC
     if GpuOpen() != 0:
@@ -247,6 +307,10 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     __u64 outVa = va + 8192
     __u64 aVa = va + 16384
     __u64 bVa = va + 20480
+    if upA >= 0:
+        aVa = upAVa
+    if upB >= 0:
+        bVa = upBVa
 
     ` ---- fresh fence + inputs ----
     __u64 zero = 0
@@ -255,10 +319,10 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     int cap = 64
     if kind == "sum" or kind == "dot": cap = 1024   ` reductions read the whole buffer serially
     if na > cap: na = cap
-    if na > 0: memcpy(GpuState::aMap, &inA[0], na * 4)
+    if upA < 0 and na > 0: memcpy(GpuState::aMap, &inA[0], na * 4)
     int nb = inB.size()
     if nb > cap: nb = cap
-    if nb > 0: memcpy(GpuState::bMap, &inB[0], nb * 4)
+    if upB < 0 and nb > 0: memcpy(GpuState::bMap, &inB[0], nb * 4)
 
     ` ---- the shader: one lane per element ----
     ` Lowered from Ijr $kernel source by the compiler (sdk/gen_kernels.ijr):
@@ -354,6 +418,39 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     EmitDispatch(ib, 1, 1, 1, 69)                 ` COMPUTE_SHADER_EN | FORCE_START | ORDER_MODE
     memcpy(GpuState::ibMap, &ib[0], ib.size() * 4)
 
+    ` ---- BO list: the persistent one, or a per-dispatch one for userptr ----
+    ` The persistent list holds the session's fixed buffers; userptr handles
+    ` change every call, so they get a temporary list that dies with the dispatch.
+    int boList = GpuState::boList
+    bool tempList = upA >= 0 or upB >= 0
+    drm_amdgpu_bo_list bolist
+    drm_amdgpu_bo_list_in blin
+    memset(&bolist, 0, sizeof(bolist))
+    memset(&blin, 0, sizeof(blin))
+    if tempList:
+        ` every BO the shader can touch: the session buffers plus both inputs
+        int aBo = GpuState::aHandle
+        int bBo = GpuState::bHandle
+        if upA >= 0:
+            aBo = upA
+        if upB >= 0:
+            bBo = upB
+        array[drm_amdgpu_bo_list_entry] entries
+        for h in [GpuState::ibHandle, GpuState::shHandle, GpuState::fenceHandle, GpuState::outHandle, aBo, bBo]:
+            drm_amdgpu_bo_list_entry en
+            memset(&en, 0, sizeof(en))
+            en.bo_handle = h
+            entries.push_back(en)
+        blin.operation = AMDGPU_BO_LIST_OP_CREATE
+        blin.bo_number = entries.size()
+        blin.bo_info_size = sizeof(drm_amdgpu_bo_list_entry)
+        blin.bo_info_ptr = uintptr_t(&entries[0])
+        memcpy(&bolist, &blin, sizeof(blin))
+        if ioctl(GpuState::fd, DRM_IOCTL_AMDGPU_BO_LIST, &bolist) != 0:
+            printl("userptr bo list create failed")
+            return Fail()
+        memcpy(&boList, &bolist, 4)
+
     ` ---- submit ----
     drm_amdgpu_cs_chunk_ib ibdata
     memset(&ibdata, 0, sizeof(ibdata))
@@ -385,12 +482,17 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     drm_amdgpu_cs_in csin
     memset(&csin, 0, sizeof(csin))
     csin.ctx_id = GpuState::ctxId
-    csin.bo_list_handle = GpuState::boList
+    csin.bo_list_handle = boList
     csin.num_chunks = chunks.size()
     csin.chunks = uintptr_t(&chunks[0])
     memcpy(&cs, &csin, sizeof(csin))
     if ioctl(GpuState::fd, DRM_IOCTL_AMDGPU_CS, &cs) != 0:
         printl("cs submit failed: errno ", errno)
+        if tempList:
+            blin.operation = AMDGPU_BO_LIST_OP_DESTROY
+            blin.list_handle = boList
+            memcpy(&bolist, &blin, sizeof(blin))
+            ioctl(GpuState::fd, DRM_IOCTL_AMDGPU_BO_LIST, &bolist)
         return Fail()
     __u64 csFence = 0
     memcpy(&csFence, &cs, 8)
@@ -412,11 +514,21 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     memcpy(&waitArgs, &waitin, sizeof(waitin))
     if ioctl(GpuState::fd, DRM_IOCTL_AMDGPU_WAIT_CS, &waitArgs) != 0:
         printl("wait cs failed: errno ", errno)
+        if tempList:
+            blin.operation = AMDGPU_BO_LIST_OP_DESTROY
+            blin.list_handle = boList
+            memcpy(&bolist, &blin, sizeof(blin))
+            ioctl(GpuState::fd, DRM_IOCTL_AMDGPU_BO_LIST, &bolist)
         return Fail()
     __u64 status = 0
     memcpy(&status, &waitArgs, 8)
     __u64 seq = 0
     memcpy(&seq, GpuState::fenceMap, 8)
+    if tempList:
+        blin.operation = AMDGPU_BO_LIST_OP_DESTROY
+        blin.list_handle = boList
+        memcpy(&bolist, &blin, sizeof(blin))
+        ioctl(GpuState::fd, DRM_IOCTL_AMDGPU_BO_LIST, &bolist)
     if status != 0 or seq == 0:
         printl("dispatch did not complete")
         return Fail()
@@ -424,6 +536,42 @@ func GpuMap(str(kind), array[float](inA), array[float](inB), array[int](args), i
     cvec.resize(64)
     memcpy(&cvec[0], GpuState::outMap, 256)
     return cvec
+
+` Zero-copy dispatch: A and B come straight from caller memory.
+` A buffer is pinned and mapped only when it is page aligned (address and
+` size); otherwise its data is copied into the ordinary GEM buffers exactly
+` like GpuMap. amdgpu_drm.h calls userptr "not a reliable API" and asks every
+` caller for a fallback, so a rejected ioctl silently takes the copy path.
+` aPtr/bPtr are float buffers of aBytes/bBytes bytes.
+func GpuMapUserptr(str(kind), void*(aPtr), int(aBytes), void*(bPtr), int(bBytes), array[int](args), int(mtype = 0)) -> array[float]:
+    if GpuOpen() != 0:
+        return Fail()
+    __u64 va = GpuState::va
+    ` Two spare windows above the session buffers (which end at va + 24576).
+    __u64 upAVa = va + 1048576
+    __u64 upBVa = upAVa + __u64((aBytes + 4095) / 4096 * 4096)
+    int upA = -1
+    int upB = -1
+    if IsPageAligned(aPtr, aBytes):
+        upA = UserptrMap(GpuState::fd, aPtr, aBytes, upAVa)
+    if IsPageAligned(bPtr, bBytes):
+        upB = UserptrMap(GpuState::fd, bPtr, bBytes, upBVa)
+    array[float] av
+    array[float] bv
+    if upA < 0 and aBytes > 0:
+        av.resize(aBytes / 4)
+        memcpy(&av[0], aPtr, aBytes)
+    if upB < 0 and bBytes > 0:
+        bv.resize(bBytes / 4)
+        memcpy(&bv[0], bPtr, bBytes)
+    else if upB >= 0 and bBytes >= 4:
+        ` "scale" reads its scalar from inB[0] on the CPU even when B is pinned.
+        bv.resize(1)
+        memcpy(&bv[0], bPtr, 4)
+    array[float] c = GpuMap(kind, av, bv, args, mtype, upA, upB, upAVa, upBVa)
+    UserptrUnmap(GpuState::fd, upA, upAVa, aBytes)
+    UserptrUnmap(GpuState::fd, upB, upBVa, bBytes)
+    return c
 
 
 ` Tensor-level softmax on the GPU (every lane reduces serially).

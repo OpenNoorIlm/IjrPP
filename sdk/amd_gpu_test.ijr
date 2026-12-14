@@ -199,5 +199,48 @@ func main() -> int:
     if Check("clz", GpuMap("clz", iv, b, noargs, 0), wantClz) != 0: return 14
     if Check("ctz", GpuMap("ctz", iv, b, noargs, 0), wantCtz) != 0: return 15
 
-    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic)")
+    ` ---- zero-copy inputs (GEM userptr) ----
+    ` Page-aligned caller memory: the driver pins these pages instead of
+    ` copying them into the SDK's GEM buffers.
+    void* pa = mmap(null, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    void* pb = mmap(null, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    if pa == MAP_FAILED or pb == MAP_FAILED: return 30
+    memcpy(pa, &a[0], 256)
+    memcpy(pb, &b[0], 256)
+    if Check("userptr vecadd", GpuMapUserptr("vecadd", pa, 4096, pb, 4096, noargs, 0), want) != 0: return 31
+
+    ` scale: the scalar still arrives from B[0] on the CPU when B is pinned
+    array[float] sbPage
+    sbPage.resize(1024)
+    sbPage[0] = 2.5
+    memcpy(pb, &sbPage[0], 4096)
+    if Check("userptr scale", GpuMapUserptr("scale", pa, 4096, pb, 4096, noargs, 0), wantScale) != 0: return 36
+    memcpy(pb, &b[0], 256)
+
+    ` The pinned pages ARE the caller's memory: a write through the CPU
+    ` pointer is visible to the next dispatch (a copy would not see it).
+    if GpuOpen() != 0: return 32
+    __u64 upVa = GpuState::va + 1048576
+    int upH = UserptrMap(GpuState::fd, pa, 4096, upVa)
+    if upH >= 0:
+        array[float] upFirst = GpuMap("copy", a, b, noargs, 0, upH, -1, upVa, 0)
+        float mutated = 123.0
+        memcpy(pa, &mutated, 4)
+        array[float] upSecond = GpuMap("copy", a, b, noargs, 0, upH, -1, upVa, 0)
+        UserptrUnmap(GpuState::fd, upH, upVa, 4096)
+        if Check("userptr first read", upFirst, a) != 0: return 33
+        array[float] wantMut = a
+        wantMut[0] = 123.0
+        if Check("userptr alias", upSecond, wantMut) != 0: return 34
+    else:
+        printl("userptr rejected by the driver - the copy fallback covers this")
+
+    ` Unaligned caller buffer (address and size): the copy fallback runs
+    ` and must return exactly the same result as the ordinary path.
+    memcpy(pa + 4, &a[0], 256)
+    if Check("userptr fallback", GpuMapUserptr("vecadd", pa + 4, 4092, pb, 4096, noargs, 0), want) != 0: return 35
+    munmap(pa, 4096)
+    munmap(pb, 4096)
+
+    printl("amd gpu backend ok (vecadd, copy, relu, scale, reverse, softmax, lane, matmul, sum, dot, insn, lane arithmetic, userptr)")
     return 0

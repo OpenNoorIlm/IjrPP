@@ -291,7 +291,7 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test embed-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test embed-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs amd-userptr
 
 # ijr-interpreter: fast debug runs + REPL, no g++ involved.
 interpreter: ijr-compile
@@ -407,6 +407,12 @@ memory-test: ijr-compile
 amd-gpu: ijr-compile sdk/gen_kernels.ijr
 	@set -e; ./ijr-compile sdk/amd_gpu_test.ijr -o /tmp/ijr_amd_gpu -Xcc -I/usr/include/libdrm >/dev/null; \
 	/tmp/ijr_amd_gpu; echo "AMD GPU OK"
+
+# Zero-copy input buffers: GEM userptr over caller memory vs the copy path
+# (1M floats = 4 MiB, one dispatch per iteration).
+amd-userptr: ijr-compile
+	@set -e; ./ijr-compile sdk/amd_userptr_bench.ijr -o /tmp/ijr_amd_userptr -Xcc -I/usr/include/libdrm >/dev/null; \
+	/tmp/ijr_amd_userptr; echo "AMD USERPTR OK"
 
 # $kernel lowering: an Ijr++ kernel becomes backend ISA (no assembly source).
 kernel-test: ijr-compile

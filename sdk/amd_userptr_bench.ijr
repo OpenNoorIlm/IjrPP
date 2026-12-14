@@ -1,0 +1,141 @@
+` amd_userptr_bench.ijr - copy path vs GEM userptr for a big tensor input.
+` 1M floats (4 MiB) in page-aligned caller memory, one dispatch per
+` iteration so both paths really reach the GPU:
+`   copy:    GEM create + CPU map + memcpy 4 MiB + GPU VA map + dispatch
+`   userptr: pin the caller pages + GPU VA map + dispatch
+` The dispatch is identical in both, so the difference is the input path.
+` Then the same 4 MiB goes through the public GpuMapUserptr entry point, and
+` a dispatch-only run on a 4 KiB buffer shows the per-call pin cost.
+import ijr::amd_gpu
+
+func NowNs() -> __u64:
+    timespec ts
+    clock_gettime(CLOCK_MONOTONIC, &ts)
+    return __u64(ts.tv_sec) * 1000000000 + __u64(ts.tv_nsec)
+
+func Check(str(name), array[float](got), array[float](want)) -> int:
+    if got.size() < want.size():
+        printl(name, ": dispatch failed")
+        return 1
+    for (int i = 0; i < want.size(); i++):
+        if got[i] != want[i]:
+            printl(name, " mismatch at ", i, ": ", got[i], " != ", want[i])
+            return 1
+    return 0
+
+func FillFloats(void*(p), int(n), float(scale)) -> nothing:
+    array[float] v
+    v.resize(n)
+    for (int i = 0; i < n; i++):
+        v[i] = float(i % 64) * scale
+    memcpy(p, &v[0], n * 4)
+
+func main() -> int:
+    if GpuOpen() != 0:
+        printl("cannot open the GPU")
+        return 1
+    ` every buffer shares the session's DRM file: the GPU address space is
+    ` per file, a mapping made on another fd is invisible to the dispatch
+    int fd = GpuState::fd
+    int n = 1048576                     ` 1M floats
+    int bytes = n * 4                  ` 4 MiB, a page multiple
+    void* src = mmap(null, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    void* src2 = mmap(null, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    if src == MAP_FAILED or src2 == MAP_FAILED:
+        printl("mmap failed")
+        return 2
+    FillFloats(src, n, 1.0)
+    FillFloats(src2, n, 2.0)
+
+    ` the 64-float wave the shader reads: want = a + b
+    array[float] av
+    array[float] bv
+    array[float] want
+    for (int i = 0; i < 64; i++):
+        av.push_back(float(i))
+        bv.push_back(float(i * 2))
+        want.push_back(float(i) * 3.0)
+    array[int] noargs
+
+    __u64 va = 64 * 1048576
+    int page = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE
+    int iters = 50
+
+    ` ---- both paths, interleaved so they see the same driver state ----
+    __u64 copyNs = 0
+    __u64 upNs = 0
+    for (int it = 0; it < iters; it++):
+        ` copy: the 4 MiB tensor is copied into a GEM buffer
+        __u64 c0 = NowNs()
+        int h = GemCreate(fd, bytes, AMDGPU_GEM_DOMAIN_GTT)
+        if h < 0:
+            printl("gem create failed")
+            return 3
+        void* m = IbMap(fd, h, bytes)
+        if m == MAP_FAILED:
+            printl("mmap failed")
+            return 4
+        memcpy(m, src, bytes)
+        if GemVa(fd, h, va, bytes, page) != 0:
+            printl("gem va map failed")
+            return 5
+        if Check("copy path", GpuMap("vecadd", av, bv, noargs, 0, h, -1, va, 0), want) != 0:
+            return 6
+        GemVa(fd, h, va, bytes, 0)
+        munmap(m, bytes)
+        GemClose(fd, h)
+        __u64 c1 = NowNs()
+        ` userptr: the same tensor, pinned where it already is
+        int u = UserptrMap(fd, src, bytes, va)
+        if u < 0:
+            printl("userptr rejected by the driver")
+            return 7
+        if Check("userptr path", GpuMap("vecadd", av, bv, noargs, 0, u, -1, va, 0), want) != 0:
+            return 8
+        UserptrUnmap(fd, u, va, bytes)
+        __u64 c2 = NowNs()
+        copyNs = copyNs + (c1 - c0)
+        upNs = upNs + (c2 - c1)
+
+    float copyMs = float(copyNs) / 1000000.0 / float(iters)
+    float upMs = float(upNs) / 1000000.0 / float(iters)
+    float copyMibs = float(bytes) * float(iters) / (float(copyNs) / 1000000000.0) / 1048576.0
+    float upMibs = float(bytes) * float(iters) / (float(upNs) / 1000000000.0) / 1048576.0
+    printl("big tensor:    ", n, " floats (", bytes / 1048576, " MiB), ", iters, " iterations, 1 dispatch each")
+    printl("copy path:     ", copyMs, " ms/iter  (", copyMibs, " MiB/s)")
+    printl("userptr path:  ", upMs, " ms/iter  (", upMibs, " MiB/s)")
+    printl("speedup:       ", copyMs / upMs, "x")
+
+    ` ---- the public zero-copy entry point on the whole 4 MiB tensor ----
+    if Check("GpuMapUserptr 4 MiB", GpuMapUserptr("vecadd", src, bytes, src2, bytes, noargs, 0), want) != 0:
+        return 9
+    printl("GpuMapUserptr: ok on ", bytes / 1048576, " MiB inputs")
+
+    ` ---- dispatch only (4 KiB buffer): per-call pin cost vs pre-mapped BOs ----
+    void* pa = mmap(null, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    void* pb = mmap(null, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+    if pa == MAP_FAILED or pb == MAP_FAILED:
+        return 10
+    memcpy(pa, &av[0], 256)
+    memcpy(pb, &bv[0], 256)
+    int diters = 200
+    __u64 d0 = NowNs()
+    for (int it = 0; it < diters; it++):
+        if Check("dispatch copy", GpuMap("vecadd", av, bv, noargs, 0), want) != 0:
+            return 11
+    __u64 d1 = NowNs()
+    __u64 d2 = NowNs()
+    for (int it = 0; it < diters; it++):
+        if Check("dispatch userptr", GpuMapUserptr("vecadd", pa, 4096, pb, 4096, noargs, 0), want) != 0:
+            return 12
+    __u64 d3 = NowNs()
+    printl("dispatch copy:    ", float(d1 - d0) / 1000.0 / float(diters), " us")
+    printl("dispatch userptr: ", float(d3 - d2) / 1000.0 / float(diters), " us")
+
+    munmap(pa, 4096)
+    munmap(pb, 4096)
+    munmap(src, bytes)
+    munmap(src2, bytes)
+    close(fd)
+    printl("amd userptr bench ok")
+    return 0
