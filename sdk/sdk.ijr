@@ -1297,6 +1297,15 @@ class Tensor64():
             return
         self.values[i] = v
 
+    ` A borrowed tensor over foreign memory: no copy, the caller keeps
+    ` ownership and the buffer must outlive the result (mirrors Tensor).
+    Public static func borrow(double*(p), int(n)) -> Tensor64:
+        Tensor64 v
+        if n > 0:
+            v.view = p
+        v.count = n
+        return v
+
     Public func slice(child: self, int(offset), int(n)) -> Tensor64:
         if offset < 0 or n < 0 or offset + n > self.count:
             call @ERROR SdkError("slice out of range")

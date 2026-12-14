@@ -451,6 +451,7 @@ float ijrsdk_dot(float*, float*, int);
 double ijrsdk_dot_f64(double*, double*, int);
 // one entry point for every f32 op, dispatching from the caller's buffers
 int ijrsdk_bulk(int, float*, float*, float*, int);
+int ijrsdk_bulk_f64(int, double*, double*, double*, int);
 }
 
 namespace {
@@ -575,6 +576,9 @@ at::Tensor sdk_unary(const at::Tensor& a, UnaryF32 f32, UnaryF64 f64,
   if (w == at::kFloat && bulk >= 0) {
     rc = ijrsdk_bulk(bulk, in.data_ptr<float>(), nullptr,
                      o.buffer.data_ptr<float>(), n);
+  } else if (w == at::kDouble && bulk >= 0) {
+    rc = ijrsdk_bulk_f64(bulk, in.data_ptr<double>(), nullptr,
+                         o.buffer.data_ptr<double>(), n);
   } else if (w == at::kDouble) {
     rc = f64(in.data_ptr<double>(), o.buffer.data_ptr<double>(), n);
   } else {
@@ -616,6 +620,9 @@ at::Tensor sdk_binary(const at::Tensor& a, const at::Tensor& b,
   if (w == at::kFloat && bulk >= 0) {
     rc = ijrsdk_bulk(bulk, ac.data_ptr<float>(), bc.data_ptr<float>(),
                      o.buffer.data_ptr<float>(), n);
+  } else if (w == at::kDouble && bulk >= 0) {
+    rc = ijrsdk_bulk_f64(bulk, ac.data_ptr<double>(), bc.data_ptr<double>(),
+                         o.buffer.data_ptr<double>(), n);
   } else if (w == at::kDouble) {
     rc = f64(ac.data_ptr<double>(), bc.data_ptr<double>(),
              o.buffer.data_ptr<double>(), n);
@@ -812,7 +819,9 @@ at::Tensor sum(const at::Tensor& self, std::optional<at::ScalarType> dtype) {
     at::Tensor oc = cpu_alias(out);
     const int n = static_cast<int>(in.numel());
     if (w == at::kDouble) {
-      oc.fill_(ijrsdk_sum_f64(in.data_ptr<double>(), n));
+      const int rc = ijrsdk_bulk_f64(kBulkSum, in.data_ptr<double>(),
+                                    nullptr, oc.data_ptr<double>(), n);
+      TORCH_CHECK(rc == 0, "ijrsdk sum failed: ", rc);
     } else {
       // the bulk entry writes float32; the result may be a half scalar
       at::Tensor tmp = at::empty({}, at::TensorOptions().dtype(at::kFloat));
@@ -855,7 +864,10 @@ at::Tensor dot(const at::Tensor& self, const at::Tensor& other) {
     at::Tensor oc = cpu_alias(out);
     const int n = static_cast<int>(a.numel());
     if (w == at::kDouble) {
-      oc.fill_(ijrsdk_dot_f64(a.data_ptr<double>(), b.data_ptr<double>(), n));
+      const int rc = ijrsdk_bulk_f64(kBulkDot, a.data_ptr<double>(),
+                                    b.data_ptr<double>(),
+                                    oc.data_ptr<double>(), n);
+      TORCH_CHECK(rc == 0, "ijrsdk dot failed: ", rc);
     } else {
       at::Tensor tmp = at::empty({}, at::TensorOptions().dtype(at::kFloat));
       const int rc = ijrsdk_bulk(kBulkDot, a.data_ptr<float>(),

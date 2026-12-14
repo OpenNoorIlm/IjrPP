@@ -53,13 +53,15 @@ that layer, plus a Python module that wires it up.
   express (another dtype, a mixed device, `alpha != 1`, a reduction dtype).
   The extension keeps per-op counters (`route_counts()` / `reset_routes()` in
   `real_device.py`) for the tests.
-* **Bulk dispatch**: `ijrsdk_bulk(kind, float* a, float* b, float* c, n)` in
-  `bridge.ijr` runs the same f32 ops on *borrowed views* of the caller's
-  buffers (`Tensor::borrow`, a new no-copy factory in `sdk/sdk.ijr`) instead
-  of copying them into an owned `Tensor` and the result back out.  The C++
-  kernels use it for f32 (half goes through its f32 copy), with the GPU
-  branch dispatching from the raw pointers through `GpuMapUserptr` when the
-  op fits the GPU envelope.  f64 still uses the per-op entry points.
+* **Bulk dispatch**: `ijrsdk_bulk(kind, float* a, float* b, float* c, n)` and
+  `ijrsdk_bulk_f64(kind, double* a, double* b, double* c, n)` in `bridge.ijr`
+  run the same ops on *borrowed views* of the caller's buffers
+  (`Tensor::borrow` / `Tensor64::borrow`, no-copy factories in
+  `sdk/sdk.ijr`) instead of copying them into an owned tensor and the result
+  back out.  The C++ kernels use them for every f32/f64 op with a bulk kind
+  (half rides the f32 path through its f32 copy); the f32 GPU branch
+  dispatches from the raw pointers through `GpuMapUserptr` when the op fits
+  the GPU envelope (the f64 backend is CPU-only).
 
 ## What the Python layer registers
 
@@ -190,14 +192,13 @@ backends:
 | sum f32 256k | 0.025 ms | 0.472 ms | 0.473 ms |
 | add f32 1k | 0.005 ms | 0.012 ms | 0.012 ms |
 | relu f32 1k | 0.005 ms | 0.008 ms | 0.008 ms |
-| add f64 64k | 0.028 ms | 2.804 ms | 2.791 ms |
+| add f64 64k | 0.032 ms | 0.253 ms | 0.252 ms |
 
-The device path is 17-190x slower than ATen's vectorized CPU kernels for the
-large rows (the small rows are only a few times slower: there the fixed
-dispatch cost dominates on both sides), and the GPU backend does not change
-that yet.  The f32 elementwise rows and the reductions are much closer than
-they were (see below); `matmul`, `exp` and the f64 rows are still dominated by
-the SDK kernels.
+Across these rows the device path is 8-190x slower than ATen's vectorized CPU
+kernels: the elementwise f32/f64 ops and reductions are now within one order
+of magnitude, while `matmul` and `exp` are still 100x+ because their SDK
+kernels dominate (see below).  The 1k rows are only ~2x.  The GPU backend does
+not change any of that yet.
 
 ### The torch-layer dispatch cost
 
@@ -277,12 +278,26 @@ than `add` because its SDK kernel is slower (measured in isolation after the
 change: add 0.88 ms vs mul 2.92 ms for the same 256k elements - an SDK-side
 difference, both are simple loops).
 
+The f64 entry points got the same treatment (`Tensor64::borrow`,
+`ijrsdk_bulk_f64`; the AMD backend is f32-only, so they always run the CPU f64
+kernels, just on borrowed views):
+
+| op | owned Tensor (before) | bulk views (after) |
+| --- | --- | --- |
+| add f64 64k | 3.46 ms | 0.25 ms |
+| add f64 128k | 7.39 ms | 0.50 ms |
+| add f64 256k | 15.60 ms | 0.99 ms |
+| sum f64 256k | 5.72 ms | 0.47 ms |
+
+That is 12-16x: the f64 `BridgeIn64`/`BridgeOut64` loop was the most expensive
+copy path.  float16/bfloat16 already ride the f32 bulk path (they are cast to
+f32 buffers, then `ijrsdk_bulk` runs), so nothing extra was needed there.
+
 Matmul was tried too (a `ijrsdk_bulk_matmul` that borrows the inputs and
 copies the kernel's result once): measured 53.5 ms before vs 58.7/62.2 ms
 after, i.e. no gain, so it was reverted.  Matmul is 256^3 = 16.7M inner-loop
 iterations - kernel-bound, not copy-bound - so removing two input copies does
-not show.  The f64 entry points still use the owned-Tensor path (`Tensor64`
-has no borrow factory yet).
+not show.
 
 ### What the GPU backend can actually compute
 
@@ -309,11 +324,16 @@ loop in matmul, larger session buffers - not a torch-layer change.
 
 ### What was optimized
 
-**The copy passes (this round).**  `Tensor::borrow` in `sdk/sdk.ijr` lets the
-bridge run kernels on the caller's memory, and `ijrsdk_bulk` exposes that to
-the C++ aten kernels: add/relu/dot/sum are 6.6-12.8x faster at 256k (the table
-is in "The copy passes" above), mul 2.7x and exp 1.2x.  A bulk matmul was
-tried, measured no gain, and was reverted.
+**The copy passes (this round).**  `Tensor64::borrow` mirrors the f32
+`Tensor::borrow`, and `ijrsdk_bulk_f64` exposes it to the f64 paths of the C++
+aten kernels: f64 add is 12-16x faster at 64k-256k and f64 sum 12x (the tables
+are in "The copy passes" above).  Half dtypes already used the f32 bulk path.
+A bulk matmul was tried, measured no gain, and was reverted.
+
+**The f32 copy passes (previous round).**  `Tensor::borrow` in `sdk/sdk.ijr`
+let the bridge run kernels on the caller's memory, and `ijrsdk_bulk` exposed
+that to the C++ aten kernels: add/relu/dot/sum 6.6-12.8x faster at 256k, mul
+2.7x and exp 1.2x.
 
 **The remaining kernels (previous round).**  `log`, `abs`, `tanh`, `sigmoid`,
 `maximum`, `minimum`, `sum`, `_softmax`, `dot` and `mul.Scalar` are C++
@@ -415,11 +435,9 @@ runs the CPU kernel.  When converting results back:
   fallback (correct values, but it copies).  Every compute op the bridge
   exports is a C++ kernel now; what remains is that fallback, plus the SDK
   kernels themselves.
-* **f64 and matmul on the bulk path.**  `ijrsdk_bulk` is f32-only, so the
-  f64 entry points still copy every operand into a `Tensor64` (a
-  `Tensor64::borrow` factory would mirror the f32 one).  Matmul was measured
-  to gain nothing from borrowing its inputs: it is kernel-bound (16.7M inner
-  iterations at 256x256), not copy-bound.
+* **Matmul on the bulk path.**  Matmul was measured to gain nothing from
+  borrowing its inputs: it is kernel-bound (16.7M inner iterations at
+  256x256), not copy-bound.  A faster matmul kernel is SDK-side work.
 * **Native half kernels.**  float16/bfloat16 run as convert-to-f32, kernel,
   convert-back.  Values are at least as accurate as ATen's half kernels (the
   accumulation is f32) but not bit-identical, and the two casts per op cost

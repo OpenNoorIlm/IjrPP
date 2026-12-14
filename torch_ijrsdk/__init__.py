@@ -100,6 +100,8 @@ lib.ijrsdk_min_f64.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
 lib.ijrsdk_min_f64.restype = ctypes.c_int
 lib.ijrsdk_bulk.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
 lib.ijrsdk_bulk.restype = ctypes.c_int
+lib.ijrsdk_bulk_f64.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
+lib.ijrsdk_bulk_f64.restype = ctypes.c_int
 lib.ijrsdk_set_backend.argtypes = [ctypes.c_int]
 lib.ijrsdk_set_backend.restype = ctypes.c_int
 lib.ijrsdk_backend.restype = ctypes.c_int
@@ -160,6 +162,17 @@ def bulk(kind, a, b, c, n):
                          _fptr(c), n)
     if st != 0:
         raise RuntimeError("ijrsdk_bulk failed: %d" % st)
+    return c
+
+
+def bulk_f64(kind, a, b, c, n):
+    """The double-precision twin of ``bulk`` (same kind numbers)."""
+    st = lib.ijrsdk_bulk_f64(kind,
+                             _dptr(a) if a is not None else None,
+                             _dptr(b) if b is not None else None,
+                             _dptr(c), n)
+    if st != 0:
+        raise RuntimeError("ijrsdk_bulk_f64 failed: %d" % st)
     return c
 
 

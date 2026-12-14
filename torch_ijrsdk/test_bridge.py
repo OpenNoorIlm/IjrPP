@@ -66,6 +66,12 @@ def main():
     if abs(s[0] - 10.0) > 0.001: return 33
     ti.bulk(14, a, a, s, 4)
     if abs(s[0] - 30.0) > 0.001: return 34
+    cd = (D * 4)()
+    if check("bulk add64", ti.bulk_f64(0, ad, ad, cd, 4),
+             [2.0, 4.0, 6.0, 8.0], 0.000000000001) != 0: return 37
+    sd = (D * 1)()
+    ti.bulk_f64(15, ad, None, sd, 4)
+    if abs(sd[0] - 10.0) > 0.000000000001: return 38
     try:
         ti.bulk(99, a, a, c, 4)
         return 35

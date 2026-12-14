@@ -100,6 +100,11 @@ def main():
 
     x64, y64 = x[:65536].double(), y[:65536].double()
     run("add f64 64k", (x64, y64), torch.add)
+    x128, y128 = x[:131072].double(), y[:131072].double()
+    run("add f64 128k", (x128, y128), torch.add)
+    x256, y256 = x.double(), y.double()
+    run("add f64 256k", (x256, y256), torch.add)
+    run("sum f64 256k", (x256,), torch.sum)
     return 0
 
 

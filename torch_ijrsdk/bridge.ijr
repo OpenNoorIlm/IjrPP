@@ -391,6 +391,47 @@ $export func ijrsdk_bulk(int(kind), float*(a), float*(b), float*(c), int(n)) -> 
     if kind == 5: Device::cpu().min(ta, tb, tc)
     return 0
 
+` The f64 twin of ijrsdk_bulk (same kinds).  The AMD backend is f32 only,
+` so this always runs the CPU f64 kernels - but on borrowed views, so no
+` copies either.
+$export func ijrsdk_bulk_f64(int(kind), double*(a), double*(b), double*(c), int(n)) -> int:
+    if n < 0 or c == null: return 1
+    bool binary = kind >= 0 and kind <= 5
+    bool unary = kind >= 6 and kind <= 13
+    bool reduce = kind == 14 or kind == 15
+    if binary == false and unary == false and reduce == false: return 2
+    if n > 0 and a == null: return 1
+    if binary and b == null: return 1
+    if kind == 14 and b == null: return 1
+    Device64 d = Device64::open()
+    Tensor64 ta = Tensor64::borrow(a, n)
+    if reduce:
+        Tensor64 tc = Tensor64::borrow(c, 1)
+        if kind == 14:
+            tc.set(0, d.dot(ta, Tensor64::borrow(b, n)))
+        else:
+            tc.set(0, d.sum(ta))
+        return 0
+    Tensor64 tc = Tensor64::borrow(c, n)
+    if unary:
+        if kind == 6: d.relu(ta, tc)
+        if kind == 7: d.exp(ta, tc)
+        if kind == 8: d.neg(ta, tc)
+        if kind == 9: d.sqrt(ta, tc)
+        if kind == 10: d.log(ta, tc)
+        if kind == 11: d.abs(ta, tc)
+        if kind == 12: d.tanh(ta, tc)
+        if kind == 13: d.sigmoid(ta, tc)
+        return 0
+    Tensor64 tb = Tensor64::borrow(b, n)
+    if kind == 0: d.vecadd(ta, tb, tc)
+    if kind == 1: d.mul(ta, tb, tc)
+    if kind == 2: d.sub(ta, tb, tc)
+    if kind == 3: d.div(ta, tb, tc)
+    if kind == 4: d.max(ta, tb, tc)
+    if kind == 5: d.min(ta, tb, tc)
+    return 0
+
 ` ---------------- double precision (f64) ----------------
 ` The f64 entry points mirror the f32 ones: double buffers, same status
 ` codes. They run on the CPU f64 kernels (Device64); the AMD GPU backend

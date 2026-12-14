@@ -297,6 +297,12 @@ func main() -> int:
     d.vecadd(borrowed, borrowed, bout) ` 2 14 6 8
     if not near(bout.get(1), 14.0, 0.0001): return 141
 
+    array[double] raw64 = [1.0, 2.0, 3.0]
+    Tensor64 borrowed64 = Tensor64::borrow(&raw64[0], 3)
+    if borrowed64.size() != 3 or not near64(borrowed64.get(1), 2.0, 0.000000000001): return 142
+    borrowed64.set(1, 9.0)             ` writes into raw64
+    if not near64(raw64[1], 9.0, 0.000000000001): return 143
+
     Tensor64 base64 = d64.tensor(5)
     for (int i = 0; i < 5; i++):
         base64.set(i, double(i))
