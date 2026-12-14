@@ -7,6 +7,8 @@
 
 import ijr::kernel
 import ijr::ipynb
+import ijr::ansi
+import ijr::base64
 
 include <cstdio>
 include <cstdlib>
@@ -114,6 +116,20 @@ $QML func Env(str(name)) -> str:
     if v == nullptr:
         return ""
     return str(v)
+
+` Write a base64 PNG to a temp file and return its path ("" on failure).
+` The Qt UI shows image outputs and markdown attachments with it.
+$QML func SavePng(str(payload), str(name)) -> str:
+    str dir = TempDir()
+    std::filesystem::create_directories(dir)
+    str path = dir + "/" + name + ".png"
+    str bytes = b64decode(payload)
+    FILE* f = fopen(path.c_str(), "wb")
+    if f == nullptr:
+        return ""
+    fwrite(bytes.c_str(), 1, bytes.size(), f)
+    fclose(f)
+    return path
 
 ` ---------------- legacy notebook cells ----------------
 ` Old notebook files had no cell kinds: a cell could be a whole program

@@ -24,14 +24,24 @@ Window {
     property color line: "#232838"
     property string notebookPath: "notebook.ijrnb"
 
-    function addCell(code, kind, note, output, exec) {
+    function addCell(code, kind, note, output, exec, images) {
         cells.append({
             "code": code,
             "output": output ? output : "",
             "kind": kind ? kind : "main",
             "note": note ? note : "",
-            "exec": exec ? exec : 0
+            "exec": exec ? exec : 0,
+            "images": images ? images.join("\n") : ""
         })
+    }
+
+    // Save a base64 image next to the notebook and return an Image source.
+    function pngSource(cellIndex, imgIndex, entry) {
+        var tab = entry.indexOf("\t")
+        var name = entry.substring(0, tab).replace(/[^A-Za-z0-9_.-]/g, "_")
+        var data = entry.substring(tab + 1)
+        var path = ijr.SavePng(data, "cell" + cellIndex + "-" + imgIndex + "-" + name)
+        return path.length > 0 ? "file://" + path : ""
     }
 
     function runCell(i) {
@@ -39,6 +49,7 @@ Window {
         var cell = cells.get(i)
         if (cell.kind === "markdown") return
         var out = ijr.RunCellAs(cell.code, cell.kind)
+        cells.setProperty(i, "images", "")
         cells.setProperty(i, "output", out)
         var m = /^\[(\d+)\]/.exec(out)
         if (m) cells.setProperty(i, "exec", parseInt(m[1]))
@@ -48,6 +59,7 @@ Window {
         if (i < 0 || i >= cells.count) return
         var cell = cells.get(i)
         if (cell.kind === "markdown") return
+        cells.setProperty(i, "images", "")
         cells.setProperty(i, "output", ijr.CheckCellAs(cell.code, cell.kind))
     }
 
@@ -56,7 +68,8 @@ Window {
     }
 
     // Notebook file: "---cell--- <kind>[ exec=N]" then the code, optionally
-    // followed by "---out--- <JSON string>" (the saved kernel output).
+    // followed by "---out--- <JSON string>", "---img--- <base64>" (output
+    // image) and "---att--- {name,data}" (markdown attachment) lines.
     function serialize() {
         var parts = []
         for (var i = 0; i < cells.count; i++) {
@@ -65,6 +78,15 @@ Window {
             if (c.exec > 0) head += " exec=" + c.exec
             var block = head + "\n" + c.code
             if (c.output.length > 0) block += "\n---out--- " + JSON.stringify(c.output)
+            var imgs = c.images.length > 0 ? c.images.split("\n") : []
+            for (var k = 0; k < imgs.length; k++) {
+                var entry = imgs[k]
+                var tab = entry.indexOf("\t")
+                var name = entry.substring(0, tab)
+                var data = entry.substring(tab + 1)
+                if (name.length === 0) block += "\n---img--- " + data
+                else block += "\n---att--- " + JSON.stringify({ "name": name, "data": data })
+            }
             parts.push(block)
         }
         return parts.join("\n")
@@ -78,11 +100,12 @@ Window {
         var code = []
         var output = ""
         var exec = 0
+        var images = []
         var started = false
         for (var i = 0; i < lines.length; i++) {
             var ln = lines[i]
             if (ln.indexOf("---cell---") === 0) {
-                if (started) addLegacyCell(code.join("\n"), kind, legacy, output, exec)
+                if (started) addLegacyCell(code.join("\n"), kind, legacy, output, exec, images)
                 var rest = ln.substring(10).trim()
                 var parts = rest.length > 0 ? rest.split(" ") : []
                 legacy = (parts.length === 0)   // old separator: no cell kind at all
@@ -93,23 +116,31 @@ Window {
                 }
                 code = []
                 output = ""
+                images = []
                 started = true
             } else if (started && ln.indexOf("---out--- ") === 0) {
                 try { output = JSON.parse(ln.substring(10)) } catch (e) { code.push(ln) }
+            } else if (started && ln.indexOf("---img--- ") === 0) {
+                images.push("\t" + ln.substring(10))
+            } else if (started && ln.indexOf("---att--- ") === 0) {
+                try {
+                    var att = JSON.parse(ln.substring(10))
+                    images.push((att.name || "") + "\t" + (att.data || ""))
+                } catch (e) { code.push(ln) }
             } else {
                 if (!started) started = true   // legacy file: no kind markers
                 code.push(ln)
             }
         }
-        if (started) addLegacyCell(code.join("\n"), kind, legacy, output, exec)
+        if (started) addLegacyCell(code.join("\n"), kind, legacy, output, exec, images)
         if (cells.count === 0) addCell("", "main")
     }
 
     // Old notebooks can hold a whole program with its own main(): keep it as
     // a Normal cell and warn instead of silently doing nothing on Run.
-    function addLegacyCell(code, kind, legacy, output, exec) {
-        if (legacy) addCell(code, "normal", ijr.LegacyNote(code), output, exec)
-        else addCell(code, kind, "", output, exec)
+    function addLegacyCell(code, kind, legacy, output, exec, images) {
+        if (legacy) addCell(code, "normal", ijr.LegacyNote(code), output, exec, images)
+        else addCell(code, kind, "", output, exec, images)
     }
 
     ListModel {
@@ -244,6 +275,8 @@ Window {
                 border.width: 1
                 border.color: model.kind === "main" ? root.accent
                             : (model.kind === "markdown" ? root.amber : root.accent2)
+                property int cellIndex: index
+                property string cellImages: model.images
 
                 ColumnLayout {
                     id: cellColumn
@@ -328,7 +361,8 @@ Window {
                             id: preview
                             anchors.fill: parent
                             anchors.margins: 8
-                            text: model.code
+                            // attachment: images are shown below the preview
+                            text: model.code.replace(/!\[([^\]]*)\]\(attachment:[^)]*\)/g, "")
                             textFormat: Text.MarkdownText
                             color: "#f0e6c8"
                             font.pixelSize: 14
@@ -339,21 +373,36 @@ Window {
                     Rectangle {
                         visible: model.kind !== "markdown" && model.output.length > 0
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.max(28, Math.min(240, outText.contentHeight + 16))
+                        Layout.preferredHeight: Math.max(28, Math.min(240, outText.implicitHeight + 16))
                         radius: 6
                         color: "#0a0d13"
                         border.width: 1
                         border.color: "#1c2230"
-                        TextEdit {
+                        Text {
                             id: outText
                             anchors.fill: parent
                             anchors.margins: 8
-                            readOnly: true
-                            text: model.output
+                            // ANSI escapes become rich text colors; everything
+                            // else is HTML-escaped by AnsiHtml.
+                            text: ijr.AnsiHtml(model.output)
+                            textFormat: Text.RichText
                             color: model.output.indexOf("error") >= 0 ? "#ff9c9c" : "#cfe9da"
                             font.family: "monospace"
                             font.pixelSize: 12
-                            wrapMode: TextEdit.Wrap
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    // Image outputs (and markdown attachments): each entry is
+                    // "<name>\t<base64 png>" and is written to a temp file.
+                    Repeater {
+                        model: cellImages.length > 0 ? cellImages.split("\n") : []
+                        Image {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: Math.min(320, implicitHeight)
+                            fillMode: Image.PreserveAspectFit
+                            horizontalAlignment: Image.AlignLeft
+                            source: root.pngSource(cellIndex, index, modelData)
                         }
                     }
                 }

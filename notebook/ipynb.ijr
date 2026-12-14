@@ -6,22 +6,27 @@
 `                             (a code cell without the tag imports as normal)
 `   markdown  <-> markdown cell
 `
-` Code outputs are flattened to one text blob and execution counts are kept,
-` so they round-trip: on import every stream / result / error output is joined
-` into the cell's output text, and on export the blob is written back as one
-` stdout stream output with the cell's execution_count.
+` Code outputs are flattened to one text blob, image/png outputs are kept as
+` images, and execution counts are kept, so they round-trip: on import every
+` stream / result / error output is joined into the cell's output text, and on
+` export the blob is written back as one stdout stream output with the cell's
+` execution_count. display_data / execute_result entries that carry image/png
+` become images instead of text, and markdown attachments are kept too.
 `
 ` Our cell text format stores them on extra lines:
 `
 `   ---cell--- main exec=3
 `   <code>
 `   ---out--- "the output, JSON-escaped"
+`   ---img--- <base64 png>
+`   ---att--- {"name": "pic.png", "data": "<base64 png>"}
 `   ---cell--- markdown
 `   <markdown>
 `
-` exec= and ---out--- are only written when there is something to keep.
-` `source` is accepted as a string or as Jupyter's array of lines (nbformat 3
-` code cells use `input` instead), and written as an array of lines.
+` exec=, ---out---, ---img--- and ---att--- are only written when there is
+` something to keep. `source` is accepted as a string or as Jupyter's array of
+` lines (nbformat 3 code cells use `input` instead), and written as an array of
+` lines.
 `
 ` Markdown cells are plain text in the model; the UI renders the preview (the
 ` conversion itself does not interpret markdown).
@@ -29,12 +34,18 @@
 import ijr::json
 import ijr::kernel
 
+` One image kept from a Jupyter output or a markdown attachment.
+class NbImage():
+    Public str name = ""    ` attachment name, "" for an output image
+    Public str payload = ""    ` base64 payload (image/png)
+
 ` One cell of our own notebook format (---cell--- <kind> blocks).
 class NbCell():
     Public str kind = "normal"
     Public str code = ""
     Public str output = ""
     Public int exec = 0
+    Public array[NbImage] images
 
 func TrimSpace(str(s)) -> str:
     int b = 0
@@ -114,6 +125,29 @@ func ParseNotebookCells(str(text)) -> array[NbCell]:
                     cur.code = cur.code + "\n"
                 cur.code = cur.code + line
                 any = true
+        else if started and line.find("---img--- ") == 0:
+            str b64 = TrimSpace(line.substr(10, line.size() - 10))
+            if b64 != "":
+                NbImage im
+                im.payload = b64
+                cur.images.push_back(im)
+            else:
+                if any:
+                    cur.code = cur.code + "\n"
+                cur.code = cur.code + line
+                any = true
+        else if started and line.find("---att--- ") == 0:
+            JsonResult attr = json_loads(line.substr(10, line.size() - 10))
+            if attr.ok and attr.value.kind == 6:
+                NbImage im
+                im.name = json_get(attr.value, "name").text
+                im.payload = json_get(attr.value, "data").text
+                cur.images.push_back(im)
+            else:
+                if any:
+                    cur.code = cur.code + "\n"
+                cur.code = cur.code + line
+                any = true
         else:
             if not started:
                 started = true     ` legacy file: first cell has no marker
@@ -139,6 +173,14 @@ func CellsToNotebook(array[NbCell](cells)) -> str:
         r = r + "\n" + cells[i].code
         if cells[i].output != "":
             r = r + "\n---out--- " + json_escape(cells[i].output)
+        for im in cells[i].images:
+            if im.name == "":
+                r = r + "\n---img--- " + im.payload
+            else:
+                JsonValue att = json_object()
+                json_put(att, "name", json_string(im.name))
+                json_put(att, "data", json_string(im.payload))
+                r = r + "\n---att--- " + json_dumps(att)
     return r
 
 ` Does this text look like JSON (i.e. possibly a .ipynb)?
@@ -201,15 +243,53 @@ func IpynbCellOutput(JsonValue(cell), bool(v3)) -> str:
         else if t == "execute_result" or t == "display_data":
             JsonValue payload = json_get(o, "data")
             if payload.kind == 6:
-                res = res + IpynbSourceText(json_get(payload, "text/plain"))
+                ` image/png entries are kept as images, not flattened to text
+                if json_get(payload, "image/png").kind == 0:
+                    res = res + IpynbSourceText(json_get(payload, "text/plain"))
         else if t == "pyout":
-            res = res + IpynbSourceText(json_get(o, "text"))
+            if json_get(o, "png").kind == 0:
+                res = res + IpynbSourceText(json_get(o, "text"))
         else if t == "error" or t == "pyerr":
             str en = json_get(o, "ename").text
             str ev = json_get(o, "evalue").text
             if en != "" or ev != "":
                 res = res + en + ": " + ev + "\n"
     return res
+
+` Push one image when the JSON payload actually holds image data.
+func PushImage(ref array[NbImage](imgs), str(name), JsonValue(payload)) -> nothing:
+    str text = IpynbSourceText(payload)
+    if text == "":
+        return
+    NbImage im
+    im.name = name
+    im.payload = text
+    imgs.push_back(im)
+
+` The image/png entries of a cell's outputs plus its markdown attachments.
+func IpynbCellImages(JsonValue(cell)) -> array[NbImage]:
+    array[NbImage] imgs
+    JsonValue outputs = json_get(cell, "outputs")
+    if outputs.kind == 5:
+        for o in outputs.items:
+            if o.kind != 6:
+                continue
+            JsonValue ot = json_get(o, "output_type")
+            str t = ot.kind == 4 ? ot.text : ""
+            if t == "execute_result" or t == "display_data":
+                JsonValue payload = json_get(o, "data")
+                if payload.kind == 6:
+                    PushImage(imgs, "", json_get(payload, "image/png"))
+            else if t == "pyout":
+                PushImage(imgs, "", json_get(o, "png"))
+    ` markdown attachments: {"name.png": {"image/png": "<base64>"}}
+    JsonValue atts = json_get(cell, "attachments")
+    if atts.kind == 6:
+        for (int i = 0; i < atts.keys.size(); i++):
+            JsonValue holder = atts.items[i]
+            if holder.kind == 6:
+                PushImage(imgs, atts.keys[i], json_get(holder, "image/png"))
+    return imgs
 
 ` Execution count: v4 `execution_count`, v3 `prompt_number`.
 func IpynbCellExec(JsonValue(cell), bool(v3)) -> int:
@@ -257,6 +337,7 @@ $QML func IpynbToNotebook(str(jtext)) -> str:
         NbCell c
         c.kind = kind
         c.code = IpynbCellSource(cell, v3)
+        c.images = IpynbCellImages(cell)
         if kind != "markdown":
             c.output = IpynbCellOutput(cell, v3)
             c.exec = IpynbCellExec(cell, v3)
@@ -274,6 +355,15 @@ $QML func NotebookToIpynb(str(text)) -> str:
         if c.kind == "markdown":
             json_put(cell, "cell_type", json_string("markdown"))
             json_put(cell, "metadata", json_object())
+            JsonValue atts = json_object()
+            for im in c.images:
+                if im.name == "":
+                    continue
+                JsonValue holder = json_object()
+                json_put(holder, "image/png", json_string(im.payload))
+                json_put(atts, im.name, holder)
+            if atts.keys.size() > 0:
+                json_put(cell, "attachments", atts)
         else:
             json_put(cell, "cell_type", json_string("code"))
             if c.exec > 0:
@@ -290,6 +380,16 @@ $QML func NotebookToIpynb(str(text)) -> str:
                 json_put(stream, "output_type", json_string("stream"))
                 json_put(stream, "text", IpynbSourceLines(c.output))
                 outputs.push_back(stream)
+            for im in c.images:
+                if im.name != "":
+                    continue
+                JsonValue imgOut = json_object()
+                json_put(imgOut, "output_type", json_string("display_data"))
+                JsonValue payload = json_object()
+                json_put(payload, "image/png", json_string(im.payload))
+                json_put(imgOut, "data", payload)
+                json_put(imgOut, "metadata", json_object())
+                outputs.push_back(imgOut)
             json_put(cell, "outputs", json_array(outputs))
         json_put(cell, "source", IpynbSourceLines(c.code))
         jcells.push_back(cell)

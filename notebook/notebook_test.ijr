@@ -11,7 +11,7 @@ func Fail(int(code), str(what), str(got)) -> int:
     return code
 
 ` What an .ipynb holds, independent of formatting: cell type, our kind,
-` execution count, output text and the joined source of every cell.
+` execution count, output text, images/attachments and the joined source.
 func IpynbFingerprint(str(jtext)) -> str:
     JsonResult r = json_loads(jtext)
     if not r.ok:
@@ -29,7 +29,11 @@ func IpynbFingerprint(str(jtext)) -> str:
                 kind = k.text
         if ct == "markdown":
             kind = "markdown"
-        fp = fp + ct + ":" + kind + ":" + std::to_string(IpynbCellExec(cell, false)) + ":" + IpynbCellOutput(cell, false) + ":" + IpynbSourceText(json_get(cell, "source")) + "\n----\n"
+        str imgs = ""
+        array[NbImage] list = IpynbCellImages(cell)
+        for im in list:
+            imgs = imgs + im.name + "=" + im.payload + ";"
+        fp = fp + ct + ":" + kind + ":" + std::to_string(IpynbCellExec(cell, false)) + ":" + IpynbCellOutput(cell, false) + ":" + imgs + ":" + IpynbSourceText(json_get(cell, "source")) + "\n----\n"
     return fp
 
 func main() -> int:
@@ -153,10 +157,13 @@ func main() -> int:
         return Fail(26, "modern cell has no legacy note", modern)
 
     ` --- .ipynb import/export (nbformat 4) ---
+    ` A 1x1 PNG, used as an image output and as a markdown attachment.
+    str png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
     str nb = "{\"cells\": ["
-    nb = nb + "{\"cell_type\": \"markdown\", \"metadata\": {}, \"source\": [\"# Demo\\n\", \"Some *text*\"]}, "
+    nb = nb + "{\"cell_type\": \"markdown\", \"metadata\": {}, \"attachments\": {\"pic.png\": {\"image/png\": \"" + png + "\"}}, \"source\": [\"# Demo\\n\", \"![pic](attachment:pic.png)\"]}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 3, \"metadata\": {\"ijr_kind\": \"main\"}, \"outputs\": [{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"9\\n\"]}], \"source\": \"x : int = 9\\nprintl(x)\"}, "
-    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": null, \"metadata\": {}, \"outputs\": [{\"output_type\": \"execute_result\", \"data\": {\"text/plain\": [\"42\"]}, \"execution_count\": null}], \"source\": \"6 * 7\"}"
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": null, \"metadata\": {}, \"outputs\": [{\"output_type\": \"execute_result\", \"data\": {\"text/plain\": [\"42\"]}, \"execution_count\": null}], \"source\": \"6 * 7\"}, "
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 4, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"image/png\": \"" + png + "\", \"text/plain\": [\"<Figure>\"], \"image/svg+xml\": \"<svg/>\"}, \"metadata\": {}}], \"source\": \"plot()\"}"
     nb = nb + "], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}"
     if not IsIpynbText(nb):
         return Fail(30, "ipynb text is detected", nb)
@@ -165,17 +172,25 @@ func main() -> int:
     str ours = IpynbToNotebook(nb)
     if not Has(ours, "---cell--- markdown") or not Has(ours, "---cell--- main") or not Has(ours, "---cell--- normal"):
         return Fail(32, "ipynb cell kinds", ours)
-    if not Has(ours, "class A():") and not Has(ours, "6 * 7"):
+    if not Has(ours, "6 * 7"):
         return Fail(33, "ipynb cell source", ours)
     if not Has(ours, "# Demo"):
         return Fail(45, "ipynb markdown source", ours)
     if not Has(ours, "exec=3") or not Has(ours, "---out--- \"9\\n\""):
         return Fail(46, "ipynb output + execution count", ours)
+    if not Has(ours, "42"):
+        return Fail(48, "text/plain output is kept when there is no image", ours)
+    if Has(ours, "<Figure>"):
+        return Fail(49, "image output is not flattened to text", ours)
+    if not Has(ours, "---img--- " + png):
+        return Fail(50, "image output is kept", ours)
+    if not Has(ours, "---att--- {\"name\": \"pic.png\""):
+        return Fail(51, "markdown attachment is kept", ours)
     str ipynbBack = NotebookToIpynb(ours)
     if IpynbFingerprint(nb) != IpynbFingerprint(ipynbBack):
         return Fail(34, "ipynb roundtrip", ipynbBack)
-    if not Has(ipynbBack, "stream"):
-        return Fail(47, "output exported as a stream", ipynbBack)
+    if not Has(ipynbBack, "stream") or not Has(ipynbBack, "image/png"):
+        return Fail(47, "outputs exported as stream + display_data", ipynbBack)
     if IpynbToNotebook("not json") != "":
         return Fail(35, "invalid ipynb is rejected", IpynbToNotebook("not json"))
     ` file path: save as .ipynb, open it again
@@ -191,6 +206,33 @@ func main() -> int:
     str manualBack = IpynbToNotebook(NotebookToIpynb(manual))
     if manualBack != manual:
         return Fail(40, "output + exec text roundtrip", manualBack)
+
+    ` --- ANSI escape sequences in stream text ---
+    str esc = " "
+    esc[0] = 27
+    str ansi = esc + "[31mred" + esc + "[0m plain " + esc + "[1;32mbold green" + esc + "[0m"
+    str plain = StripAnsi(ansi)
+    if plain != "red plain bold green":
+        return Fail(52, "ansi sequences are stripped", plain)
+    str html = AnsiHtml(ansi)
+    if not Has(html, "#ff5c5c") or not Has(html, "#3ddc97") or not Has(html, "<b>"):
+        return Fail(53, "ansi colors are rendered", html)
+    if Has(html, esc):
+        return Fail(54, "ansi escapes removed from rich text", html)
+    str html2 = AnsiHtml(esc + "[38;5;196mx" + esc + "[38;2;1;2;3my")
+    if not Has(html2, "#ff0000"):
+        return Fail(55, "ansi 256 color", html2)
+    if not Has(html2, "#010203"):
+        return Fail(56, "ansi truecolor", html2)
+    if AnsiHtml("<b>") != "&lt;b&gt;":
+        return Fail(57, "ansi html escapes plain text", AnsiHtml("<b>"))
+
+    ` --- image data written for the UI (base64 -> png file) ---
+    str pngPath = SavePng(png, "unit-test")
+    if pngPath == "" or not Exists(pngPath):
+        return Fail(58, "SavePng writes the image file", pngPath)
+    if std::filesystem::file_size(pngPath) == 0:
+        return Fail(59, "SavePng decodes base64", pngPath)
 
     ` --- nbformat 3 (worksheets) import ---
     str nb3 = "{\"nbformat\": 3, \"nbformat_minor\": 0, \"worksheets\": [{\"cells\": ["
