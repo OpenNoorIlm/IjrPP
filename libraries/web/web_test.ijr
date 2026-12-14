@@ -16,6 +16,28 @@ func HandleEcho(HttpRequest(req)) -> HttpResponse:
 func HandlePing(HttpRequest(req)) -> HttpResponse:
     return web_text("pong")
 
+func HandleChunked(HttpRequest(req)) -> HttpResponse:
+    return web_chunked(web_text("chunked body"))
+
+` WebSocket echo: text/binary get an "echo:" prefix, ping gets a pong.
+func WsEcho(WebSocket*(ws), HttpRequest(req)) -> nothing:
+    while ws->open:
+        WebSocketFrame f = web_ws_read(ws)
+        if f.opcode < 0: break
+        if f.opcode == WebSocketFrame::OP_CLOSE:
+            web_ws_close(ws, 1000)
+            break
+        else if f.opcode == WebSocketFrame::OP_PING:
+            web_ws_send(ws, WebSocketFrame::OP_PONG, f.payload)
+        else:
+            web_ws_send(ws, f.opcode, "echo:" + f.payload)
+
+` Wall-clock milliseconds (for the concurrency timing check).
+func NowMs() -> long:
+    timeval tv
+    gettimeofday(&tv, null)
+    return tv.tv_sec * 1000 + tv.tv_usec / 1000
+
 ` Pre-handler: 401 for /admin, status 0 (continue) everywhere else.
 func GuardAdmin(HttpRequest(req)) -> HttpResponse:
     if web_starts_with(req.path, "/admin"):
@@ -81,6 +103,73 @@ func HttpGet(int(port), str(path)) -> str:
     str resp = ReadAll(fd)
     close(fd)
     return resp
+
+` Minimal h2c client: preface + SETTINGS, then GET /, POST /echo and a 404.
+` Returns 0, or the code of the failing step.
+func H2Client(int(port)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 160
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    web_send(fd, web_h2_frame(4, 0, 0, ""))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4 or (f1.flags & 1) != 0: return 161
+    if f2.type != 4 or (f2.flags & 1) == 0: return 162
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+
+    str reqblk = web_hpack_indexed(2) + web_hpack_indexed(4) + web_hpack_indexed(6) + web_hpack_literal(1, "127.0.0.1")
+    web_send(fd, web_h2_frame(1, 5, 1, reqblk))
+    str hb = ""
+    str bb = ""
+    int done = 0
+    while done == 0:
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 163
+        if f.type == 1:
+            hb = hb + f.payload
+            if (f.flags & 1) != 0: done = 1
+        else if f.type == 0:
+            bb = bb + f.payload
+            if (f.flags & 1) != 0: done = 1
+    array[str] hn4
+    array[str] hv4
+    if not web_hpack_fields(hb, hn4, hv4): return 164
+    if hn4[0] != ":status" or hv4[0] != "200": return 165
+    if bb != "home": return 166
+
+    str pblk = web_hpack_indexed(3) + web_hpack_literal(4, "/echo") + web_hpack_indexed(6) + web_hpack_literal(1, "127.0.0.1")
+    web_send(fd, web_h2_frame(1, 4, 3, pblk))
+    web_send(fd, web_h2_frame(0, 1, 3, "abc"))
+    str bb2 = ""
+    done = 0
+    while done == 0:
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 167
+        if f.type == 0:
+            bb2 = bb2 + f.payload
+            if (f.flags & 1) != 0: done = 1
+        else if f.type == 1 and (f.flags & 1) != 0:
+            done = 1
+    if bb2 != "echo:abc": return 168
+
+    str nblk = web_hpack_indexed(2) + web_hpack_literal(4, "/nope") + web_hpack_indexed(6)
+    web_send(fd, web_h2_frame(1, 5, 5, nblk))
+    str nb = ""
+    done = 0
+    while done == 0:
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 169
+        if f.type == 1:
+            nb = nb + f.payload
+            if (f.flags & 1) != 0: done = 1
+        else if f.type == 0 and (f.flags & 1) != 0:
+            done = 1
+    array[str] hn5
+    array[str] hv5
+    if not web_hpack_fields(nb, hn5, hv5): return 170
+    if hv5[0] != "404": return 171
+    close(fd)
+    return 0
 
 func main() -> int:
     ` ---- request parsing from a raw string ----
@@ -228,6 +317,82 @@ func main() -> int:
     HttpResponse rgp = web_dispatch(guarded, gp)
     if rgp.status != 200 or rgp.body != "home": return 87
 
+    ` ---- WebSocket: accept key, handshake, frames ----
+    if web_ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==") != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=": return 110
+    HttpRequest up = web_parse_request("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    if not web_is_websocket(up): return 111
+    str hs = web_ws_handshake(up)
+    if not web_starts_with(hs, "HTTP/1.1 101 Switching Protocols"): return 112
+    if web_find(hs, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") < 0: return 113
+    HttpRequest upv = web_parse_request("GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: x\r\nSec-WebSocket-Version: 8\r\n\r\n")
+    if not web_starts_with(web_ws_handshake(upv), "HTTP/1.1 426"): return 114
+    if web_ws_handshake(web_parse_request("GET / HTTP/1.1\r\n\r\n")).size() != 0: return 115
+
+    str frame = web_ws_frame(WebSocketFrame::OP_TEXT, "hello")
+    WebSocketFrame pf = web_ws_parse(frame)
+    if pf.opcode != 1 or pf.payload != "hello" or not pf.fin or pf.masked: return 116
+    str masked = web_ws_client_frame(WebSocketFrame::OP_TEXT, "hi", "abcd")
+    WebSocketFrame pm = web_ws_parse(masked)
+    if pm.payload != "hi" or not pm.masked: return 117
+    if web_ws_frame_len(frame.substr(0, 4)) != -1: return 118
+    str big = ""
+    for (int i = 0; i < 130; i++):
+        big = big + "x"
+    str bframe = web_ws_frame(WebSocketFrame::OP_BINARY, big)
+    WebSocketFrame pb = web_ws_parse(bframe)
+    if pb.payload != big or pb.opcode != 2: return 119
+
+    ` ---- chunked response writer ----
+    if web_chunk("abc") != "3\r\nabc\r\n": return 120
+    if web_chunk("") != "": return 121
+    if web_chunk_end() != "0\r\n\r\n": return 122
+    HttpResponse ck = web_chunked(web_text("hello"))
+    str ckf = web_format_response(ck)
+    if web_find(ckf, "Transfer-Encoding: chunked") < 0: return 123
+    if web_find(ckf, "Content-Length") >= 0: return 124
+    if not web_ends_with(ckf, "5\r\nhello\r\n0\r\n\r\n"): return 125
+    str ckh = web_format_head(ck)
+    if web_find(ckh, "Transfer-Encoding: chunked") < 0: return 126
+    if not web_ends_with(ckh, "\r\n\r\n"): return 127
+
+    ` ---- HPACK and HTTP/2 framing ----
+    array[str] hn
+    array[str] hv
+    str blk = web_hpack_literal(31, "text/html") + web_hpack_indexed(2)
+    if not web_hpack_fields(blk, hn, hv): return 140
+    if hn.size() != 2 or hn[0] != "content-type" or hv[0] != "text/html": return 141
+    if hn[1] != ":method" or hv[1] != "GET": return 142
+    if web_hpack_name_index("Host") != 38: return 143
+    if web_hpack_status_index(404) != 13: return 144
+    str longv = ""
+    for (int i = 0; i < 200; i++):
+        longv = longv + "y"
+    array[str] hn2
+    array[str] hv2
+    if not web_hpack_fields(web_hpack_literal(31, longv), hn2, hv2): return 145
+    if hv2[0] != longv: return 146
+    array[str] hn3
+    array[str] hv3
+    if web_hpack_fields(web_byte_str(0) + web_byte_str(131) + "abc", hn3, hv3): return 147
+    str fr = web_h2_frame(1, 5, 3, "xyz")
+    Http2Frame pf2 = web_h2_parse(fr)
+    if pf2.type != 1 or pf2.flags != 5 or pf2.stream != 3 or pf2.payload != "xyz": return 148
+    if web_h2_frame_len(fr.substr(0, 5)) != -1: return 149
+    HttpRequest hreq
+    hreq.version = "HTTP/2.0"
+    str rblk = web_hpack_indexed(2) + web_hpack_indexed(4) + web_hpack_indexed(6) + web_hpack_literal(1, "example")
+    if not web_hpack_decode(rblk, hreq): return 150
+    if hreq.method != "GET" or hreq.path != "/": return 151
+    if web_header(hreq, "Host") != "example": return 152
+    HttpResponse h2r = web_text("hi")
+    web_header_set(h2r, "Content-Length", "2")
+    str h2blk = web_hpack_encode_response(h2r)
+    array[str] rn
+    array[str] rv
+    if not web_hpack_fields(h2blk, rn, rv): return 153
+    if rn[0] != ":status" or rv[0] != "200": return 154
+    if rn[1] != "content-type" or rv[1] != "text/plain; charset=utf-8": return 155
+
     ` ---- end to end 1: one request, real socket ----
     Server srv
     int bound = -1
@@ -262,6 +427,8 @@ func main() -> int:
     web_route(srv2.router, "GET", "/", HandleHome)
     web_route(srv2.router, "GET", "/user/:id", HandleUser)
     web_route(srv2.router, "POST", "/echo", HandleEcho)
+    web_route(srv2.router, "GET", "/chunked", HandleChunked)
+    web_ws_route(srv2.router, "/ws", WsEcho)
     $thread srv_thread = web_run(&srv2)
 
     ` two requests over one keep-alive connection
@@ -288,6 +455,25 @@ func main() -> int:
     web_send(fd4, "POST /echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nwiki\r\n5\r\npedia\r\n0\r\n\r\n")
     str c = ReadAll(fd4)
 
+    ` chunked response body
+    int fd5 = Connect(srv2.port)
+    web_send(fd5, "GET /chunked HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    str cr = ReadAll(fd5)
+
+    ` WebSocket: handshake, masked text frame, echo, close
+    int wfd = Connect(srv2.port)
+    web_send(wfd, "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    str wp = ""
+    str whs = ReadResponse(wfd, wp)
+    WebSocket ws
+    ws.fd = wfd
+    ws.open = true
+    ws.pending = wp
+    web_send(wfd, web_ws_client_frame(WebSocketFrame::OP_TEXT, "hi", "abcd"))
+    WebSocketFrame wf = web_ws_read(&ws)
+    web_send(wfd, web_ws_client_frame(WebSocketFrame::OP_CLOSE, web_byte_str(3) + web_byte_str(232), "abcd"))
+    close(wfd)
+
     ` stalled client: the 300 ms recv timeout must unblock the accept loop
     int stalled = Connect(srv2.port)
     str z = HttpGet(srv2.port, "/")
@@ -306,6 +492,61 @@ func main() -> int:
     if web_find(o, "Allow:") < 0: return 98
     if web_find(c, "echo:wikipedia") < 0: return 99
     if web_find(z, "home") < 0: return 100
+    if web_find(cr, "Transfer-Encoding: chunked") < 0: return 101
+    if web_find(cr, "c\r\nchunked body\r\n0\r\n\r\n") < 0: return 102
+    if web_find(cr, "Content-Length") >= 0: return 103
+    if not web_starts_with(whs, "HTTP/1.1 101 Switching Protocols"): return 104
+    if web_find(whs, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") < 0: return 105
+    if wf.opcode != WebSocketFrame::OP_TEXT or wf.payload != "echo:hi": return 106
+
+    ` ---- end to end 3: worker threads keep a stalled client from
+    ` monopolizing the accept loop ----
+    Server srv3
+    int bound3 = -1
+    for (int p = 8170; p < 8200; p++):
+        srv3.port = p
+        if web_bind(&srv3) == 0:
+            bound3 = p
+            break
+    if bound3 < 0: return 110
+    srv3.workers = 3
+    srv3.timeout_ms = 2000
+    web_route(srv3.router, "GET", "/", HandleHome)
+    $thread conc_thread = web_run(&srv3)
+    usleep(100000)          ` let the three workers reach accept()
+    int st1 = Connect(srv3.port)
+    int st2 = Connect(srv3.port)
+    long t0 = NowMs()
+    str slow = HttpGet(srv3.port, "/")
+    long elapsed = NowMs() - t0
+    close(st1)
+    close(st2)
+    web_stop(&srv3)
+    $join conc_thread
+    if web_find(slow, "home") < 0: return 111
+    if elapsed >= 1000: return 112
+    if srv3.requests < 1: return 113
+
+    ` ---- end to end 4: h2c prior knowledge ----
+    Server h2srv
+    int bound4 = -1
+    for (int p = 8200; p < 8230; p++):
+        h2srv.port = p
+        if web_bind(&h2srv) == 0:
+            bound4 = p
+            break
+    if bound4 < 0: return 160
+    h2srv.h2 = true
+    h2srv.timeout_ms = 500
+    web_route(h2srv.router, "GET", "/", HandleHome)
+    web_route(h2srv.router, "GET", "/user/:id", HandleUser)
+    web_route(h2srv.router, "POST", "/echo", HandleEcho)
+    $thread h2_thread = web_run(&h2srv)
+    int h2res = H2Client(h2srv.port)
+    web_stop(&h2srv)
+    $join h2_thread
+    if h2res != 0: return h2res
+    if h2srv.requests < 3: return 172
 
     printl("web ok")
     return 0

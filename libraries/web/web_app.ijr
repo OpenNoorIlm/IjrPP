@@ -6,8 +6,13 @@
 `   curl http://127.0.0.1:8080/json
 `   curl http://127.0.0.1:8080/user/42
 `   curl -d 'hello' http://127.0.0.1:8080/echo
-`   curl -I http://127.0.0.1:8080/               ` HEAD: headers only
+`   curl -i http://127.0.0.1:8080/chunked      ` chunked response body
+`   curl -I http://127.0.0.1:8080/             ` HEAD: headers only
 `   curl -i -X OPTIONS http://127.0.0.1:8080/user/42
+` WebSocket: open a browser console on any page and run
+`   var ws = new WebSocket("ws://127.0.0.1:8080/ws");
+`   ws.onmessage = e => console.log(e.data);
+`   ws.send("hello");                          ` replies "echo:hello"
 import ijr::web
 
 ` Pre-handler (middleware): log every request, then continue.
@@ -29,21 +34,40 @@ func User(HttpRequest(req)) -> HttpResponse:
 func Echo(HttpRequest(req)) -> HttpResponse:
     return web_text("echo:" + req.body)
 
+func Chunked(HttpRequest(req)) -> HttpResponse:
+    return web_chunked(web_text("this body is sent with Transfer-Encoding: chunked"))
+
+` WebSocket echo: text/binary get an "echo:" prefix, ping gets a pong.
+func WsEcho(WebSocket*(ws), HttpRequest(req)) -> nothing:
+    while ws->open:
+        WebSocketFrame f = web_ws_read(ws)
+        if f.opcode < 0: break
+        if f.opcode == WebSocketFrame::OP_CLOSE:
+            web_ws_close(ws, 1000)
+            break
+        else if f.opcode == WebSocketFrame::OP_PING:
+            web_ws_send(ws, WebSocketFrame::OP_PONG, f.payload)
+        else:
+            web_ws_send(ws, f.opcode, "echo:" + f.payload)
+
 func main(args : array[str]) -> int:
     int port = 8080
     if args.size() > 0: port = web_to_int(args[0])
 
     Server srv
     srv.port = port
+    srv.workers = 2
     web_before(srv.router, LogRequest)
     web_route(srv.router, "GET", "/", Home)
     web_route(srv.router, "GET", "/json", Json)
     web_route(srv.router, "GET", "/user/:id", User)
     web_route(srv.router, "POST", "/echo", Echo)
+    web_route(srv.router, "GET", "/chunked", Chunked)
+    web_ws_route(srv.router, "/ws", WsEcho)
 
     if web_bind(&srv) != 0:
         printl("cannot bind ", srv.host, ":", srv.port)
         return 1
-    printl("listening on http://", srv.host, ":", srv.port)
+    printl("listening on http://", srv.host, ":", srv.port, " (", srv.workers, " workers)")
     web_run(&srv)
     return 0
