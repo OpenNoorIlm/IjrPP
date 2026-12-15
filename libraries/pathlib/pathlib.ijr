@@ -71,6 +71,8 @@ class Path():
         return r
 
     Public func name(child: self) -> str:
+        if self.path == ".":
+            return ""
         int i = self.path.rfind("/") + 1
         return self.path.substr(i)
 

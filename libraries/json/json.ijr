@@ -305,6 +305,19 @@ class JsonParser():
         else if c == "f" and self.src.substr(self.pos, 5) == "false":
             v.kind = 1
             self.pos += 5
+        else if c == "N" and self.src.substr(self.pos, 3) == "NaN":
+            ` Python's json also accepts these non-standard float tokens
+            v.kind = 3
+            v.text = "NaN"
+            self.pos += 3
+        else if c == "I" and self.src.substr(self.pos, 8) == "Infinity":
+            v.kind = 3
+            v.text = "Infinity"
+            self.pos += 8
+        else if c == "-" and self.src.substr(self.pos, 9) == "-Infinity":
+            v.kind = 3
+            v.text = "-Infinity"
+            self.pos += 9
         else:
             int start = self.pos
             str t = self.scan_number()
@@ -514,6 +527,8 @@ func json_as_float(JsonValue(v)) -> float:
     if v.kind != 3:
         return 0.0
     str t = v.text
+    if t == "NaN" or t == "Infinity" or t == "-Infinity":
+        return std::stod(t)
     float sign = 1.0
     int i = 0
     if t.substr(0, 1) == "-":

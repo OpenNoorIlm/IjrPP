@@ -52,6 +52,9 @@ func csv_quote(str(field), str(delimiter = ",")) -> str:
 
 ` Join fields into one CSV record, quoting where needed.
 func csv_join(array[str](fields), str(delimiter = ",")) -> str:
+    ` Python's writer quotes a lone empty field so it is not an empty record
+    if fields.size() == 1 and fields[0].size() == 0:
+        return "\"\""
     str r = ""
     for (int i = 0; i < fields.size(); i++):
         if i > 0: r = r + delimiter

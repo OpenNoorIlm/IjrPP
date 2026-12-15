@@ -16,5 +16,7 @@ func main() -> int:
     if csv_join(rows) != "\"x,y\",\"a\"\"b\",\"line\nbreak\"": return 7
     array[str] back = csv_parse(csv_join(rows))
     if back.size() != 3 or back[0] != "x,y" or back[1] != "a\"b" or back[2] != "line\nbreak": return 8
+    if csv_join([""]) != "\"\"": return 9
+    if csv_join(["", ""]) != ",": return 10
     printl("csv ok")
     return 0

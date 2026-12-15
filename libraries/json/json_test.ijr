@@ -101,5 +101,19 @@ func main() -> int:
     if not raw4.ok or raw4.value.text != "a" or raw4.end != 5: return 51
     JsonResult whole = json_loads(" 1 ")
     if not whole.ok or whole.end != 3: return 52
+
+    ` --- Python's non-standard NaN / Infinity tokens ---
+    JsonResult nanv = json_loads("NaN")
+    if not nanv.ok or nanv.value.text != "NaN": return 53
+    JsonResult infv = json_loads("Infinity")
+    if not infv.ok or infv.value.text != "Infinity": return 54
+    JsonResult ninf = json_loads("-Infinity")
+    if not ninf.ok or ninf.value.text != "-Infinity": return 55
+    if json_dumps(nanv.value) != "NaN": return 56
+    if json_dumps(infv.value) != "Infinity": return 57
+    if json_dumps(ninf.value) != "-Infinity": return 58
+    JsonResult mix = json_loads("[NaN, Infinity, -Infinity]")
+    if not mix.ok or mix.value.items.size() != 3: return 59
+    if not (json_as_float(infv.value) > 1000000000.0): return 60
     printl("json ok")
     return 0

@@ -50,5 +50,8 @@ func main() -> int:
     if anc.size() != 2 or anc[0].path != "/a" or anc[1].path != "/": return 42
     if not (pathlib_path("a/b") == pathlib_path("a/b")): return 43
     if pathlib_path("a/b") == pathlib_path("a/c"): return 44
+    if pathlib_path(".").name() != "": return 45
+    if pathlib_path(".").stem() != "": return 46
+    if pathlib_path("a").name() != "a": return 47
     printl("pathlib ok")
     return 0
