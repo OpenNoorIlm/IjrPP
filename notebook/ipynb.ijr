@@ -9,8 +9,9 @@
 ` A cell keeps an ORDERED list of output blocks (text and images interleaved),
 ` plus its execution count, so outputs round-trip as they were:
 `   - stream / error text and text/plain results become text blocks,
-`   - text/html, text/latex and application/json become text blocks with that
-`     mime (the UI renders html as rich text, the others as monospace),
+`   - text/html, text/markdown, text/latex and application/json become text
+`     blocks with that mime (the UI renders html and markdown as rich text,
+`     json pretty-printed and latex as monospace),
 `   - image/png, image/jpeg and image/svg+xml become image blocks (the mime is
 `     stored with the payload; png/jpeg are base64, svg is the XML text),
 `   - when an output has no supported mime it falls back to text/plain,
@@ -109,6 +110,18 @@ func IpynbMimeText(JsonValue(payload)) -> str:
     if payload.kind == 0:
         return ""
     return json_dumps(payload)
+
+` A mime payload as text, knowing the mime: application/json is any JSON value
+` (an array there is data, not Jupyter's array of source lines), so it keeps
+` its JSON text. Other mimes follow IpynbMimeText.
+func MimePayloadText(str(mime), JsonValue(payload)) -> str:
+    if mime == "application/json":
+        if payload.kind == 4:
+            return payload.text
+        if payload.kind == 0:
+            return ""
+        return json_dumps(payload)
+    return IpynbMimeText(payload)
 
 ` ---------------- our text format ----------------
 
@@ -298,13 +311,13 @@ func IsImageMime(str(mime)) -> bool:
     return mime == "image/png" or mime == "image/jpeg" or mime == "image/svg+xml"
 
 ` The first supported mime in a Jupyter data/metadata object, or "".
-` Display priority: images, then html, latex, json and plain text.
+` Display priority: images, then html, markdown, latex, json and plain text.
 func JsonRichMime(JsonValue(holder)) -> str:
     if holder.kind != 6:
         return ""
-    array[str] mimes = ["image/png", "image/jpeg", "image/svg+xml", "text/html", "text/latex", "application/json", "text/plain"]
+    array[str] mimes = ["image/png", "image/jpeg", "image/svg+xml", "text/html", "text/markdown", "text/latex", "application/json", "text/plain"]
     for m in mimes:
-        if IpynbMimeText(json_get(holder, m)) != "":
+        if MimePayloadText(m, json_get(holder, m)) != "":
             return m
     return ""
 
@@ -343,7 +356,7 @@ func PushRichBlock(ref array[NbBlock](blocks), JsonValue(payload)) -> nothing:
         NbBlock b
         b.kind = "text"
         b.mime = mime == "text/plain" ? "" : mime
-        b.payload = IpynbMimeText(json_get(payload, mime))
+        b.payload = MimePayloadText(mime, json_get(payload, mime))
         blocks.push_back(b)
 
 ` The ordered output blocks of a Jupyter cell.
@@ -388,7 +401,10 @@ func IpynbCellAttachments(JsonValue(cell)) -> array[NbAttachment]:
         NbAttachment im
         im.name = holder.keys[i]
         im.mime = mime
-        im.payload = IpynbMimeText(json_get(item, mime))
+        if IsImageMime(mime):
+            im.payload = IpynbSourceText(json_get(item, mime))
+        else:
+            im.payload = MimePayloadText(mime, json_get(item, mime))
         atts.push_back(im)
     return atts
 
@@ -473,14 +489,32 @@ $QML func NotebookToIpynb(str(text)) -> str:
                     json_put(stream, "output_type", json_string("stream"))
                     json_put(stream, "text", IpynbSourceLines(b.payload))
                     outputs.push_back(stream)
-                else:
+                else if b.kind == "text":
                     JsonValue richOut = json_object()
                     json_put(richOut, "output_type", json_string("display_data"))
                     JsonValue payload = json_object()
-                    json_put(payload, b.mime, json_string(b.payload))
+                    ` application/json is a JSON value, not a string of JSON
+                    bool typed = false
+                    if b.mime == "application/json":
+                        JsonResult jr = json_loads(b.payload)
+                        if jr.ok and jr.value.kind != 4 and jr.value.kind != 0:
+                            json_put(payload, b.mime, jr.value)
+                            typed = true
+                    if not typed:
+                        json_put(payload, b.mime, json_string(b.payload))
+                    ` Jupyter clients show text/plain when they know no better
+                    json_put(payload, "text/plain", json_string(b.payload))
                     json_put(richOut, "data", payload)
                     json_put(richOut, "metadata", json_object())
                     outputs.push_back(richOut)
+                else:
+                    JsonValue imgOut = json_object()
+                    json_put(imgOut, "output_type", json_string("display_data"))
+                    JsonValue imgPayload = json_object()
+                    json_put(imgPayload, b.mime, json_string(b.payload))
+                    json_put(imgOut, "data", imgPayload)
+                    json_put(imgOut, "metadata", json_object())
+                    outputs.push_back(imgOut)
             json_put(cell, "outputs", json_array(outputs))
         json_put(cell, "source", IpynbSourceLines(c.code))
         jcells.push_back(cell)

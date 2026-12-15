@@ -168,7 +168,7 @@ func main() -> int:
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 3, \"metadata\": {\"ijr_kind\": \"main\"}, \"outputs\": [{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"first\\n\"]}, {\"output_type\": \"display_data\", \"data\": {\"image/png\": \"" + png + "\"}, \"metadata\": {}}, {\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"second\\n\"]}], \"source\": \"x : int = 9\\nprintl(x)\"}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": null, \"metadata\": {}, \"outputs\": [{\"output_type\": \"execute_result\", \"data\": {\"text/plain\": [\"42\"]}, \"execution_count\": null}], \"source\": \"6 * 7\"}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 4, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"image/jpeg\": \"" + jpeg + "\", \"text/plain\": [\"<Figure>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/svg+xml\": " + json_escape(svg) + ", \"text/plain\": [\"<SVG>\"]}, \"metadata\": {}}], \"source\": \"plot()\"}, "
-    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 5, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"text/html\": \"<b>rich</b>\", \"text/plain\": [\"<b>rich</b>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": {\"a\": 1}, \"text/plain\": [\"{'a': 1}\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/latex\": \"$x^2$\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.unknown\": \"zzz\", \"text/plain\": [\"fallback\"]}, \"metadata\": {}}], \"source\": \"rich()\"}"
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 5, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"text/html\": \"<b>rich</b>\", \"text/plain\": [\"<b>rich</b>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/markdown\": \"**md**\", \"text/plain\": [\"md\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": {\"a\": 1}, \"text/plain\": [\"{'a': 1}\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": [1, 2, 3], \"text/plain\": [\"[1, 2, 3]\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/latex\": \"$x^2$\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.unknown\": \"zzz\", \"text/plain\": [\"fallback\"]}, \"metadata\": {}}], \"source\": \"rich()\"}"
     nb = nb + "], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}"
     if not IsIpynbText(nb):
         return Fail(30, "ipynb text is detected", nb)
@@ -201,6 +201,10 @@ func main() -> int:
         return Fail(67, "text/html block is kept", ours)
     if not Has(ours, "\"mime\": \"application/json\"") or not Has(ours, "\"mime\": \"text/latex\""):
         return Fail(68, "json/latex blocks are kept", ours)
+    if not Has(ours, "\"mime\": \"text/markdown\""):
+        return Fail(73, "text/markdown block is kept", ours)
+    if not Has(ours, "[1, 2, 3]"):
+        return Fail(74, "application/json array is kept", ours)
     if not Has(ours, "fallback"):
         return Fail(69, "unsupported rich mime falls back to text/plain", ours)
     if not Has(ours, "---att--- {\"name\": \"notes.html\", \"mime\": \"text/html\""):
@@ -212,6 +216,11 @@ func main() -> int:
         return Fail(47, "outputs exported with their mimes", ipynbBack)
     if not Has(ipynbBack, "text/html") or not Has(ipynbBack, "application/json") or not Has(ipynbBack, "text/latex"):
         return Fail(71, "rich mimes exported", ipynbBack)
+    ` application/json is a JSON value, not a quoted string of JSON
+    if Has(ipynbBack, "\"application/json\": \"") or not Has(ipynbBack, "\"application/json\": {"):
+        return Fail(75, "application/json keeps its JSON type", ipynbBack)
+    if not Has(ipynbBack, "\"application/json\": [") or not Has(ipynbBack, "\"text/markdown\""):
+        return Fail(76, "json array + markdown exported", ipynbBack)
     if IpynbToNotebook("not json") != "":
         return Fail(35, "invalid ipynb is rejected", IpynbToNotebook("not json"))
     ` file path: save as .ipynb, open it again

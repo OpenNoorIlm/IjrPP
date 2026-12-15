@@ -55,14 +55,25 @@ Window {
     }
 
     function textFormat(mime) {
+        if (mime === "text/markdown") return Text.MarkdownText
         return isRichText(mime) ? Text.RichText : Text.PlainText
     }
 
     // What to display for one text block.
     function blockText(b) {
-        if (b.m === "text/html") return b.s
+        if (b.m === "text/html" || b.m === "text/markdown") return b.s
+        if (b.m === "application/json") {
+            // Pretty-print when it is valid JSON, show it verbatim otherwise.
+            try { return JSON.stringify(JSON.parse(b.s), null, 2) } catch (e) { return b.s }
+        }
         if (b.m === undefined || b.m === "") return ijr.AnsiHtml(b.s)
-        return b.s          // application/json, text/latex: monospace
+        return b.s          // text/latex: monospace
+    }
+
+    // What to display for a markdown attachment that is not an image.
+    function attachmentText(a) {
+        if (a.m === "text/html" || a.m === "text/markdown") return a.s
+        return "[" + a.m + "]\n" + a.s
     }
 
     // Long text blocks start truncated ("show all" expands them).
@@ -472,8 +483,8 @@ Window {
                             Text {
                                 visible: !root.isImageMime(modelData.m)
                                 width: parent.width
-                                text: modelData.m === "text/html" ? modelData.s : ("[" + modelData.m + "]\n" + modelData.s)
-                                textFormat: modelData.m === "text/html" ? Text.RichText : Text.PlainText
+                                text: root.attachmentText(modelData)
+                                textFormat: root.textFormat(modelData.m)
                                 color: "#cfe9da"
                                 font.family: "monospace"
                                 font.pixelSize: 12
