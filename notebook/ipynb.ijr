@@ -9,9 +9,10 @@
 ` A cell keeps an ORDERED list of output blocks (text and images interleaved),
 ` plus its execution count, so outputs round-trip as they were:
 `   - stream / error text and text/plain results become text blocks,
-`   - text/html, text/markdown, text/latex and application/json become text
-`     blocks with that mime (the UI renders html and markdown as rich text,
-`     json pretty-printed and latex as monospace),
+`   - text/html, text/markdown, text/latex, application/json, text/csv and
+`     application/javascript become text blocks with that mime (the UI
+`     renders html and markdown as rich text, csv as an aligned table, json
+`     pretty-printed and latex/javascript as monospace),
 `   - image/png, image/jpeg and image/svg+xml become image blocks (the mime is
 `     stored with the payload; png/jpeg are base64, svg is the XML text),
 `   - when an output has no supported mime it falls back to text/plain,
@@ -311,11 +312,12 @@ func IsImageMime(str(mime)) -> bool:
     return mime == "image/png" or mime == "image/jpeg" or mime == "image/svg+xml"
 
 ` The first supported mime in a Jupyter data/metadata object, or "".
-` Display priority: images, then html, markdown, latex, json and plain text.
+` Display priority: images, then html, markdown, latex, json, csv, javascript
+` and plain text.
 func JsonRichMime(JsonValue(holder)) -> str:
     if holder.kind != 6:
         return ""
-    array[str] mimes = ["image/png", "image/jpeg", "image/svg+xml", "text/html", "text/markdown", "text/latex", "application/json", "text/plain"]
+    array[str] mimes = ["image/png", "image/jpeg", "image/svg+xml", "text/html", "text/markdown", "text/latex", "application/json", "text/csv", "application/javascript", "text/plain"]
     for m in mimes:
         if MimePayloadText(m, json_get(holder, m)) != "":
             return m

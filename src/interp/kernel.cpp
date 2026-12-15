@@ -7,6 +7,7 @@
 #include "kernel.hpp"
 #include "module/module.hpp"
 
+#include <csignal>
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
@@ -24,6 +25,12 @@
 namespace Ijr {
 
 namespace {
+
+// SIGINT (the notebook's Stop button) asks the running cell to stop at its
+// next statement or loop iteration. A flag keeps the handler minimal.
+volatile sig_atomic_t g_interrupt = 0;
+
+void onInterrupt(int) { g_interrupt = 1; }
 
 void writeResult(int id, const CellResult& r) {
     const std::string& payload = r.ok ? r.output : r.error;
@@ -66,6 +73,13 @@ Kernel::Kernel(Program& base, std::vector<std::string> modulePaths) {
             ModuleLoader().load(p, dir, paths);
         });
     interp_.setModulePaths(modulePaths);
+    interp_.setInterruptCheck([]() {
+        if (g_interrupt) {
+            g_interrupt = 0;
+            return true;
+        }
+        return false;
+    });
     interp_.startSession(base);
     timeoutMs_ = envCellTimeout();
 }
@@ -90,6 +104,8 @@ void Kernel::restart() {
 }
 
 int Kernel::serve() {
+    // The notebook's Stop button sends SIGINT: interrupt the cell, not us.
+    std::signal(SIGINT, onInterrupt);
     // The client waits for this line before sending the first request: a
     // missing interpreter or a broken pipe is reported right away instead
     // of showing up as a timeout. The pid lets the client kill a wedged
@@ -109,6 +125,7 @@ int Kernel::serve() {
             std::string code(len, '\0');
             if (len > 0 && !std::cin.read(&code[0], (std::streamsize)len)) break;
             CellKind k = (kind == "main") ? CellKind::Main : CellKind::Normal;
+            g_interrupt = 0;   // a Stop pressed while idle is not for this cell
             writeResult(id, exec(code, k, id));
         } else if (cmd == "RESTART") {
             int id = 0;

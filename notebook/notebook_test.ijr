@@ -154,6 +154,33 @@ func main() -> int:
     if not Has(o8, "5"):
         return Fail(10, "session works after restart", o8)
 
+    ` --- an explicit Stop (SIGINT) interrupts a running cell ---
+    RunCellAs("kept : int = 11\n", "normal")
+    str sb = BeginCellAt("printl(\"started\")\nint k = 0\nwhile true:\n    k = k + 1\n", "main", 1)
+    if sb != "":
+        return Fail(93, "interruptible cell starts", sb)
+    str started = ""
+    int sspins = 0
+    while CellBusy() and not Has(started, "started") and sspins < 2000:
+        started = started + PollCell()
+        std::this_thread::sleep_for(std::chrono::milliseconds(1))
+        sspins = sspins + 1
+    str istop = InterruptKernel()
+    if not Has(istop, "interrupt"):
+        return Fail(94, "interrupt request", istop)
+    int ispins = 0
+    while CellBusy() and ispins < 2000:
+        PollCell()
+        std::this_thread::sleep_for(std::chrono::milliseconds(1))
+        ispins = ispins + 1
+    if CellBusy():
+        return Fail(95, "interrupted cell finishes", std::to_string(ispins))
+    if not Has(CellResult(), "stopped by the user"):
+        return Fail(96, "interrupt result", CellResult())
+    str kept = RunCellAs("printl(kept)\n", "main")
+    if not Has(kept, "11"):
+        return Fail(97, "session survives an explicit interrupt", kept)
+
     ` --- a cell that never returns is interrupted at its deadline ---
     str to = RunCellAs("int i = 0\nwhile true:\n    i = i + 1\n", "main")
     if not Has(to, "interrupted"):
@@ -220,7 +247,7 @@ func main() -> int:
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 3, \"metadata\": {\"ijr_kind\": \"main\"}, \"outputs\": [{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"first\\n\"]}, {\"output_type\": \"display_data\", \"data\": {\"image/png\": \"" + png + "\"}, \"metadata\": {}}, {\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"second\\n\"]}], \"source\": \"x : int = 9\\nprintl(x)\"}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": null, \"metadata\": {}, \"outputs\": [{\"output_type\": \"execute_result\", \"data\": {\"text/plain\": [\"42\"]}, \"execution_count\": null}], \"source\": \"6 * 7\"}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 4, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"image/jpeg\": \"" + jpeg + "\", \"text/plain\": [\"<Figure>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/svg+xml\": " + json_escape(svg) + ", \"text/plain\": [\"<SVG>\"]}, \"metadata\": {}}], \"source\": \"plot()\"}, "
-    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 5, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"text/html\": \"<b>rich</b>\", \"text/plain\": [\"<b>rich</b>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/markdown\": \"**md**\", \"text/plain\": [\"md\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": {\"a\": 1}, \"text/plain\": [\"{'a': 1}\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": [1, 2, 3], \"text/plain\": [\"[1, 2, 3]\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/latex\": \"$x^2$\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.unknown\": \"zzz\", \"text/plain\": [\"fallback\"]}, \"metadata\": {}}], \"source\": \"rich()\"}"
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 5, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"text/html\": \"<b>rich</b>\", \"text/plain\": [\"<b>rich</b>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/markdown\": \"**md**\", \"text/plain\": [\"md\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": {\"a\": 1}, \"text/plain\": [\"{'a': 1}\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": [1, 2, 3], \"text/plain\": [\"[1, 2, 3]\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/latex\": \"$x^2$\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/csv\": \"name,qty\\napple,2\\n\", \"text/plain\": [\"<csv>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/javascript\": \"var x = 1;\", \"text/plain\": [\"<js>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.unknown\": \"zzz\", \"text/plain\": [\"fallback\"]}, \"metadata\": {}}], \"source\": \"rich()\"}"
     nb = nb + "], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}"
     if not IsIpynbText(nb):
         return Fail(30, "ipynb text is detected", nb)
@@ -255,6 +282,10 @@ func main() -> int:
         return Fail(68, "json/latex blocks are kept", ours)
     if not Has(ours, "\"mime\": \"text/markdown\""):
         return Fail(73, "text/markdown block is kept", ours)
+    if not Has(ours, "\"mime\": \"text/csv\"") or not Has(ours, "\"mime\": \"application/javascript\""):
+        return Fail(98, "csv/javascript blocks are kept", ours)
+    if not Has(ours, "name,qty"):
+        return Fail(99, "csv payload is kept", ours)
     if not Has(ours, "[1, 2, 3]"):
         return Fail(74, "application/json array is kept", ours)
     if not Has(ours, "fallback"):
@@ -273,6 +304,8 @@ func main() -> int:
         return Fail(75, "application/json keeps its JSON type", ipynbBack)
     if not Has(ipynbBack, "\"application/json\": [") or not Has(ipynbBack, "\"text/markdown\""):
         return Fail(76, "json array + markdown exported", ipynbBack)
+    if not Has(ipynbBack, "\"text/csv\"") or not Has(ipynbBack, "\"application/javascript\""):
+        return Fail(100, "csv/javascript exported", ipynbBack)
     if IpynbToNotebook("not json") != "":
         return Fail(35, "invalid ipynb is rejected", IpynbToNotebook("not json"))
     ` file path: save as .ipynb, open it again

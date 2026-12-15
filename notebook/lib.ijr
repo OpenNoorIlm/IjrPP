@@ -86,6 +86,10 @@ $QML func CellResult() -> str:
 $QML func CellStreamCount() -> int:
     return Kernel::streamCount
 
+` Stop the running cell (SIGINT to the kernel); the session is kept.
+$QML func InterruptKernel() -> str:
+    return Kernel::Interrupt()
+
 ` ---------------- executed-cell history ----------------
 ` Entries are newest first: index 0 is the most recently run cell.
 

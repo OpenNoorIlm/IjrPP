@@ -146,6 +146,8 @@ struct BreakSig {};
 struct ContinueSig {};
 // Thrown when a notebook cell runs past its deadline (see checkDeadline).
 struct TimeoutSig {};
+// Thrown when the host asks a running cell to stop (Stop button / SIGINT).
+struct InterruptSig {};
 
 // A language-level runtime error. `err` is an Error value (kind Error).
 struct RuntimeErr { Value err; int line = 0; };
@@ -597,6 +599,8 @@ struct InterpImpl {
     // Host-provided module resolution for `import` inside cells.
     ModuleLoaderFn moduleLoader;
     std::vector<std::string> modulePaths;
+    // Host-provided interrupt check (the kernel wires it to SIGINT).
+    std::function<bool()> interruptCheck;
 
     // ---- program indexing ----
     void index(Program& p) {
@@ -616,6 +620,8 @@ struct InterpImpl {
     // statement (and per loop iteration), so `while true:` cannot hang the
     // notebook forever.
     void checkDeadline() {
+        if (interruptCheck && interruptCheck())
+            throw InterruptSig{};
         if (hasDeadline && std::chrono::steady_clock::now() > deadline)
             throw TimeoutSig{};
     }
@@ -3100,6 +3106,10 @@ struct InterpImpl {
             caught.clear();   // an interrupt may have unwound #error handling
             r.error = "interrupted: the cell ran longer than " +
                       std::to_string(timeoutMs) + " ms (declarations are kept; Restart clears them)";
+        } catch (InterruptSig&) {
+            r.ok = false;
+            caught.clear();
+            r.error = "interrupted: stopped by the user (declarations are kept; Restart clears them)";
         } catch (std::exception& e) {
             r.ok = false;
             r.error = adjustLineMentions(std::string("error: ") + e.what());
@@ -3324,6 +3334,10 @@ void Interpreter::setModuleLoader(ModuleLoaderFn fn) {
 
 void Interpreter::setModulePaths(const std::vector<std::string>& paths) {
     impl_->in.modulePaths = paths;
+}
+
+void Interpreter::setInterruptCheck(std::function<bool()> fn) {
+    impl_->in.interruptCheck = std::move(fn);
 }
 
 // ---- debugger surface ----

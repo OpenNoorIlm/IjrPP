@@ -59,6 +59,38 @@ Window {
         return isRichText(mime) ? Text.RichText : Text.PlainText
     }
 
+    function padRight(s, n) {
+        var r = s
+        while (r.length < n) r = r + " "
+        return r
+    }
+
+    // A simple CSV aligner: monospace columns padded to their widest cell.
+    function csvTable(text) {
+        var rows = text.split("\n")
+        var grid = []
+        var widths = []
+        for (var r = 0; r < rows.length; r++) {
+            if (rows[r].length === 0) { grid.push([]); continue }
+            var cols = rows[r].split(",")
+            grid.push(cols)
+            for (var c = 0; c < cols.length; c++) {
+                var w = Math.min(40, cols[c].length)
+                if (widths[c] === undefined || w > widths[c]) widths[c] = w
+            }
+        }
+        var out = []
+        for (var i = 0; i < grid.length; i++) {
+            var line = ""
+            for (var k = 0; k < grid[i].length; k++) {
+                if (k < grid[i].length - 1) line += padRight(grid[i][k], widths[k] + 2)
+                else line += grid[i][k]
+            }
+            out.push(line)
+        }
+        return out.join("\n")
+    }
+
     // What to display for one text block.
     function blockText(b) {
         if (b.m === "text/html" || b.m === "text/markdown") return b.s
@@ -66,13 +98,15 @@ Window {
             // Pretty-print when it is valid JSON, show it verbatim otherwise.
             try { return JSON.stringify(JSON.parse(b.s), null, 2) } catch (e) { return b.s }
         }
+        if (b.m === "text/csv") return csvTable(b.s)
         if (b.m === undefined || b.m === "") return ijr.AnsiHtml(b.s)
-        return b.s          // text/latex: monospace
+        return b.s          // text/latex, application/javascript: monospace
     }
 
     // What to display for a markdown attachment that is not an image.
     function attachmentText(a) {
         if (a.m === "text/html" || a.m === "text/markdown") return a.s
+        if (a.m === "text/csv") return csvTable(a.s)
         return "[" + a.m + "]\n" + a.s
     }
 
@@ -133,24 +167,14 @@ Window {
     property bool cellRunning: false
     property var runQueue: []
     property int advanceAfter: -1
+    // The running cell's output: one buffer, shown live, replaced by the
+    // final RESULT. Only one cell runs at a time, so this is its buffer.
+    property string streamText: ""
 
     function rangeCells(from, to) {
         var r = []
         for (var i = from; i < to; i++) r.push(i)
         return r
-    }
-
-    // Append streamed text to the cell's last text block.
-    function appendOutput(i, chunk) {
-        if (chunk.length === 0) return
-        var blocks = parseBlocks(cells.get(i).blocks)
-        var last = blocks.length > 0 ? blocks[blocks.length - 1] : null
-        if (last === null || last.t !== "text") {
-            last = { "t": "text", "s": "" }
-            blocks.push(last)
-        }
-        last.s = last.s + chunk
-        cells.setProperty(i, "blocks", JSON.stringify(blocks))
     }
 
     function startCell(i) {
@@ -160,6 +184,7 @@ Window {
         focusedCell = i
         runningCell = i
         cellRunning = true
+        streamText = ""
         cells.setProperty(i, "blocks", "")
         // The tag lets the history entry find this cell again.
         ijr.BeginCellAt(cell.code, cell.kind, i)
@@ -172,13 +197,14 @@ Window {
         if (!cellRunning) return
         var i = runningCell
         var chunk = ijr.PollCell()
-        if (chunk.length > 0) appendOutput(i, chunk)
+        if (chunk.length > 0) streamText = streamText + chunk
         if (ijr.CellBusy()) return
         cellPoll.stop()
         var out = ijr.CellResult()
         cells.setProperty(i, "blocks", out.length > 0 ? JSON.stringify([{ "t": "text", "s": out }]) : "")
         var m = /^\[(\d+)\]/.exec(out)
         if (m) cells.setProperty(i, "exec", parseInt(m[1]))
+        streamText = ""
         finishCell(i)
     }
 
@@ -237,6 +263,7 @@ Window {
         runningCell = -1
         runQueue = []
         advanceAfter = -1
+        streamText = ""
     }
 
     function checkCell(i) {
@@ -515,6 +542,7 @@ Window {
             ActionButton { text: "＋ Cell"; onClicked: root.addCell("") }
             ActionButton { text: "Clear"; onClicked: { root.stopRunning(); cells.clear(); root.addCell(""); ijr.ClearHistory(); root.refreshHistory() } }
             ActionButton { text: "⟲ Restart"; onClicked: { root.stopRunning(); status.text = ijr.RestartKernel(); root.refreshHistory() } }
+            ActionButton { text: "■ Stop"; visible: root.cellRunning; onClicked: status.text = ijr.InterruptKernel() }
             ActionButton { text: "▶ Run all"; primary: true; onClicked: root.runAll() }
         }
 
@@ -767,6 +795,28 @@ Window {
                         Layout.fillWidth: true
                         spacing: 8
                         visible: !model.collapsed
+                        // Live output of the running cell (the final RESULT
+                        // replaces it, so nothing is shown twice).
+                        Rectangle {
+                            visible: root.runningCell === index && root.streamText.length > 0
+                            width: parent.width
+                            height: streamTextItem.implicitHeight + 16
+                            radius: 6
+                            color: "#0a0d13"
+                            border.width: 1
+                            border.color: "#1c2230"
+                            Text {
+                                id: streamTextItem
+                                anchors.fill: parent
+                                anchors.margins: 8
+                                text: ijr.AnsiHtml(root.streamText)
+                                textFormat: Text.RichText
+                                color: "#cfe9da"
+                                font.family: "monospace"
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                            }
+                        }
                         Repeater {
                             model: root.parseBlocks(cellBlocks)
                             Column {

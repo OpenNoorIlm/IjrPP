@@ -261,6 +261,16 @@ class Kernel():
         if Kernel::pid > 0:
             kill(Kernel::pid, SIGKILL)
 
+    ` Ask the running cell to stop (SIGINT): the kernel aborts it at its next
+    ` statement and keeps the session. A cell stuck outside the interpreter
+    ` still needs Restart.
+    Public static func Interrupt() -> str:
+        if Kernel::pid <= 0:
+            return "[?] no kernel to interrupt"
+        if kill(Kernel::pid, SIGINT) != 0:
+            return "[?] cannot interrupt the kernel"
+        return "[kernel] interrupt sent"
+
     ` Kill the session and start an empty one (Jupyter's "restart kernel").
     Public static func Restart() -> str:
         Kernel::history.clear()

@@ -194,6 +194,11 @@ public:
     void setModuleLoader(ModuleLoaderFn fn);
     void setModulePaths(const std::vector<std::string>& paths);
 
+    // Called per statement (and loop iteration) while a cell runs: returning
+    // true aborts it like an interrupt. The session survives, declarations
+    // made so far are kept.
+    void setInterruptCheck(std::function<bool()> fn);
+
     // ---- debugger surface ----
     // Source name reported in FrameInfo::file (e.g. the file being run).
     void setSourceName(const std::string& name);
