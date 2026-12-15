@@ -19,9 +19,23 @@
     ["\"", "\""]
   ],
   "indentationRules": {
-    "increaseIndentPattern": "^.*:\\s*(`.*)?$",
-    "decreaseIndentPattern": "^\\s*(else|else\\s+if)\\b"
+    "increaseIndentPattern": "^(?!\\s*`).*:\\s*(`.*)?$",
+    "decreaseIndentPattern": "^\\s*(else|else\\s+if|Except)\\b"
   },
+  "onEnterRules": [
+    {
+      "beforeText": "^\\s*`.*$",
+      "action": { "indent": "none" }
+    },
+    {
+      "beforeText": "^(?!\\s*`).*:\\s*(`.*)?$",
+      "action": { "indent": "indent" }
+    },
+    {
+      "beforeText": "^\\s*(else|else\\s+if|Except)\\b.*$",
+      "action": { "indent": "indent" }
+    }
+  ],
   "folding": {
     "markers": {
       "start": "^\\s*`\\s*region",

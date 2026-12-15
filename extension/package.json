@@ -1,8 +1,8 @@
 {
   "name": "ijrpp",
   "displayName": "Ijr++",
-  "description": "Ijr++ language support: syntax highlighting, snippets, completion, run buttons, diagnostics and runtime configuration.",
-  "version": "0.9.0",
+  "description": "Ijr++ language support: highlighting, snippets, completion, hover, definition, outline, folding, semantic tokens, formatting, rename, code actions, inlay hints, run buttons, diagnostics, tests, tasks and runtime configuration.",
+  "version": "0.11.0",
   "publisher": "OpenNoorIlm",
   "license": "GPL-3.0-only",
   "engines": {
@@ -10,14 +10,17 @@
   },
   "categories": [
     "Programming Languages",
-    "Snippets"
+    "Snippets",
+    "Linters"
   ],
   "keywords": [
     "ijr",
     "ijrpp",
     "ijr++",
     "language",
-    "compiler"
+    "compiler",
+    "formatter",
+    "testing"
   ],
   "repository": {
     "type": "git",
@@ -26,7 +29,9 @@
   "icon": "images/icon.png",
   "main": "./src/extension.js",
   "activationEvents": [
-    "onLanguage:ijr"
+    "onLanguage:ijr",
+    "workspaceContains:**/*.ijr",
+    "workspaceContains:**/*.rsijr"
   ],
   "contributes": {
     "languages": [
@@ -63,6 +68,11 @@
         "icon": "$(play)"
       },
       {
+        "command": "ijr.runInterpreter",
+        "title": "Ijr++: Run in Interpreter",
+        "icon": "$(debug-alt)"
+      },
+      {
         "command": "ijr.checkFile",
         "title": "Ijr++: Check File",
         "icon": "$(check)"
@@ -78,8 +88,18 @@
         "icon": "$(settings-gear)"
       },
       {
+        "command": "ijr.pickKernel",
+        "title": "Ijr++: Pick Kernel / Run Mode",
+        "icon": "$(chip)"
+      },
+      {
         "command": "ijr.detectRuntime",
         "title": "Ijr++: Detect Runtime"
+      },
+      {
+        "command": "ijr.runTests",
+        "title": "Ijr++: Run Tests",
+        "icon": "$(beaker)"
       }
     ],
     "menus": {
@@ -107,17 +127,63 @@
           "group": "ijr@1"
         },
         {
-          "command": "ijr.checkFile",
+          "command": "ijr.runInterpreter",
           "when": "resourceLangId == ijr",
           "group": "ijr@2"
         },
         {
+          "command": "ijr.checkFile",
+          "when": "resourceLangId == ijr",
+          "group": "ijr@3"
+        },
+        {
           "command": "ijr.compileFile",
           "when": "resourceLangId == ijr",
+          "group": "ijr@4"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "ijr.runFile",
+          "when": "resourceExtname == .ijr || resourceExtname == .rsijr",
+          "group": "ijr@1"
+        },
+        {
+          "command": "ijr.checkFile",
+          "when": "resourceExtname == .ijr || resourceExtname == .rsijr",
+          "group": "ijr@2"
+        },
+        {
+          "command": "ijr.compileFile",
+          "when": "resourceExtname == .ijr || resourceExtname == .rsijr",
           "group": "ijr@3"
         }
       ]
     },
+    "taskDefinitions": [
+      {
+        "type": "ijr",
+        "required": [
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "compile",
+              "run",
+              "check",
+              "test"
+            ],
+            "description": "What to do with the Ijr++ file."
+          },
+          "file": {
+            "type": "string",
+            "description": "The .ijr / .rsijr file (${file} for the active editor)."
+          }
+        }
+      }
+    ],
     "configuration": {
       "title": "Ijr++",
       "properties": {
@@ -125,6 +191,11 @@
           "type": "string",
           "default": "ijr-compile",
           "description": "Path to the Ijr++ compiler (ijr-compile or ijr-parse). A bare name is looked up on PATH."
+        },
+        "ijr.interpreterPath": {
+          "type": "string",
+          "default": "ijr-interpreter",
+          "description": "Path to the Ijr++ interpreter used by the Interpret run mode."
         },
         "ijr.compilerArgs": {
           "type": "array",
@@ -139,6 +210,21 @@
           "default": "",
           "description": "Where compiled binaries go. Empty = next to the source file."
         },
+        "ijr.runMode": {
+          "type": "string",
+          "enum": [
+            "terminal",
+            "output",
+            "interpret"
+          ],
+          "enumDescriptions": [
+            "Compile, then run in the integrated terminal (programs can read input).",
+            "Compile, then run and show the captured output.",
+            "Run directly with ijr-interpreter: no g++, fastest for debugging."
+          ],
+          "default": "terminal",
+          "description": "How the Run File command executes a program. Pick it from the status bar kernel picker."
+        },
         "ijr.useTerminal": {
           "type": "boolean",
           "default": true,
@@ -147,12 +233,42 @@
         "ijr.diagnosticsOnSave": {
           "type": "boolean",
           "default": true,
-          "description": "Run `ijr-compile --check` on save and show errors in the Problems panel."
+          "description": "Run `ijr-parse --check` on open/save and show errors in the Problems panel."
+        },
+        "ijr.diagnosticsOnChange": {
+          "type": "boolean",
+          "default": true,
+          "description": "Re-check while typing (debounced)."
+        },
+        "ijr.diagnosticsDelay": {
+          "type": "number",
+          "default": 500,
+          "description": "Milliseconds to wait after the last edit before checking."
+        },
+        "ijr.workspaceIndex": {
+          "type": "boolean",
+          "default": true,
+          "description": "Index the workspace's .ijr files so go-to-definition can jump across files."
         },
         "ijr.runOnSave": {
           "type": "boolean",
           "default": false,
           "description": "Compile and run the file every time it is saved."
+        },
+        "ijr.formatOnSave": {
+          "type": "boolean",
+          "default": false,
+          "description": "Format the document before saving (safe indentation + trailing whitespace normalisation)."
+        },
+        "ijr.inlayHints": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show inferred types for := declarations as inlay hints."
+        },
+        "ijr.testGlob": {
+          "type": "string",
+          "default": "**/*{_test.ijr,.rsijr}",
+          "description": "Glob used to discover Ijr++ test files for the Test Explorer."
         }
       }
     }
