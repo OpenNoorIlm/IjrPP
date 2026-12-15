@@ -29,10 +29,23 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <type_traits>
 
 namespace {
 
 using namespace Ijr;
+
+// Exact-type downcast for the flat Expr/Stmt hierarchies: one typeid compare
+// plus a static_cast, instead of dynamic_cast's RTTI walk. Dispatch happens
+// millions of times per run, so this is the interpreter's hottest helper.
+// Only use it where an exact type match is what the dynamic_cast meant (the
+// node is a leaf, or derived kinds are checked first).
+template <class T, class B>
+auto as(B* p) -> std::conditional_t<std::is_const_v<B>, const T, T>* {
+    using R = std::conditional_t<std::is_const_v<B>, const T, T>;
+    if (!p) return nullptr;
+    return typeid(*p) == typeid(T) ? static_cast<R*>(p) : nullptr;
+}
 
 // ---------------------------------------------------------------- values
 
@@ -125,7 +138,10 @@ struct FuncVal {
 };
 
 // control-flow signals
-struct ReturnSig { Value v; };
+// return / break / continue are carried by flags on the interpreter, not by
+// exceptions: throwing one per `return` made every call order-of-magnitude
+// slower. These structs survive only where a signal must cross a boundary
+// that predates the flags (kept for the cell-level "outside a loop" report).
 struct BreakSig {};
 struct ContinueSig {};
 // Thrown when a notebook cell runs past its deadline (see checkDeadline).
@@ -549,6 +565,15 @@ struct InterpImpl {
     // Classes currently being default-constructed (guards recursive params).
     std::vector<std::string> constructing;
     int curLine = 0;
+    // ---- non-local statement exits ----
+    // A `return` sets returning + retValue; `break`/`continue` set loopExit.
+    // Blocks stop when one is set and the enclosing construct consumes it.
+    // Each call isolates them (callFunc saves and restores), so a return only
+    // unwinds its own function.
+    Value retValue;
+    bool returning = false;
+    enum class LoopExit { None, Break, Continue };
+    LoopExit loopExit = LoopExit::None;
     // ---- debugger surface ----
     std::vector<FrameRecord> callStack;   // frames of the running context
     std::string sourceName;               // reported as FrameInfo::file
@@ -671,15 +696,24 @@ struct InterpImpl {
         return n;
     }
 
-    Cell lookup(std::shared_ptr<Env>& env, const std::string& name) {
+    Cell lookup(const std::shared_ptr<Env>& env, const std::string& name) {
         Cell c = env->find(name);
         return c;
     }
 
-    Value getVar(std::shared_ptr<Env>& env, const std::string& name, int line) {
-        if (name == "nullptr" || name == "NULL") return mkNull();
-        if (name == "std::string::npos") return mkInt(-1);
-        if (name == "std::numeric_limits<int>::max") return mkInt(2147483647);
+    Value getVar(const std::shared_ptr<Env>& env, const std::string& name, int line) {
+        // The C++-spelled constants are rare: reject them by first character
+        // and length before the (hot) ordinary variable lookup.
+        if (!name.empty() && name.size() >= 4) {
+            switch (name[0]) {
+                case 'n': if (name == "nullptr") return mkNull(); break;
+                case 'N': if (name == "NULL") return mkNull(); break;
+                case 's':
+                    if (name == "std::string::npos") return mkInt(-1);
+                    if (name == "std::numeric_limits<int>::max") return mkInt(2147483647);
+                    break;
+            }
+        }
         Cell c = env->find(name);
         if (!c) {
             // static field? Type::name
@@ -722,6 +756,30 @@ struct InterpImpl {
         }
         ~FrameGuard() { if (!in.callStack.empty()) in.callStack.pop_back(); }
     };
+    // Run a function/property body with its own return slot: a `return` inside
+    // it must not leak into the caller's frame. break/continue deliberately
+    // keep propagating, so a loop in the caller consumes them (as the old
+    // exceptions did). Restores the caller's state on every exit path,
+    // including a thrown RuntimeErr.
+    struct ExitScope {
+        InterpImpl& in;
+        Value savedRet;
+        bool savedReturning;
+        ExitScope(InterpImpl& i) : in(i), savedRet(i.retValue), savedReturning(i.returning) {
+            i.returning = false;
+            i.retValue = Value();
+        }
+        ~ExitScope() {
+            in.returning = savedReturning;
+            in.retValue = std::move(savedRet);
+        }
+        // Call after the body ran: the value the body returned, if it did.
+        Value take(bool& didReturn) {
+            didReturn = in.returning;
+            return didReturn ? in.retValue : Value();
+        }
+    };
+
     // Swap the running context's frames with a fiber's while it runs.
     struct FrameSwap {
         InterpImpl& in;
@@ -800,18 +858,23 @@ struct InterpImpl {
     }
 
     // ---- blocks / statements ----
-    Value execBlock(const std::vector<StmtPtr>& body, std::shared_ptr<Env> env) {
+    // A block stops as soon as a statement asked to leave it (return, break or
+    // continue); the flags stay set for the enclosing construct to consume.
+    Value execBlock(const std::vector<StmtPtr>& body, const std::shared_ptr<Env>& env) {
         Value last;
-        for (auto& s : body) last = execStmt(*s, env);
+        for (auto& s : body) {
+            if (returning || loopExit != LoopExit::None) break;
+            last = execStmt(*s, env);
+        }
         return last;
     }
 
-    Value execScoped(const std::vector<StmtPtr>& body, std::shared_ptr<Env> env) {
+    Value execScoped(const std::vector<StmtPtr>& body, const std::shared_ptr<Env>& env) {
         auto e = child(env);
         return execBlock(body, e);
     }
 
-    Value execStmt(const Stmt& s, std::shared_ptr<Env> env) {
+    Value execStmt(const Stmt& s, const std::shared_ptr<Env>& env) {
         curLine = s.line;
         if (!callStack.empty()) {
             FrameRecord& fr = callStack.back();
@@ -827,11 +890,14 @@ struct InterpImpl {
             }
         }
         checkDeadline();
-        // Note: all statement kinds are matched by dynamic_cast below.
-        if (auto* v = dynamic_cast<const VarDecl*>(&s)) {
+        // Note: statement kinds are matched by exact type below; the two
+        // VarDecl subclasses are checked before the plain declaration.
+        if (auto* sd = as<ScopedDecl>(&s)) return execVarDecl(*sd, env);
+        if (auto* rd = as<RefDecl>(&s)) return execVarDecl(*rd, env);
+        if (auto* v = as<VarDecl>(&s)) {
             return execVarDecl(*v, env);
         }
-        if (auto* b = dynamic_cast<const BindDecl*>(&s)) {
+        if (auto* b = as<BindDecl>(&s)) {
             Value init = eval(*b->init, env);
             if (init.k == VK::Array) {
                 for (size_t i = 0; i < b->names.size(); ++i)
@@ -842,28 +908,30 @@ struct InterpImpl {
             }
             return mkNull();
         }
-        if (auto* r = dynamic_cast<const ReturnStmt*>(&s)) {
+        if (auto* r = as<ReturnStmt>(&s)) {
             Value out = r->value ? evalWithElse(*r->value, env, r->els) : mkNull();
-            throw ReturnSig{out};
+            returning = true;
+            retValue = std::move(out);
+            return retValue;
         }
-        if (auto* e = dynamic_cast<const ExprStmt*>(&s)) {
+        if (auto* e = as<ExprStmt>(&s)) {
             if (e->els.has) return evalWithElse(*e->expr, env, e->els);
             return eval(*e->expr, env);
         }
-        if (dynamic_cast<const CommentStmt*>(&s)) return mkNull();
-        if (auto* st = dynamic_cast<const CallErrStmt*>(&s)) {
+        if (as<CommentStmt>(&s)) return mkNull();
+        if (auto* st = as<CallErrStmt>(&s)) {
             Value err = makeErrorValue(st->type, st->args, env, st->warning);
             throw RuntimeErr{err, s.line};
         }
-        if (auto* d = dynamic_cast<const DeleteStmt*>(&s)) { (void)d; return mkNull(); }
-        if (dynamic_cast<const FenceStmt*>(&s)) return mkNull();   // single-threaded: nothing to order
-        if (auto* th = dynamic_cast<const ThreadStmt*>(&s)) {
+        if (auto* d = as<DeleteStmt>(&s)) { (void)d; return mkNull(); }
+        if (as<FenceStmt>(&s)) return mkNull();   // single-threaded: nothing to order
+        if (auto* th = as<ThreadStmt>(&s)) {
             Value v = eval(*th->call, env);       // single-threaded: run it now
             env->declare(th->name, v);
             return v;
         }
-        if (dynamic_cast<const JoinStmt*>(&s)) return mkNull();    // already finished
-        if (auto* at = dynamic_cast<const AtomicStmt*>(&s)) {
+        if (as<JoinStmt>(&s)) return mkNull();    // already finished
+        if (auto* at = as<AtomicStmt>(&s)) {
             if (at->op == "=") {
                 Value v = eval(*at->value, env);
                 assign(*at->target, v, env);
@@ -880,26 +948,27 @@ struct InterpImpl {
             assign(*at->target, nv, env);
             return nv;
         }
-        if (dynamic_cast<const BreakStmt*>(&s)) throw BreakSig{};
-        if (dynamic_cast<const ContinueStmt*>(&s)) throw ContinueSig{};
-        if (auto* cb = dynamic_cast<const ComptimeBlockStmt*>(&s)) {
+        if (as<BreakStmt>(&s)) { loopExit = LoopExit::Break; return mkNull(); }
+        if (as<ContinueStmt>(&s)) { loopExit = LoopExit::Continue; return mkNull(); }
+        if (auto* cb = as<ComptimeBlockStmt>(&s)) {
             return execBlock(cb->body, env);   // same scope: declarations stay visible
         }
-        if (auto* i = dynamic_cast<const IfStmt*>(&s)) {
+        if (auto* i = as<IfStmt>(&s)) {
             if (truthy(eval(*i->cond, env))) return execScoped(i->then_body, env);
             if (!i->else_body.empty()) return execScoped(i->else_body, env);
             return mkNull();
         }
-        if (auto* w = dynamic_cast<const WhileStmt*>(&s)) {
+        if (auto* w = as<WhileStmt>(&s)) {
             while (truthy(eval(*w->cond, env))) {
                 checkDeadline();
-                try { execScoped(w->body, env); }
-                catch (BreakSig&) { break; }
-                catch (ContinueSig&) { continue; }
+                execScoped(w->body, env);
+                if (returning) break;                               // propagate the return
+                if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
+                if (loopExit == LoopExit::Continue) { loopExit = LoopExit::None; continue; }
             }
             return mkNull();
         }
-        if (auto* f = dynamic_cast<const ForStmt*>(&s)) {
+        if (auto* f = as<ForStmt>(&s)) {
             auto fe = child(env);
             if (f->init) execVarDecl(*f->init, fe);
             std::string var = f->init ? f->init->name : "";
@@ -907,9 +976,10 @@ struct InterpImpl {
             while (!f->cond || truthy(eval(*f->cond, fe))) {
                 checkDeadline();
                 if (++guard > 50000000) fail("loop guard: for loop ran too long");
-                try { execScoped(f->body, fe); }
-                catch (BreakSig&) { break; }
-                catch (ContinueSig&) {}
+                execScoped(f->body, fe);
+                if (returning) break;                               // propagate the return
+                if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
+                loopExit = LoopExit::None;   // continue still runs the increment clause
                 Cell c = var.empty() ? nullptr : fe->find(var);
                 if (c) {
                     long long n = asInt(*c);
@@ -928,7 +998,7 @@ struct InterpImpl {
             }
             return mkNull();
         }
-        if (auto* fe = dynamic_cast<const ForEachStmt*>(&s)) {
+        if (auto* fe = as<ForEachStmt>(&s)) {
             // Resolve the iterable to its storage first (once): the loop
             // variable aliases the elements, as `auto&&` does in C++.
             LValue iter = lvalueSlot(*fe->iterable, env);
@@ -939,9 +1009,10 @@ struct InterpImpl {
                     checkDeadline();
                     auto e = child(env);
                     e->vars[fe->name] = Cell(it.arr, &(*it.arr)[k]);
-                    try { execBlock(fe->body, e); }
-                    catch (BreakSig&) { break; }
-                    catch (ContinueSig&) { continue; }
+                    execBlock(fe->body, e);
+                    if (returning) break;                           // propagate the return
+                    if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
+                    if (loopExit == LoopExit::Continue) { loopExit = LoopExit::None; continue; }
                 }
                 return mkNull();
             }
@@ -959,22 +1030,22 @@ struct InterpImpl {
                         if (k < cur.s.size()) { cur.s[k] = (char)asInt(*c); iter.set(cur); it = cur; }
                     } else if (k < it.s.size()) it.s[k] = (char)asInt(*c);
                 };
-                try { execBlock(fe->body, e); flush(); }
-                catch (BreakSig&) { flush(); break; }
-                catch (ContinueSig&) { flush(); continue; }
+                execBlock(fe->body, e);
+                if (returning) break;                           // propagate the return
+                flush();
+                if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
+                if (loopExit == LoopExit::Continue) { loopExit = LoopExit::None; continue; }
             }
             return mkNull();
         }
-        if (auto* sd = dynamic_cast<const ScopedDecl*>(&s)) return execVarDecl(*sd, env);
-        if (auto* rd = dynamic_cast<const RefDecl*>(&s)) return execVarDecl(*rd, env);
         return mkNull();
     }
 
-    Value execVarDecl(const VarDecl& v, std::shared_ptr<Env> env) {
+    Value execVarDecl(const VarDecl& v, const std::shared_ptr<Env>& env) {
         // A ref declaration names its target's storage: bind the same cell so
         // reads and writes go through (primitives included). Targets without
         // a cell (properties, calls) fall back to sharing the value.
-        if (auto* rd = dynamic_cast<const RefDecl*>(&v)) {
+        if (auto* rd = as<RefDecl>(&v)) {
             LValue lv = rd->init ? lvalueSlot(*rd->init, env) : LValue{};
             if (lv.cell) { env->vars[v.name] = lv.cell; return mkNull(); }
             Value rv = lv.valid ? lv.get() : (rd->init ? eval(*rd->init, env) : defaultForType(v.type));
@@ -1000,7 +1071,7 @@ struct InterpImpl {
     }
 
     // ---- else arms ----
-    Value evalWithElse(const Expr& e, std::shared_ptr<Env> env, const ElseArm& els) {
+    Value evalWithElse(const Expr& e, const std::shared_ptr<Env>& env, const ElseArm& els) {
         if (!els.has) return eval(e, env);
         try {
             Value v = eval(e, env);
@@ -1425,8 +1496,15 @@ struct InterpImpl {
             for (size_t i = 0; i < fv.lam->params.size(); ++i)
                 env->declare(fv.lam->params[i], i < args.size() ? cloneValue(args[i]) : mkNull());
             FrameGuard frame(*this, "lambda", env);
-            try { return execBlock(fv.lam->body, env); }
-            catch (ReturnSig& r) { return cloneValue(r.v); }
+            Value result;
+            bool didReturn = false;
+            {
+                ExitScope scope(*this);
+                result = execBlock(fv.lam->body, env);
+                Value rv = scope.take(didReturn);
+                if (didReturn) result = std::move(rv);
+            }
+            return didReturn ? cloneValue(result) : result;
         }
         const FuncDecl& f = *fv.fn;
         checkConstraints(f, args);
@@ -1470,16 +1548,21 @@ struct InterpImpl {
         }
         for (auto& nr : f.named_rets) env->declare(nr.name, defaultForType(nr.type));
         FrameGuard frame(*this, f.name, env);
+        Value returned;
+        bool didReturn = false;
         try {
+            ExitScope scope(*this);
             execBlock(f.body, env);
-        } catch (ReturnSig& r) {
-            if (f.ret.pointer) { Value v = r.v; v.ptr = true; return v; }
-            return cloneValue(r.v);
+            returned = scope.take(didReturn);
         } catch (RuntimeErr& err) {
             // @Risk Try propagates (an `else` arm can catch it);
             // @Risk Except converts it into an error value.
             if (f.risk_except) return err.err;
             throw;
+        }
+        if (didReturn) {
+            if (f.ret.pointer) { returned.ptr = true; return returned; }
+            return cloneValue(returned);
         }
         if (!f.named_rets.empty()) {
             Value tup = mkArray();
@@ -1495,14 +1578,14 @@ struct InterpImpl {
 
     // Turn `f(x)` into a by-reference binding when the matching parameter is
     // declared ref/out: the argument's variable cell is passed along.
-    void prepareRefArgs(const FuncDecl& f, const CallExpr& c, std::shared_ptr<Env> env, std::vector<Value>& args) {
+    void prepareRefArgs(const FuncDecl& f, const CallExpr& c, const std::shared_ptr<Env>& env, std::vector<Value>& args) {
         size_t ai = 0;
         for (auto& p : f.params) {
             if (p.kind == ParamKind::Self) continue;
             if (p.kind == ParamKind::Grouped) {
                 for (size_t g = 0; g < p.group.size(); ++g, ++ai) {
                     if (p.is_ref && ai < args.size() && ai < c.args.size()) {
-                        if (auto* id = dynamic_cast<const IdentExpr*>(c.args[ai].get())) {
+                        if (auto* id = as<IdentExpr>(c.args[ai].get())) {
                             Cell cell = env->find(id->name);
                             if (cell) { Value r; r.k = VK::Ref; r.ref = cell; args[ai] = r; }
                         }
@@ -1512,7 +1595,7 @@ struct InterpImpl {
             }
             if (p.is_variadic) break;
             if (p.is_ref && ai < args.size() && ai < c.args.size()) {
-                if (auto* id = dynamic_cast<const IdentExpr*>(c.args[ai].get())) {
+                if (auto* id = as<IdentExpr>(c.args[ai].get())) {
                     Cell cell = env->find(id->name);
                     if (cell) { Value r; r.k = VK::Ref; r.ref = cell; args[ai] = r; }
                 }
@@ -1536,7 +1619,7 @@ struct InterpImpl {
     // defaultForType, a class type default-constructs like C++ `T x{}`.
     // A recursive class param (A(B), B(A)) would never terminate in C++
     // either, so it stops at null instead of recursing.
-    Value defaultMemberValue(const TypeNode& t, std::shared_ptr<Env> env) {
+    Value defaultMemberValue(const TypeNode& t, const std::shared_ptr<Env>& env) {
         if (!t.pointer && !t.names.empty() && classes.count(t.names[0])) {
             const std::string& n = t.names[0];
             for (auto& c : constructing) if (c == n) return mkNull();
@@ -1657,9 +1740,9 @@ struct InterpImpl {
     }
     // A template argument written as an expression: Box[Shape](...) / f[3](...).
     std::string exprTypeArg(const Expr& e) {
-        if (auto* id = dynamic_cast<const IdentExpr*>(&e)) return id->name;
-        if (auto* i = dynamic_cast<const IntLit*>(&e)) return std::to_string(i->value);
-        if (auto* b = dynamic_cast<const BoolLit*>(&e)) return b->value ? "true" : "false";
+        if (auto* id = as<IdentExpr>(&e)) return id->name;
+        if (auto* i = as<IntLit>(&e)) return std::to_string(i->value);
+        if (auto* b = as<BoolLit>(&e)) return b->value ? "true" : "false";
         return "";
     }
 
@@ -1723,7 +1806,7 @@ struct InterpImpl {
     }
 
     // ---- error classes ----
-    Value makeErrorValue(const TypeNode& type, const std::vector<ExprPtr>& args, std::shared_ptr<Env> env, bool warning) {
+    Value makeErrorValue(const TypeNode& type, const std::vector<ExprPtr>& args, const std::shared_ptr<Env>& env, bool warning) {
         std::string name = type.names.empty() ? "Error" : type.names[0];
         auto ei = eclasses.find(name);
         std::string msg = name;
@@ -1867,17 +1950,19 @@ struct InterpImpl {
                 if (hasArgs) {
                     if (pr->type.pointer) { Value av = args[0]; av.ptr = true; env->declare(pr->set_param, av); }
                     else env->declare(pr->set_param, cloneValue(args[0]));
-                    execBlock(pr->set_body, env);
+                    { ExitScope scope(*this); execBlock(pr->set_body, env); }
                     return mkNull();
                 }
-                try {
-                    Value r = execBlock(pr->get_body, env);
-                    if (pr->type.pointer) { r.ptr = true; return r; }
-                    return cloneValue(r);
-                } catch (ReturnSig& r) {
-                    if (pr->type.pointer) { r.v.ptr = true; return r.v; }
-                    return cloneValue(r.v);
+                Value r;
+                bool didReturn = false;
+                {
+                    ExitScope scope(*this);
+                    r = execBlock(pr->get_body, env);
+                    Value rv = scope.take(didReturn);
+                    if (didReturn) r = std::move(rv);
                 }
+                if (pr->type.pointer) { r.ptr = true; return r; }
+                return cloneValue(r);
             }
             auto c = obj.obj->field(name);
             return *c;
@@ -1952,14 +2037,14 @@ struct InterpImpl {
             p.allow_bare_await();   // the enclosing body decides what await means
             auto sub = p.parse_program();
             if (sub && !sub->free_funcs.empty() && !sub->free_funcs[0]->body.empty()) {
-                auto* r = dynamic_cast<ReturnStmt*>(sub->free_funcs[0]->body[0].get());
+                auto* r = as<ReturnStmt>(sub->free_funcs[0]->body[0].get());
                 if (r && r->value) return std::move(r->value);
             }
         } catch (...) {}
         return nullptr;
     }
 
-    Value evalFString(const std::string& text, std::shared_ptr<Env> env) {
+    Value evalFString(const std::string& text, const std::shared_ptr<Env>& env) {
         std::string out;
         std::string lit;   // literal run, decoded like a normal string
         auto flush = [&]() { out += decodeEscapes(lit); lit.clear(); };
@@ -1995,24 +2080,35 @@ struct InterpImpl {
     }
 
     // ---- expressions ----
-    Value eval(const Expr& e, std::shared_ptr<Env> env) {
+    Value eval(const Expr& e, const std::shared_ptr<Env>& env) {
         curLine = e.line;
-        if (auto* x = dynamic_cast<const IntLit*>(&e)) return mkInt(wrap32(x->value));
-        if (auto* x = dynamic_cast<const FloatLit*>(&e)) return mkFloat(x->value);
-        if (auto* x = dynamic_cast<const BoolLit*>(&e)) return mkBool(x->value);
-        if (auto* x = dynamic_cast<const StrLit*>(&e))
+        // Hottest expression kinds first: each check is one typeid compare.
+        if (auto* x = as<IdentExpr>(&e)) return getVar(env, x->name, e.line);
+        if (auto* x = as<BinaryExpr>(&e)) return evalBinary(*x, env);
+        if (auto* x = as<IntLit>(&e)) return mkInt(wrap32(x->value));
+        if (auto* x = as<AssignExpr>(&e)) {
+            if (!x->op.empty()) {
+                Value rhs = eval(*x->value, env);
+                return compoundAssign(*x->target, x->op, rhs, env);
+            }
+            Value v = eval(*x->value, env);
+            assign(*x->target, v, env);
+            return v;
+        }
+        if (auto* x = as<CallExpr>(&e)) return evalCall(*x, env);
+        if (auto* x = as<FloatLit>(&e)) return mkFloat(x->value);
+        if (auto* x = as<BoolLit>(&e)) return mkBool(x->value);
+        if (auto* x = as<StrLit>(&e))
             return x->is_fstring ? evalFString(x->value, env) : mkStr(decodeEscapes(x->value));
-        if (dynamic_cast<const NullLit*>(&e)) return mkNull();
-        if (dynamic_cast<const ErrorLit*>(&e))
+        if (as<NullLit>(&e)) return mkNull();
+        if (as<ErrorLit>(&e))
             return caught.empty() ? mkStr("") : mkStr(toStr(caught.back()));
-        if (dynamic_cast<const SelfExpr*>(&e)) {
+        if (as<SelfExpr>(&e)) {
             Cell c = env->find("self");
             if (!c) fail("self used outside a method");
             return *c;
         }
-        if (auto* x = dynamic_cast<const IdentExpr*>(&e)) return getVar(env, x->name, e.line);
-        if (auto* x = dynamic_cast<const BinaryExpr*>(&e)) return evalBinary(*x, env);
-        if (auto* x = dynamic_cast<const UnaryExpr*>(&e)) {
+        if (auto* x = as<UnaryExpr>(&e)) {
             if (x->op == UnOp::AddrOf) {
                 // &x, &obj.field, &a[i], &Type::static: a reference to the
                 // storage, resolved once.
@@ -2030,10 +2126,10 @@ struct InterpImpl {
             if (x->op == UnOp::BitNot) return mkInt(wrap32(~asInt(v)));
             return v;
         }
-        if (auto* x = dynamic_cast<const TernaryExpr*>(&e))
+        if (auto* x = as<TernaryExpr>(&e))
             return truthy(eval(*x->cond, env)) ? eval(*x->then_e, env) : eval(*x->else_e, env);
-        if (auto* x = dynamic_cast<const TypeNameExpr*>(&e)) return mkStr(x->type.to_str());
-        if (auto* x = dynamic_cast<const FieldNamesExpr*>(&e)) {
+        if (auto* x = as<TypeNameExpr>(&e)) return mkStr(x->type.to_str());
+        if (auto* x = as<FieldNamesExpr>(&e)) {
             Value a = mkArray();
             if (!x->type.names.empty()) {
                 auto ci = classes.find(x->type.names[0]);
@@ -2042,7 +2138,7 @@ struct InterpImpl {
             }
             return a;
         }
-        if (auto* x = dynamic_cast<const InsnExpr*>(&e)) {
+        if (auto* x = as<InsnExpr>(&e)) {
             unsigned long long v = x->arg ? (unsigned long long)asInt(eval(*x->arg, env)) : 0;
             if (x->name == "popcnt") return mkInt(__builtin_popcountll(v));
             if (x->name == "clz") return mkInt(v ? __builtin_clzll(v) : 64);
@@ -2052,33 +2148,24 @@ struct InterpImpl {
             if (x->name == "pause" || x->name == "nop") return mkNull();
             fail("unknown $insn intrinsic '" + x->name + "'");
         }
-        if (auto* x = dynamic_cast<const SyscallExpr*>(&e)) {
+        if (auto* x = as<SyscallExpr>(&e)) {
             std::vector<long long> a;
             for (auto& arg : x->args) a.push_back(asInt(eval(*arg, env)));
             while (a.size() < 7) a.push_back(0);
             return mkInt(::syscall((long)a[0], (long)a[1], (long)a[2], (long)a[3], (long)a[4], (long)a[5], (long)a[6]));
         }
-        if (auto* x = dynamic_cast<const AssignExpr*>(&e)) {
-            if (!x->op.empty()) {
-                Value rhs = eval(*x->value, env);
-                return compoundAssign(*x->target, x->op, rhs, env);
-            }
-            Value v = eval(*x->value, env);
-            assign(*x->target, v, env);
-            return v;
-        }
-        if (auto* x = dynamic_cast<const MemberExpr*>(&e)) {
+        if (auto* x = as<MemberExpr>(&e)) {
             Value obj = eval(*x->obj, env);
             return nativeMember(obj, x->member, {}, false);
         }
-        if (auto* x = dynamic_cast<const AwaitExpr*>(&e)) return awaitValue(eval(*x->value, env));
-        if (auto* x = dynamic_cast<const DerefExpr*>(&e)) {
+        if (auto* x = as<AwaitExpr>(&e)) return awaitValue(eval(*x->value, env));
+        if (auto* x = as<DerefExpr>(&e)) {
             Value v = eval(*x->operand, env);
             if (v.k == VK::Ref && v.ref) return *v.ref;
             v.ptr = false;   // *p is the pointee, not the pointer
             return v;
         }
-        if (auto* x = dynamic_cast<const IndexExpr*>(&e)) {
+        if (auto* x = as<IndexExpr>(&e)) {
             Value obj = eval(*x->obj, env);
             if (obj.k == VK::Func) {
                 // value-generic application f[3] / f[1, 2] -> bind template
@@ -2114,8 +2201,7 @@ struct InterpImpl {
             }
             fail("cannot index this value");
         }
-        if (auto* x = dynamic_cast<const CallExpr*>(&e)) return evalCall(*x, env);
-        if (auto* x = dynamic_cast<const NewExpr*>(&e)) {
+        if (auto* x = as<NewExpr>(&e)) {
             std::vector<Value> args;
             for (auto& a : x->args) args.push_back(eval(*a, env));
             std::string name = x->type.names.empty() ? "" : x->type.names[0];
@@ -2128,7 +2214,7 @@ struct InterpImpl {
             r.ptr = true;   // new T yields a T*
             return r;
         }
-        if (auto* x = dynamic_cast<const AllocExpr*>(&e)) {
+        if (auto* x = as<AllocExpr>(&e)) {
             std::string name = x->type.names.empty() ? "" : x->type.names[0];
             if (classes.count(name)) {
                 Value r = instantiate(name, {}, env, e.line, typeArgNames(x->type));
@@ -2137,30 +2223,30 @@ struct InterpImpl {
             }
             return mkNull();
         }
-        if (auto* x = dynamic_cast<const ArrayLit*>(&e)) {
+        if (auto* x = as<ArrayLit>(&e)) {
             Value a = mkArray();
             for (auto& it : x->items) a.arr->push_back(cloneValue(eval(*it, env)));
             return a;
         }
-        if (auto* x = dynamic_cast<const TupleExpr*>(&e)) {
+        if (auto* x = as<TupleExpr>(&e)) {
             Value a = mkArray();
             for (auto& it : x->items) a.arr->push_back(cloneValue(eval(*it, env)));
             return a;
         }
-        if (auto* x = dynamic_cast<const LambdaExpr*>(&e)) {
+        if (auto* x = as<LambdaExpr>(&e)) {
             auto fv = std::make_shared<FuncVal>();
             fv->lam = x;
             fv->closure = env;
             return mkFunc(fv);
         }
-        if (auto* x = dynamic_cast<const ElseExpr*>(&e)) return evalWithElse(*x->value, env, x->els);
-        if (auto* x = dynamic_cast<const CallErrExpr*>(&e)) {
+        if (auto* x = as<ElseExpr>(&e)) return evalWithElse(*x->value, env, x->els);
+        if (auto* x = as<CallErrExpr>(&e)) {
             return makeErrorValue(x->type, x->args, env, x->warning);
         }
         fail("unsupported expression in the interpreter");
     }
 
-    Value evalBinary(const BinaryExpr& b, std::shared_ptr<Env> env) {
+    Value evalBinary(const BinaryExpr& b, const std::shared_ptr<Env>& env) {
         if (b.op == BinOp::And) {
             Value l = eval(*b.l, env);
             if (!truthy(l)) return mkBool(false);
@@ -2336,8 +2422,8 @@ struct InterpImpl {
     }
 
     static bool is_lvalue(const Expr& e) {
-        return dynamic_cast<const IdentExpr*>(&e) || dynamic_cast<const MemberExpr*>(&e) ||
-               dynamic_cast<const IndexExpr*>(&e) || dynamic_cast<const DerefExpr*>(&e);
+        return as<IdentExpr>(&e) || as<MemberExpr>(&e) ||
+               as<IndexExpr>(&e) || as<DerefExpr>(&e);
     }
 
     // A resolved lvalue: the storage an expression names, readable and
@@ -2353,9 +2439,9 @@ struct InterpImpl {
         std::function<void(Value)> set;
     };
 
-    LValue lvalueSlot(const Expr& e, std::shared_ptr<Env> env) {
+    LValue lvalueSlot(const Expr& e, const std::shared_ptr<Env>& env) {
         LValue r;
-        if (auto* id = dynamic_cast<const IdentExpr*>(&e)) {
+        if (auto* id = as<IdentExpr>(&e)) {
             Cell c = env->find(id->name);
             if (c) {
                 r.valid = true;
@@ -2386,7 +2472,7 @@ struct InterpImpl {
             }
             return r;
         }
-        if (auto* m = dynamic_cast<const MemberExpr*>(&e)) {
+        if (auto* m = as<MemberExpr>(&e)) {
             Value obj = eval(*m->obj, env);          // once
             if (obj.k == VK::Object && obj.obj) {
                 if (findProp(obj.obj->cls, m->member)) {
@@ -2405,7 +2491,7 @@ struct InterpImpl {
             }
             return r;
         }
-        if (auto* ix = dynamic_cast<const IndexExpr*>(&e)) {
+        if (auto* ix = as<IndexExpr>(&e)) {
             if (ix->args.size() != 1) return r;
             LValue base = lvalueSlot(*ix->obj, env);
             Value obj = base.valid ? base.get() : eval(*ix->obj, env);
@@ -2423,7 +2509,7 @@ struct InterpImpl {
             }
             return r;
         }
-        if (auto* d = dynamic_cast<const DerefExpr*>(&e)) {
+        if (auto* d = as<DerefExpr>(&e)) {
             Value pv = eval(*d->operand, env);       // once
             if (pv.k == VK::Ref && pv.ref) {
                 Cell c = pv.ref;
@@ -2435,8 +2521,8 @@ struct InterpImpl {
             return r;
         }
         // a.front() / a.back() / a.at(i) return a reference in C++.
-        if (auto* call = dynamic_cast<const CallExpr*>(&e)) {
-            auto* m = dynamic_cast<const MemberExpr*>(call->callee.get());
+        if (auto* call = as<CallExpr>(&e)) {
+            auto* m = as<MemberExpr>(call->callee.get());
             if (!m) return r;
             LValue base = lvalueSlot(*m->obj, env);
             Value obj = base.valid ? base.get() : eval(*m->obj, env);
@@ -2497,8 +2583,8 @@ struct InterpImpl {
         return target;
     }
 
-    void assign(const Expr& target, Value v, std::shared_ptr<Env> env) {
-        if (auto* id = dynamic_cast<const IdentExpr*>(&target)) {
+    void assign(const Expr& target, Value v, const std::shared_ptr<Env>& env) {
+        if (auto* id = as<IdentExpr>(&target)) {
             Cell c = env->find(id->name);
             if (!c) {
                 size_t p = id->name.find("::");
@@ -2522,7 +2608,7 @@ struct InterpImpl {
             *c = cloneValue(v);
             return;
         }
-        if (auto* m = dynamic_cast<const MemberExpr*>(&target)) {
+        if (auto* m = as<MemberExpr>(&target)) {
             Value obj = eval(*m->obj, env);
             if (obj.k == VK::Object && obj.obj) {
                 if (auto* pr = findProp(obj.obj->cls, m->member)) {
@@ -2530,7 +2616,7 @@ struct InterpImpl {
                     e->declare("self", obj);
                     if (pr->type.pointer) { v.ptr = true; e->declare(pr->set_param, v); }
                     else e->declare(pr->set_param, cloneValue(v));
-                    execBlock(pr->set_body, e);
+                    { ExitScope scope(*this); execBlock(pr->set_body, e); }
                     return;
                 }
                 if (fieldIsPointer(*obj.obj, m->member)) { v.ptr = true; *obj.obj->field(m->member) = v; }
@@ -2539,7 +2625,7 @@ struct InterpImpl {
             }
             fail("cannot assign member on this value");
         }
-        if (auto* ix = dynamic_cast<const IndexExpr*>(&target)) {
+        if (auto* ix = as<IndexExpr>(&target)) {
             Value idx = ix->args.empty() ? mkNull() : eval(*ix->args[0], env);   // once
             LValue slot = ix->args.size() == 1 ? lvalueSlot(*ix->obj, env) : LValue{};
             Value obj = slot.valid ? slot.get() : eval(*ix->obj, env);
@@ -2569,7 +2655,7 @@ struct InterpImpl {
             }
             fail("cannot index-assign this value");
         }
-        if (auto* d = dynamic_cast<const DerefExpr*>(&target)) {
+        if (auto* d = as<DerefExpr>(&target)) {
             Value pv = eval(*d->operand, env);
             if (pv.k == VK::Ref && pv.ref) { *pv.ref = cloneValue(v); return; }
             // *p where p points at an object: C++ copy-assigns into the
@@ -2594,9 +2680,9 @@ struct InterpImpl {
 
     // x op= e: like assign(), but the target's subexpressions (a and i in
     // a[i] op= e) are evaluated exactly once, as in C++.
-    Value compoundAssign(const Expr& target, const std::string& op, Value rhs, std::shared_ptr<Env> env) {
+    Value compoundAssign(const Expr& target, const std::string& op, Value rhs, const std::shared_ptr<Env>& env) {
         BinOp bop = compoundOp(op);
-        if (auto* id = dynamic_cast<const IdentExpr*>(&target)) {
+        if (auto* id = as<IdentExpr>(&target)) {
             Cell c = env->find(id->name);
             if (!c) {
                 // static field: Type::name
@@ -2622,7 +2708,7 @@ struct InterpImpl {
             *c = cloneValue(nv);
             return nv;
         }
-        if (auto* m = dynamic_cast<const MemberExpr*>(&target)) {
+        if (auto* m = as<MemberExpr>(&target)) {
             Value obj = eval(*m->obj, env);          // once
             if (obj.k == VK::Object && obj.obj) {
                 if (findProp(obj.obj->cls, m->member)) {
@@ -2639,7 +2725,7 @@ struct InterpImpl {
             }
             fail("cannot assign member on this value");
         }
-        if (auto* ix = dynamic_cast<const IndexExpr*>(&target)) {
+        if (auto* ix = as<IndexExpr>(&target)) {
             if (ix->args.size() != 1) fail("template arguments cannot be assigned");
             Value idx = eval(*ix->args[0], env);     // once
             LValue slot = lvalueSlot(*ix->obj, env); // once
@@ -2671,7 +2757,7 @@ struct InterpImpl {
             }
             fail("cannot index-assign this value");
         }
-        if (auto* d = dynamic_cast<const DerefExpr*>(&target)) {
+        if (auto* d = as<DerefExpr>(&target)) {
             Value pv = eval(*d->operand, env);       // once
             if (pv.k == VK::Ref && pv.ref) {
                 Value nv = applyBinary(bop, *pv.ref, rhs);
@@ -2703,12 +2789,12 @@ struct InterpImpl {
         fail("unknown compound assignment operator " + op);
     }
 
-    Value evalCall(const CallExpr& c, std::shared_ptr<Env> env) {
+    Value evalCall(const CallExpr& c, const std::shared_ptr<Env>& env) {
         std::vector<Value> args;
         for (auto& a : c.args) args.push_back(eval(*a, env));
 
         // member call: obj.method(...)
-        if (auto* m = dynamic_cast<const MemberExpr*>(c.callee.get())) {
+        if (auto* m = as<MemberExpr>(c.callee.get())) {
             Value obj = eval(*m->obj, env);
             if (obj.k == VK::Object && obj.obj) {
                 if (auto* fn = findMethod(obj.obj->cls, m->member)) {
@@ -2725,7 +2811,7 @@ struct InterpImpl {
         }
 
         // plain name call
-        if (auto* id = dynamic_cast<const IdentExpr*>(c.callee.get())) {
+        if (auto* id = as<IdentExpr>(c.callee.get())) {
             const std::string& name = id->name;
             if (isBuiltin(name)) return callBuiltin(name, args);
             // Awaitable runtime hook (the generated runtime's ijr::after).
@@ -2792,8 +2878,8 @@ struct InterpImpl {
 
         // T[A](...) - a generic class constructor with explicit type args
         // (Box[Shape](...)), or f[3](...) - value generics.
-        if (auto* ix = dynamic_cast<const IndexExpr*>(c.callee.get())) {
-            if (auto* id = dynamic_cast<const IdentExpr*>(ix->obj.get())) {
+        if (auto* ix = as<IndexExpr>(c.callee.get())) {
+            if (auto* id = as<IdentExpr>(ix->obj.get())) {
                 auto ci = classes.find(id->name);
                 if (ci != classes.end()) {
                     std::vector<std::string> targs;
@@ -2975,18 +3061,24 @@ struct InterpImpl {
                     // value is not shown).
                     bool lastIsExpr = false;
                     if (!entry->body.empty()) {
-                        if (auto* es = dynamic_cast<const ExprStmt*>(entry->body.back().get()))
-                            lastIsExpr = dynamic_cast<const AssignExpr*>(es->expr.get()) == nullptr;
+                        if (auto* es = as<ExprStmt>(entry->body.back().get()))
+                            lastIsExpr = as<AssignExpr>(es->expr.get()) == nullptr;
                     }
-                    try {
-                        auto runCell = [&]() -> Value { return execBlock(entry->body, globals); };
-                        Value v = entry->has_await ? runFiber(runCell) : runCell();
-                        if (lastIsExpr && v.k != VK::Null) std::cout << toStr(v) << "\n";
-                    } catch (ReturnSig& rs) {
+                    returning = false;
+                    loopExit = LoopExit::None;
+                    auto runCell = [&]() -> Value { return execBlock(entry->body, globals); };
+                    Value v = entry->has_await ? runFiber(runCell) : runCell();
+                    if (returning) {
                         // main's exit code is not output; a top-level expression
                         // in a Normal cell shows its value, like the REPL.
-                        if (!mainCell && rs.v.k != VK::Null) std::cout << toStr(rs.v) << "\n";
+                        if (!mainCell && retValue.k != VK::Null) std::cout << toStr(retValue) << "\n";
+                    } else if (lastIsExpr && v.k != VK::Null) {
+                        std::cout << toStr(v) << "\n";
                     }
+                    returning = false;
+                    retValue = Value();
+                    if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; throw BreakSig{}; }
+                    if (loopExit == LoopExit::Continue) { loopExit = LoopExit::None; throw ContinueSig{}; }
                 }
             }
         } catch (RuntimeErr& e) {
