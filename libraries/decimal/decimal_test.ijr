@@ -151,4 +151,38 @@ func main() -> int:
     Context c20
     c20.prec = 20
     if c20.sqrt(decimal_parse("2")).to_str() != "1.4142135623730950488": return 94
+
+    ` ---- exp / ln / log10 ----
+    Context tc
+    if tc.exp(decimal_int(1)).to_str() != "2.718281828459045235360287471": return 95
+    if tc.exp(decimal_int(-1)).to_str() != "0.3678794411714423215955237702": return 96
+    if tc.exp(decimal_parse("0.5")).to_str() != "1.648721270700128146848650788": return 97
+    if tc.ln(decimal_int(2)).to_str() != "0.6931471805599453094172321215": return 98
+    if tc.ln(decimal_int(10)).to_str() != "2.302585092994045684017991455": return 99
+    if tc.ln(decimal_parse("0.5")).to_str() != "-0.6931471805599453094172321215": return 100
+    if tc.log10(decimal_int(1000)).to_str() != "3": return 101
+    if tc.log10(decimal_int(2)).to_str() != "0.3010299956639811952137388947": return 102
+    if tc.exp(decimal_int(0)).to_str() != "1": return 103
+    if tc.ln(decimal_int(1)).to_str() != "0": return 104
+    if tc.exp(tc.ln(decimal_int(2))) != decimal_int(2): return 105
+    if (tc.ln(tc.exp(decimal_parse("0.5"))) - decimal_parse("0.5")).abs() >= decimal_parse("1e-25"): return 106
+    if tc.exp(decimal_parse("1e12")).invalid == false: return 107
+    if tc.ln(decimal_int(0)).invalid == false: return 108
+    if tc.ln(decimal_int(-1)).invalid == false: return 109
+    Context tc5
+    tc5.prec = 5
+    if tc5.exp(decimal_int(1)).to_str() != "2.7183": return 110
+    if tc5.ln(decimal_int(2)).to_str() != "0.69315": return 111
+    if tc5.exp(decimal_parse("0.5")).to_str() != "1.6487": return 112
+    if decimal_exp(decimal_int(1)).to_str() != "2.718281828459045235360287471": return 113
+    if decimal_ln(decimal_int(2)).to_str() != "0.6931471805599453094172321215": return 114
+
+    ` ---- more Context methods ----
+    if tc.to_integral_value(decimal_parse("1.5")).to_str() != "2": return 115
+    if tc.to_integral_value(decimal_parse("2.5")).to_str() != "2": return 116
+    if tc.to_integral_value(decimal_parse("-2.5")).to_str() != "-2": return 117
+    if tc.max(decimal_int(3), decimal_int(5)) != decimal_int(5): return 118
+    if tc.min(decimal_int(3), decimal_int(5)) != decimal_int(3): return 119
+    if tc.copy_abs(decimal_int(-7)) != decimal_int(7): return 120
+    if tc.copy_negate(decimal_int(7)) != decimal_int(-7): return 121
     return 0

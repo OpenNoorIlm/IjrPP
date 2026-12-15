@@ -104,6 +104,21 @@ func main() -> int:
     array[int] not_attr = t.select(-1, "//*[not(@id)]")
     if not_attr.size() != 3: return 59
 
+    ` [contains(...)] and [starts-with(...)] predicates
+    array[int] ca = t.select(-1, "//item[contains(@id, 'a')]")
+    if ca.size() != 1 or ca[0] != items[0]: return 65
+    array[int] ct = t.select(-1, "//item[contains(text(), 'tw')]")
+    if ct.size() != 1 or ct[0] != items[1]: return 66
+    array[int] sb = t.select(-1, "//item[starts-with(@id, 'b')]")
+    if sb.size() != 1 or sb[0] != items[1]: return 67
+    array[int] so = t.select(-1, "//item[starts-with(text(), 'on')]")
+    if so.size() != 1 or so[0] != items[0]: return 68
+    array[int] cdot = t.select(-1, "//*[contains(., 'three')]")
+    if cdot.size() != 1 or cdot[0] != things[0]: return 69
+    if t.select(-1, "//item[contains(@id, 'zz')]").size() != 0: return 70
+    if t.select(-1, "//item[starts-with(@id, 'zz')]").size() != 0: return 71
+    if t.select(-1, "//item[contains(text(), 'one, two')]").size() != 0: return 72
+
     ` to_str round trips
     XmlTree t2
     if not t2.parse(t.to_str()): return 60

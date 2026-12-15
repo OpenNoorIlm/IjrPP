@@ -4,9 +4,10 @@
 ` (truncated).  Parsing accepts signs, fractions and exponents and keeps the
 ` written scale ("1.50" stays "1.50"); to_str renders that scale back.
 ` Rounding is half-up (quantize/round), and invalid operations set `invalid`
-` and `error` instead of raising.  No context/precision object yet.
-` Names carry a decimal_ prefix (class Decimal) because imported modules
-` share one namespace.
+` and `error` instead of raising.  Context carries precision/rounding and the
+` arithmetic plus exp/ln/log10 (range-reduced Taylor/atanh series with guard
+` digits).  Names carry a decimal_ prefix (class Decimal) because imported
+` modules share one namespace.
 
 include <cmath>
 
@@ -359,6 +360,39 @@ func decimal_round_name(int(mode)) -> str:
     if mode == 5: return "ROUND_HALF_DOWN"
     return "ROUND_HALF_EVEN"
 
+` ---- exp / ln helpers ----
+
+` m in [1, 10) and k with |x| = m * 10^k (x must be non-zero).
+func decimal_reduce10(Decimal(x), ref Decimal(m), ref int(k)) -> nothing:
+    int nd = decimal_digit_count(x.digits)
+    m.digits = x.digits
+    m.exp = -(nd - 1)
+    k = nd - 1 + x.exp
+
+` atanh(z) = z + z^3/3 + z^5/5 + ... with divisions at the working precision.
+func decimal_atanh(Decimal(z), int(terms), Context(w)) -> Decimal:
+    Decimal z2 = w.apply(z * z)
+    Decimal term = z
+    Decimal sum = z
+    for (int n = 1; n <= terms; n++):
+        term = w.apply(term * z2)
+        sum = sum + w.div(term, decimal_int(2 * n + 1))
+    return sum
+
+` ln(m) for m > 0, via 2*atanh((m-1)/(m+1)).
+func decimal_ln_m(Decimal(m), Context(w)) -> Decimal:
+    Decimal one = decimal_int(1)
+    Decimal z = w.div(m - one, m + one)
+    int terms = w.prec * 6 + 10
+    return decimal_atanh(z, terms, w) * decimal_int(2)
+
+` A working context with guard digits for the series.
+func decimal_work(Context(c)) -> Context:
+    Context w
+    w.prec = c.prec + 10
+    w.rounding = c.rounding
+    return w
+
 ` A precision/rounding context: apply() rounds a value to prec significant
 ` digits with the chosen rounding mode; the arithmetic methods apply it to
 ` their results.
@@ -473,5 +507,96 @@ class Context():
             return self.div(decimal_int(1), acc)
         return self.apply(acc)
 
+    ` e^a by range reduction (a = r + k*ln10) and a Taylor series.
+    Public func exp(child: self, Decimal(a)) -> Decimal:
+        Decimal r
+        if a.digits == 0:
+            r.from_int(1)
+            return r
+        Context w = decimal_work(self)
+        Decimal ln10 = decimal_ln_m(decimal_int(10), w)
+        Decimal q = w.div(a, ln10)
+        int mag = q.exp + decimal_digit_count(q.digits)
+        if mag > 9:
+            r.invalid = true
+            r.error = "exp overflow"
+            return r
+        Decimal kq = q.quantize(0)
+        int k = kq.to_int()
+        Decimal rem = a - decimal_int(k) * ln10
+        Decimal sum = decimal_int(1)
+        Decimal term = decimal_int(1)
+        int terms = w.prec * 2 + 20
+        for (int n = 1; n <= terms; n++):
+            term = w.div(term * rem, decimal_int(n))
+            sum = sum + term
+            if term.digits == 0:
+                break
+        ` multiply by 10^k by shifting the exponent
+        sum.exp = sum.exp + k
+        return self.apply(sum)
+
+    ` Natural logarithm of a positive value.
+    Public func ln(child: self, Decimal(a)) -> Decimal:
+        Decimal r
+        if a.digits == 0:
+            r.invalid = true
+            r.error = "ln of zero"
+            return r
+        if a.digits < 0:
+            r.invalid = true
+            r.error = "ln of a negative number"
+            return r
+        Context w = decimal_work(self)
+        Decimal m
+        int k = 0
+        decimal_reduce10(a, m, k)
+        Decimal lnm = decimal_ln_m(m, w)
+        Decimal ln10 = decimal_ln_m(decimal_int(10), w)
+        r = lnm + decimal_int(k) * ln10
+        r = self.apply(r)
+        if r.digits == 0:
+            r.exp = 0
+        return r
+
+    Public func log10(child: self, Decimal(a)) -> Decimal:
+        Decimal l = self.ln(a)
+        if l.invalid:
+            return l
+        Context w = decimal_work(self)
+        Decimal ln10 = decimal_ln_m(decimal_int(10), w)
+        Decimal r = self.div(l, ln10)
+        r.normalize()
+        return r
+
+    ` Round to an integer with this context's rounding mode.
+    Public func to_integral_value(child: self, Decimal(d)) -> Decimal:
+        return self.round_to(d, 0)
+
+    Public func max(child: self, Decimal(a), Decimal(b)) -> Decimal:
+        return a >= b ? a : b
+
+    Public func min(child: self, Decimal(a), Decimal(b)) -> Decimal:
+        return a <= b ? a : b
+
+    Public func copy_abs(child: self, Decimal(d)) -> Decimal:
+        return d.abs()
+
+    Public func copy_negate(child: self, Decimal(d)) -> Decimal:
+        return d.neg()
+
     Public func to_str(child: self) -> str:
         return "Context(prec=" + str(self.prec) + ", rounding=" + decimal_round_name(self.rounding) + ")"
+
+` exp/ln/log10 with a default (28-digit) Context.
+func decimal_exp(Decimal(d)) -> Decimal:
+    Context c
+    return c.exp(d)
+
+func decimal_ln(Decimal(d)) -> Decimal:
+    Context c
+    return c.ln(d)
+
+func decimal_log10(Decimal(d)) -> Decimal:
+    Context c
+    return c.log10(d)

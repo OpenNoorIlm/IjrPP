@@ -223,6 +223,21 @@ func xml_unquote_val(str(s)) -> str:
             return s.substr(1, s.size() - 2)
     return s
 
+` Split "left, right" at the first comma outside quotes.
+func xml_split_arg(str(s), ref str(left), ref str(right)) -> bool:
+    str quote = ""
+    for (int i = 0; i < s.size(); i++):
+        str ch = s.substr(i, 1)
+        if quote.size() > 0:
+            if ch == quote: quote = ""
+        else if ch == "\"" or ch == "'":
+            quote = ch
+        else if ch == ",":
+            left = xml_trim(s.substr(0, i))
+            right = xml_trim(s.substr(i + 1))
+            return true
+    return false
+
 ` A prefix -> namespace URI table ("" is the default namespace).
 Public class XmlNamespaces():
     Public array[str] prefixes
@@ -750,6 +765,15 @@ Public class XmlTree():
             c = self.nodes[c].next
         return r
 
+    ` Value of a predicate operand: @attr, text(), . or a quoted literal.
+    Public func pred_operand(child: self, int(idx), str(expr)) -> str:
+        str e = xml_trim(expr)
+        if e == "." or e == "text()":
+            return self.text(idx)
+        if e.size() > 0 and e.substr(0, 1) == "@":
+            return self.attr(idx, e.substr(1))
+        return xml_unquote_val(e)
+
     ` Evaluate one predicate (positional [n] is handled by select).
     Public func pred_ok(child: self, int(idx), str(pred)) -> bool:
         str p = xml_trim(pred)
@@ -769,6 +793,22 @@ Public class XmlTree():
             return self.text(idx) == want
         if p.size() > 5 and p.substr(0, 4) == "not(":
             return not self.pred_ok(idx, p.substr(4, p.size() - 5))
+        ` contains(EXPR, str) and starts-with(EXPR, str)
+        if p.size() > 10 and p.substr(0, 9) == "contains(" and p.substr(p.size() - 1, 1) == ")":
+            str left = ""
+            str right = ""
+            if xml_split_arg(p.substr(9, p.size() - 10), left, right):
+                int hit = self.pred_operand(idx, left).find(self.pred_operand(idx, right), 0)
+                return hit >= 0
+            return false
+        if p.size() > 13 and p.substr(0, 12) == "starts-with(" and p.substr(p.size() - 1, 1) == ")":
+            str left = ""
+            str right = ""
+            if xml_split_arg(p.substr(12, p.size() - 13), left, right):
+                str v = self.pred_operand(idx, left)
+                str w = self.pred_operand(idx, right)
+                return w.size() <= v.size() and v.substr(0, w.size()) == w
+            return false
         ` [tag]: has a direct child with that name
         int c = self.nodes[idx].first
         while c >= 0:
