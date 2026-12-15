@@ -458,6 +458,7 @@ int ijrsdk_select(float*, float*, float*, float*, int);
 int ijrsdk_log_softmax(float*, float*, int, int);
 int ijrsdk_log_softmax_backward(float*, float*, float*, int, int);
 int ijrsdk_gather1(float*, int64_t*, float*, int, int);
+int ijrsdk_gather_vec(float*, int64_t*, float*, int, int);
 }
 
 namespace {
@@ -468,13 +469,17 @@ enum Route {
   kAdd, kMul, kSub, kDiv, kRelu, kSqrt, kExp, kNeg, kMatmul,
   kLog, kAbs, kTanh, kSigmoid, kMax, kMin, kSum, kSoftmax, kDot, kScale,
   kCmp, kSelect, kLogSoftmax, kLogSoftmaxBwd, kGather,
+  kThresholdBwd, kAddInplace, kMulInplace, kDivInplace, kAddcmul, kAddcdiv,
+  kLerp,
   kRouteCount
 };
 
 const char* const kRouteNames[kRouteCount] = {
     "vecadd", "mul", "sub", "div", "relu", "sqrt", "exp", "neg", "matmul",
     "log", "abs", "tanh", "sigmoid", "max", "min", "sum", "softmax", "dot",
-    "scale", "cmp", "select", "log_softmax", "log_softmax_bwd", "gather"};
+    "scale", "cmp", "select", "log_softmax", "log_softmax_bwd", "gather",
+    "threshold_backward", "add_", "mul_", "div_", "addcmul_", "addcdiv_",
+    "lerp_"};
 
 // The kinds of ijrsdk_bulk (torch_ijrsdk/bridge.ijr): the same op set, but the
 // bridge runs the kernel on borrowed views of the caller's buffers instead of
@@ -939,30 +944,37 @@ at::Tensor where_scalar_other(const at::Tensor& cond, const at::Tensor& self,
 
 // ------------------------------------------- log-softmax / nll_loss
 
-// The last-dimension view of a tensor as rows x cols (rows may be 0).
-static bool last_dim_2d(const at::Tensor& t, int64_t dim, int& rows,
-                        int& cols) {
+// The same tensor with `dim` moved to the last position (a view when it is
+// already there) and back - the SDK log-softmax kernel works on rows x cols.
+static at::Tensor to_last_dim(const at::Tensor& t, int64_t dim) {
   const int64_t d = dim < 0 ? dim + t.dim() : dim;
-  if (t.dim() < 1 || d != t.dim() - 1) return false;
-  cols = static_cast<int>(t.size(-1));
-  const int64_t n = t.numel();
-  rows = cols == 0 ? 0 : static_cast<int>(n / cols);
-  return n <= std::numeric_limits<int>::max();
+  return d == t.dim() - 1 ? t : t.movedim(d, -1);
+}
+
+static at::Tensor from_last_dim(const at::Tensor& t, int64_t dim) {
+  const int64_t d = dim < 0 ? dim + t.dim() : dim;
+  return d == t.dim() - 1 ? t : t.movedim(-1, d);
 }
 
 at::Tensor _log_softmax(const at::Tensor& self, int64_t dim,
                         bool half_to_float) {
-  int rows = 0, cols = 0;
-  if (!half_to_float && sdk_ok(self) && self.numel() > 0 &&
-      last_dim_2d(self, dim, rows, cols) &&
+  if (!half_to_float && sdk_ok(self) && self.dim() >= 1 &&
+      self.numel() > 0 &&
+      self.numel() <= std::numeric_limits<int>::max() &&
       work_type(self.scalar_type()) == at::kFloat) {
     at::Tensor in = sdk_input(self, at::kFloat);
-    SdkOut o = sdk_out(in.sizes(), self.options(), at::kFloat);
-    const int rc = ijrsdk_log_softmax(in.data_ptr<float>(),
-                                     o.buffer.data_ptr<float>(), rows, cols);
-    TORCH_CHECK(rc == 0, "ijrsdk log_softmax failed: ", rc);
-    count(kLogSoftmax);
-    return o.finish();
+    at::Tensor src = to_last_dim(in, dim).contiguous();
+    const int cols = static_cast<int>(src.size(-1));
+    if (cols > 0) {
+      const int rows = static_cast<int>(src.numel() / cols);
+      SdkOut o = sdk_out(src.sizes(), self.options(), at::kFloat);
+      const int rc = ijrsdk_log_softmax(src.data_ptr<float>(),
+                                       o.buffer.data_ptr<float>(), rows,
+                                       cols);
+      TORCH_CHECK(rc == 0, "ijrsdk log_softmax failed: ", rc);
+      count(kLogSoftmax);
+      return from_last_dim(o.finish(), dim);
+    }
   }
   return to_device(at::_log_softmax(cpu_alias(self), dim, half_to_float), self);
 }
@@ -970,21 +982,26 @@ at::Tensor _log_softmax(const at::Tensor& self, int64_t dim,
 at::Tensor _log_softmax_backward_data(const at::Tensor& grad_output,
                                      const at::Tensor& output, int64_t dim,
                                      at::ScalarType input_dtype) {
-  int rows = 0, cols = 0;
   if (sdk_ok(grad_output) && sdk_ok(output) &&
       grad_output.scalar_type() == output.scalar_type() &&
-      grad_output.numel() > 0 &&
-      last_dim_2d(grad_output, dim, rows, cols) &&
+      grad_output.dim() >= 1 && grad_output.numel() > 0 &&
+      grad_output.numel() <= std::numeric_limits<int>::max() &&
       work_type(grad_output.scalar_type()) == at::kFloat) {
-    at::Tensor g = sdk_input(grad_output, at::kFloat);
-    at::Tensor y = sdk_input(output, at::kFloat);
-    SdkOut o = sdk_out(g.sizes(), grad_output.options(), at::kFloat);
-    const int rc = ijrsdk_log_softmax_backward(
-        g.data_ptr<float>(), y.data_ptr<float>(), o.buffer.data_ptr<float>(),
-        rows, cols);
-    TORCH_CHECK(rc == 0, "ijrsdk log_softmax backward failed: ", rc);
-    count(kLogSoftmaxBwd);
-    return o.finish();
+    at::Tensor g =
+        to_last_dim(sdk_input(grad_output, at::kFloat), dim).contiguous();
+    at::Tensor y =
+        to_last_dim(sdk_input(output, at::kFloat), dim).contiguous();
+    const int cols = static_cast<int>(g.size(-1));
+    if (cols > 0 && g.sizes() == y.sizes()) {
+      const int rows = static_cast<int>(g.numel() / cols);
+      SdkOut o = sdk_out(g.sizes(), grad_output.options(), at::kFloat);
+      const int rc = ijrsdk_log_softmax_backward(
+          g.data_ptr<float>(), y.data_ptr<float>(), o.buffer.data_ptr<float>(),
+          rows, cols);
+      TORCH_CHECK(rc == 0, "ijrsdk log_softmax backward failed: ", rc);
+      count(kLogSoftmaxBwd);
+      return from_last_dim(o.finish(), dim);
+    }
   }
   return to_device(
       at::_log_softmax_backward_data(cpu_alias(grad_output),
@@ -1016,60 +1033,163 @@ static at::Tensor target_as_float(const at::Tensor& target,
 at::Tensor sum(const at::Tensor& self, std::optional<at::ScalarType> dtype);
 at::Tensor mul_scalar(const at::Tensor& self, const at::Scalar& other);
 
-std::tuple<at::Tensor, at::Tensor> nll_loss_forward(
+// The native nll_loss of a 2-D [rows, classes] input and a 1-D target.
+// Returns nothing when the configuration is not supported (the caller then
+// runs the cpu kernel).  weight may be undefined (the common case) or a
+// [classes] float tensor.
+static std::optional<std::tuple<at::Tensor, at::Tensor>> nll_forward_native(
     const at::Tensor& self, const at::Tensor& target,
     const std::optional<at::Tensor>& weight, int64_t reduction,
     int64_t ignore_index) {
   const bool reduction_ok = reduction == 0 || reduction == 1 || reduction == 2;
-  if (target.defined() && !(weight.has_value() && weight->defined()) && reduction_ok &&
-      self.device().type() == kDeviceType &&
-      self.scalar_type() == at::kFloat && self.dim() == 2 &&
-      self.size(1) > 0 && self.numel() <= std::numeric_limits<int>::max() &&
-      target.device().type() == kDeviceType &&
-      target.scalar_type() == at::kLong && target.dim() == 1 &&
-      target.size(0) == self.size(0)) {
-    const int rows = static_cast<int>(self.size(0));
-    const int cols = static_cast<int>(self.size(1));
-    int64_t valid = 0;
-    bool in_range = true;
-    at::Tensor idxf = target_as_float(target, self, ignore_index, cols,
-                                     valid, in_range);
-    if (in_range && !(reduction == 1 && valid == 0)) {
-      // ignored / out-of-range rows gather class 0 and are masked below
-      at::Tensor idx = cpu_alias(target).contiguous();
-      const int64_t* ip = idx.data_ptr<int64_t>();
-      at::Tensor safe = idx.clone();
-      int64_t* sp = safe.data_ptr<int64_t>();
-      for (int i = 0; i < rows; ++i) {
-        if (sp[i] == ignore_index || sp[i] < 0 || sp[i] >= cols) sp[i] = 0;
-      }
-      at::Tensor in = sdk_input(self, at::kFloat);
-      at::Tensor picked = at::empty({rows}, self.options());
-      const int rc = ijrsdk_gather1(in.data_ptr<float>(), sp,
-                                    picked.data_ptr<float>(), rows, cols);
-      TORCH_CHECK(rc == 0, "ijrsdk gather failed: ", rc);
-      count(kGather);
+  const bool has_weight = weight.has_value() && weight->defined();
+  if (!(target.defined() && reduction_ok &&
+        self.device().type() == kDeviceType &&
+        self.scalar_type() == at::kFloat && self.dim() == 2 &&
+        self.size(1) > 0 && self.numel() <= std::numeric_limits<int>::max() &&
+        target.device().type() == kDeviceType &&
+        target.scalar_type() == at::kLong && target.dim() == 1 &&
+        target.size(0) == self.size(0))) {
+    return std::nullopt;
+  }
+  if (has_weight &&
+      !(weight->device().type() == kDeviceType &&
+        weight->scalar_type() == at::kFloat && weight->dim() == 1 &&
+        weight->size(0) == self.size(1))) {
+    return std::nullopt;
+  }
+  const int rows = static_cast<int>(self.size(0));
+  const int cols = static_cast<int>(self.size(1));
+  int64_t valid = 0;
+  bool in_range = true;
+  at::Tensor idxf = target_as_float(target, self, ignore_index, cols, valid,
+                                   in_range);
+  // an out-of-range class is ATen's error to raise; mean of nothing is nan
+  if (!in_range || (reduction == 1 && valid == 0)) return std::nullopt;
 
-      at::Tensor ignore_t =
-          at::scalar_tensor(ignore_index, self.options());
-      at::Tensor valid_mask = cmp_tensor(idxf, ignore_t, kCmpNe);
-      at::Tensor negp = torch_ijrsdk::neg(picked);
-      at::Tensor masked = where_self(valid_mask, negp, at::zeros_like(negp));
+  // ignored / out-of-range rows gather class 0 and are masked below
+  at::Tensor idx = cpu_alias(target).contiguous();
+  at::Tensor safe = idx.clone();
+  int64_t* sp = safe.data_ptr<int64_t>();
+  for (int i = 0; i < rows; ++i) {
+    if (sp[i] == ignore_index || sp[i] < 0 || sp[i] >= cols) sp[i] = 0;
+  }
+  at::Tensor in = sdk_input(self, at::kFloat);
+  at::Tensor picked = at::empty({rows}, self.options());
+  int rc = ijrsdk_gather1(in.data_ptr<float>(), sp,
+                          picked.data_ptr<float>(), rows, cols);
+  TORCH_CHECK(rc == 0, "ijrsdk gather failed: ", rc);
+  count(kGather);
 
-      at::Tensor out;
-      if (reduction == 0) {
-        out = masked;
-      } else {
-        at::Tensor s = torch_ijrsdk::sum(masked, std::nullopt);
-        out = reduction == 1
-                  ? mul_scalar(s, at::Scalar(1.0 / static_cast<double>(valid)))
-                  : s;
-      }
-      at::Tensor total = at::empty({}, self.options());
-      cpu_alias(total).fill_(reduction == 0 ? 0.0
-                                           : static_cast<double>(valid));
-      return {out, total};
+  at::Tensor ignore_t = at::scalar_tensor(ignore_index, self.options());
+  at::Tensor valid_mask = cmp_tensor(idxf, ignore_t, kCmpNe);
+  // the per-row weight, zero for ignored rows (ones when no weight is given)
+  at::Tensor wg;
+  if (has_weight) {
+    at::Tensor wsrc = sdk_input(*weight, at::kFloat);
+    at::Tensor wraw = at::empty({rows}, self.options());
+    rc = ijrsdk_gather_vec(wsrc.data_ptr<float>(), sp,
+                           wraw.data_ptr<float>(), rows, cols);
+    TORCH_CHECK(rc == 0, "ijrsdk gather_vec failed: ", rc);
+    wg = where_self(valid_mask, wraw, at::zeros_like(wraw));
+  } else {
+    wg = where_self(valid_mask, at::ones_like(idxf), at::zeros_like(idxf));
+  }
+  at::Tensor term = mul_tensor(torch_ijrsdk::neg(picked), wg);
+
+  at::Tensor total = at::empty({}, self.options());
+  at::Tensor out;
+  if (reduction == 0) {
+    out = term;
+    cpu_alias(total).fill_(0.0);
+  } else {
+    at::Tensor s = torch_ijrsdk::sum(term, std::nullopt);
+    at::Tensor tw = torch_ijrsdk::sum(wg, std::nullopt);
+    out = reduction == 2 ? s : div_tensor(s, tw);
+    cpu_alias(total).fill_(static_cast<double>(cpu_alias(tw).item<float>()));
+  }
+  return std::make_tuple(out, total);
+}
+
+static std::optional<at::Tensor> nll_backward_native(
+    const at::Tensor& grad_output, const at::Tensor& self,
+    const at::Tensor& target, const std::optional<at::Tensor>& weight,
+    int64_t reduction, int64_t ignore_index,
+    const at::Tensor& total_weight) {
+  const bool reduction_ok = reduction == 0 || reduction == 1 || reduction == 2;
+  const bool has_weight = weight.has_value() && weight->defined();
+  if (!(target.defined() && reduction_ok &&
+        self.device().type() == kDeviceType &&
+        self.scalar_type() == at::kFloat && self.dim() == 2 &&
+        self.size(1) > 0 && self.numel() <= std::numeric_limits<int>::max() &&
+        target.device().type() == kDeviceType &&
+        target.scalar_type() == at::kLong && target.dim() == 1 &&
+        target.size(0) == self.size(0) &&
+        grad_output.device().type() == kDeviceType &&
+        grad_output.scalar_type() == at::kFloat &&
+        total_weight.device().type() == kDeviceType)) {
+    return std::nullopt;
+  }
+  if (has_weight &&
+      !(weight->device().type() == kDeviceType &&
+        weight->scalar_type() == at::kFloat && weight->dim() == 1 &&
+        weight->size(0) == self.size(1))) {
+    return std::nullopt;
+  }
+  const int rows = static_cast<int>(self.size(0));
+  const int cols = static_cast<int>(self.size(1));
+  int64_t valid = 0;
+  bool in_range = true;
+  at::Tensor idxf = target_as_float(target, self, ignore_index, cols, valid,
+                                   in_range);
+  const float tw = cpu_alias(total_weight).item<float>();
+  if (!in_range || (reduction == 1 && tw == 0.0f)) return std::nullopt;
+
+  at::Tensor ignore_t = at::scalar_tensor(ignore_index, self.options());
+  at::Tensor valid_mask = cmp_tensor(idxf, ignore_t, kCmpNe);
+  at::Tensor wg;
+  if (has_weight) {
+    at::Tensor idx = cpu_alias(target).contiguous();
+    at::Tensor safe = idx.clone();
+    int64_t* sp = safe.data_ptr<int64_t>();
+    for (int i = 0; i < rows; ++i) {
+      if (sp[i] == ignore_index || sp[i] < 0 || sp[i] >= cols) sp[i] = 0;
     }
+    at::Tensor wsrc = sdk_input(*weight, at::kFloat);
+    at::Tensor wraw = at::empty({rows}, self.options());
+    const int rc = ijrsdk_gather_vec(wsrc.data_ptr<float>(), sp,
+                                    wraw.data_ptr<float>(), rows, cols);
+    TORCH_CHECK(rc == 0, "ijrsdk gather_vec failed: ", rc);
+    wg = where_self(valid_mask, wraw, at::zeros_like(wraw));
+  } else {
+    wg = where_self(valid_mask, at::ones_like(idxf), at::zeros_like(idxf));
+  }
+
+  // ignored rows get class -1, so the one-hot matches nothing
+  at::Tensor tf = where_self(valid_mask, idxf, at::full_like(idxf, -1.0));
+  at::Tensor classes = at::arange(self.size(1), self.options());
+  at::Tensor onehot = cmp_tensor(tf.unsqueeze(1), classes.unsqueeze(0),
+                                kCmpEq);
+  at::Tensor rowscale;
+  if (reduction == 0) {
+    at::Tensor g = where_self(valid_mask, torch_ijrsdk::neg(grad_output),
+                              at::zeros_like(grad_output));
+    rowscale = mul_tensor(g, wg).unsqueeze(1);
+  } else {
+    const float go = cpu_alias(grad_output).item<float>();
+    const float scale = reduction == 1 ? -go / tw : -go;
+    rowscale = mul_scalar(wg, at::Scalar(scale)).unsqueeze(1);
+  }
+  return where_self(onehot, rowscale, at::zeros_like(self));
+}
+
+std::tuple<at::Tensor, at::Tensor> nll_loss_forward(
+    const at::Tensor& self, const at::Tensor& target,
+    const std::optional<at::Tensor>& weight, int64_t reduction,
+    int64_t ignore_index) {
+  if (auto r = nll_forward_native(self, target, weight, reduction,
+                                 ignore_index)) {
+    return *r;
   }
   at::Tensor t = target.defined() ? cpu_alias(target) : at::Tensor();
   std::optional<at::Tensor> w;
@@ -1085,44 +1205,9 @@ at::Tensor nll_loss_backward(const at::Tensor& grad_output,
                              const std::optional<at::Tensor>& weight,
                              int64_t reduction, int64_t ignore_index,
                              const at::Tensor& total_weight) {
-  const bool reduction_ok = reduction == 0 || reduction == 1 || reduction == 2;
-  if (target.defined() && !(weight.has_value() && weight->defined()) && reduction_ok &&
-      self.device().type() == kDeviceType &&
-      self.scalar_type() == at::kFloat && self.dim() == 2 &&
-      self.size(1) > 0 && self.numel() <= std::numeric_limits<int>::max() &&
-      target.device().type() == kDeviceType &&
-      target.scalar_type() == at::kLong && target.dim() == 1 &&
-      target.size(0) == self.size(0) &&
-      grad_output.device().type() == kDeviceType &&
-      total_weight.device().type() == kDeviceType) {
-    const int cols = static_cast<int>(self.size(1));
-    int64_t valid = 0;
-    bool in_range = true;
-    at::Tensor idxf = target_as_float(target, self, ignore_index, cols,
-                                     valid, in_range);
-    const float tw = cpu_alias(total_weight).item<float>();
-    if (in_range && !(reduction == 1 && tw == 0.0f)) {
-      at::Tensor ignore_t =
-          at::scalar_tensor(ignore_index, self.options());
-      at::Tensor valid_mask = cmp_tensor(idxf, ignore_t, kCmpNe);
-      // ignored rows get class -1, so the one-hot matches nothing
-      at::Tensor tf = where_self(valid_mask, idxf,
-                                at::full_like(idxf, -1.0));
-      at::Tensor classes = at::arange(self.size(1), self.options());
-      at::Tensor onehot = cmp_tensor(tf.unsqueeze(1), classes.unsqueeze(0),
-                                    kCmpEq);
-      at::Tensor rowscale;
-      if (reduction == 0) {
-        at::Tensor g = where_self(valid_mask, -grad_output,
-                                  at::zeros_like(grad_output));
-        rowscale = g.unsqueeze(1);
-      } else {
-        const float go = cpu_alias(grad_output).item<float>();
-        const float scale = reduction == 1 ? -go / tw : -go;
-        rowscale = at::scalar_tensor(scale, self.options());
-      }
-      return where_self(onehot, rowscale, at::zeros_like(self));
-    }
+  if (auto g = nll_backward_native(grad_output, self, target, weight,
+                                  reduction, ignore_index, total_weight)) {
+    return *g;
   }
   at::Tensor t = target.defined() ? cpu_alias(target) : at::Tensor();
   std::optional<at::Tensor> w;
@@ -1131,6 +1216,64 @@ at::Tensor nll_loss_backward(const at::Tensor& grad_output,
                                          cpu_alias(self), t, w, reduction,
                                          ignore_index,
                                          cpu_alias(total_weight)),
+                   self);
+}
+
+// The 4-D form flattens [N, C, H, W] to [N*H*W, C] and reuses the 2-D kernels.
+std::tuple<at::Tensor, at::Tensor> nll_loss2d_forward(
+    const at::Tensor& self, const at::Tensor& target,
+    const std::optional<at::Tensor>& weight, int64_t reduction,
+    int64_t ignore_index) {
+  if (self.device().type() == kDeviceType && self.dim() == 4 &&
+      target.defined() && target.dim() == 3 &&
+      self.numel() <= std::numeric_limits<int>::max()) {
+    const int64_t n = self.size(0), c = self.size(1);
+    const int64_t h = self.size(2), width = self.size(3);
+    at::Tensor inp = self.permute({0, 2, 3, 1}).reshape({n * h * width, c});
+    at::Tensor tgt = target.reshape({n * h * width});
+    if (auto r = nll_forward_native(inp, tgt, weight, reduction,
+                                   ignore_index)) {
+      at::Tensor out = std::get<0>(*r);
+      if (reduction == 0) out = out.reshape({n, h, width});
+      return {out, std::get<1>(*r)};
+    }
+  }
+  at::Tensor t = target.defined() ? cpu_alias(target) : at::Tensor();
+  std::optional<at::Tensor> w;
+  if (weight && weight->defined()) w = cpu_alias(*weight);
+  auto r = at::nll_loss2d_forward(cpu_alias(self), t, w, reduction,
+                                 ignore_index);
+  return {to_device(std::get<0>(r), self), to_device(std::get<1>(r), self)};
+}
+
+at::Tensor nll_loss2d_backward(const at::Tensor& grad_output,
+                               const at::Tensor& self,
+                               const at::Tensor& target,
+                               const std::optional<at::Tensor>& weight,
+                               int64_t reduction, int64_t ignore_index,
+                               const at::Tensor& total_weight) {
+  if (self.device().type() == kDeviceType && self.dim() == 4 &&
+      target.defined() && target.dim() == 3 &&
+      self.numel() <= std::numeric_limits<int>::max()) {
+    const int64_t n = self.size(0), c = self.size(1);
+    const int64_t h = self.size(2), width = self.size(3);
+    at::Tensor inp = self.permute({0, 2, 3, 1}).reshape({n * h * width, c});
+    at::Tensor tgt = target.reshape({n * h * width});
+    // reduction "none" hands the grad back as [N, H, W]
+    at::Tensor go = reduction == 0 ? grad_output.reshape({n * h * width})
+                                  : grad_output;
+    if (auto g = nll_backward_native(go, inp, tgt, weight, reduction,
+                                    ignore_index, total_weight)) {
+      return g->reshape({n, h, width, c}).permute({0, 3, 1, 2});
+    }
+  }
+  at::Tensor t = target.defined() ? cpu_alias(target) : at::Tensor();
+  std::optional<at::Tensor> w;
+  if (weight && weight->defined()) w = cpu_alias(*weight);
+  return to_device(at::nll_loss2d_backward(cpu_alias(grad_output),
+                                          cpu_alias(self), t, w, reduction,
+                                          ignore_index,
+                                          cpu_alias(total_weight)),
                    self);
 }
 
@@ -1225,6 +1368,202 @@ at::Tensor mul_scalar(const at::Tensor& self, const at::Scalar& other) {
   return to_device(at::mul(cpu_alias(self), other), self);
 }
 
+// ------------------------------------------------ in-place (optimizer) ops
+// The in-place kernels write the SDK result straight back into `self`'s
+// memory, so an optimizer step never leaves the device.  They only take the
+// native path for a contiguous f32/f64 self (the C ABI writes into that
+// storage); half needs a conversion back and stays on the fallback.
+
+// self = op(self, other) elementwise, with other broadcast to self's shape.
+static bool inplace_bulk(const at::Tensor& self, const at::Tensor& other,
+                         int bulk) {
+  if (!sdk_ok(self) || !self.is_contiguous()) return false;
+  // a python number arrives as a 0-dim cpu tensor: promote it to a device
+  // constant so the kernel still runs (add_(eps) in Adam does exactly this)
+  if (other.device().type() != kDeviceType) {
+    if (other.device().type() == at::kCPU && other.numel() == 1) {
+      return inplace_bulk(self, at::full_like(self, other.item()), bulk);
+    }
+    return false;
+  }
+  if (!sdk_ok(self, other)) return false;
+  const at::ScalarType w = work_type(self.scalar_type());
+  if (w != self.scalar_type()) return false;
+  at::Tensor sc = cpu_alias(self);
+  at::Tensor oc = sdk_input(other, w).expand(self.sizes()).contiguous();
+  const int n = static_cast<int>(self.numel());
+  const int rc = w == at::kDouble
+      ? ijrsdk_bulk_f64(bulk, sc.data_ptr<double>(), oc.data_ptr<double>(),
+                        sc.data_ptr<double>(), n)
+      : ijrsdk_bulk(bulk, sc.data_ptr<float>(), oc.data_ptr<float>(),
+                    sc.data_ptr<float>(), n);
+  TORCH_CHECK(rc == 0, "ijrsdk in-place kernel failed: ", rc);
+  return true;
+}
+
+// self = self * s, in place (the mul_.Scalar / div_.Scalar kernel).
+static bool inplace_scale(const at::Tensor& self, double s) {
+  if (!sdk_ok(self) || !self.is_contiguous()) return false;
+  const at::ScalarType w = work_type(self.scalar_type());
+  if (w != self.scalar_type()) return false;
+  at::Tensor sc = cpu_alias(self);
+  const int n = static_cast<int>(self.numel());
+  const int rc = w == at::kDouble
+      ? ijrsdk_scale_f64(sc.data_ptr<double>(), sc.data_ptr<double>(), n, s)
+      : ijrsdk_scale(sc.data_ptr<float>(), sc.data_ptr<float>(), n,
+                     static_cast<float>(s));
+  TORCH_CHECK(rc == 0, "ijrsdk scale failed: ", rc);
+  return true;
+}
+
+at::Tensor& add_inplace(at::Tensor& self, const at::Tensor& other,
+                       const at::Scalar& alpha) {
+  if (!alpha.isComplex() && !alpha.isBoolean()) {
+    at::Tensor o = other;
+    if (alpha.toDouble() != 1.0) o = mul_scalar(other, alpha);
+    if (inplace_bulk(self, o, kBulkAdd)) {
+      count(kAddInplace);
+      return self;
+    }
+  }
+  cpu_alias(self).copy_(at::add(cpu_alias(self), cpu_alias(other), alpha));
+  return self;
+}
+
+at::Tensor& add_scalar_inplace(at::Tensor& self, const at::Scalar& other,
+                             const at::Scalar& alpha) {
+  if (sdk_ok(self) && self.is_contiguous() && !other.isComplex() &&
+      !alpha.isComplex()) {
+    at::Tensor full = at::full_like(self, other);
+    if (!alpha.isBoolean() && alpha.toDouble() != 1.0) {
+      full = mul_scalar(full, alpha);
+    }
+    if (inplace_bulk(self, full, kBulkAdd)) {
+      count(kAddInplace);
+      return self;
+    }
+  }
+  cpu_alias(self).copy_(at::add(cpu_alias(self), other, alpha));
+  return self;
+}
+
+at::Tensor& mul_inplace(at::Tensor& self, const at::Tensor& other) {
+  if (inplace_bulk(self, other, kBulkMul)) {
+    count(kMulInplace);
+    return self;
+  }
+  cpu_alias(self).copy_(at::mul(cpu_alias(self), cpu_alias(other)));
+  return self;
+}
+
+at::Tensor& mul_scalar_inplace(at::Tensor& self, const at::Scalar& other) {
+  if (!other.isComplex() && !other.isBoolean() &&
+      inplace_scale(self, other.toDouble())) {
+    count(kMulInplace);
+    return self;
+  }
+  cpu_alias(self).copy_(at::mul(cpu_alias(self), other));
+  return self;
+}
+
+at::Tensor& div_inplace(at::Tensor& self, const at::Tensor& other) {
+  if (inplace_bulk(self, other, kBulkDiv)) {
+    count(kDivInplace);
+    return self;
+  }
+  cpu_alias(self).copy_(at::div(cpu_alias(self), cpu_alias(other)));
+  return self;
+}
+
+at::Tensor& div_scalar_inplace(at::Tensor& self, const at::Scalar& other) {
+  if (!other.isComplex() && !other.isBoolean() && other.toDouble() != 0.0 &&
+      inplace_scale(self, 1.0 / other.toDouble())) {
+    count(kDivInplace);
+    return self;
+  }
+  cpu_alias(self).copy_(at::div(cpu_alias(self), other));
+  return self;
+}
+
+at::Tensor& addcmul_inplace(at::Tensor& self, const at::Tensor& t1,
+                           const at::Tensor& t2, const at::Scalar& value) {
+  if (sdk_ok(self, t1) && sdk_ok(self, t2) && self.is_contiguous()) {
+    at::Tensor tmp = mul_tensor(t1, t2);
+    if (!value.isComplex() && value.toDouble() != 1.0) {
+      tmp = mul_scalar(tmp, value);
+    }
+    if (inplace_bulk(self, tmp, kBulkAdd)) {
+      count(kAddcmul);
+      return self;
+    }
+  }
+  cpu_alias(self).copy_(
+      at::addcmul(cpu_alias(self), cpu_alias(t1), cpu_alias(t2), value));
+  return self;
+}
+
+at::Tensor& addcdiv_inplace(at::Tensor& self, const at::Tensor& t1,
+                           const at::Tensor& t2, const at::Scalar& value) {
+  if (sdk_ok(self, t1) && sdk_ok(self, t2) && self.is_contiguous()) {
+    at::Tensor tmp = div_tensor(t1, t2);
+    if (!value.isComplex() && value.toDouble() != 1.0) {
+      tmp = mul_scalar(tmp, value);
+    }
+    if (inplace_bulk(self, tmp, kBulkAdd)) {
+      count(kAddcdiv);
+      return self;
+    }
+  }
+  cpu_alias(self).copy_(
+      at::addcdiv(cpu_alias(self), cpu_alias(t1), cpu_alias(t2), value));
+  return self;
+}
+
+at::Tensor& lerp_inplace(at::Tensor& self, const at::Tensor& end,
+                        const at::Tensor& weight) {
+  if (sdk_ok(self, end) && sdk_ok(self, weight) && self.is_contiguous()) {
+    at::Tensor d = mul_tensor(sub_tensor(end, self, at::Scalar(1)), weight);
+    if (inplace_bulk(self, d, kBulkAdd)) {
+      count(kLerp);
+      return self;
+    }
+  }
+  cpu_alias(self).copy_(
+      at::lerp(cpu_alias(self), cpu_alias(end), cpu_alias(weight)));
+  return self;
+}
+
+at::Tensor& lerp_scalar_inplace(at::Tensor& self, const at::Tensor& end,
+                              const at::Scalar& weight) {
+  if (sdk_ok(self, end) && self.is_contiguous() && !weight.isComplex()) {
+    at::Tensor d = mul_scalar(sub_tensor(end, self, at::Scalar(1)), weight);
+    if (inplace_bulk(self, d, kBulkAdd)) {
+      count(kLerp);
+      return self;
+    }
+  }
+  cpu_alias(self).copy_(
+      at::lerp(cpu_alias(self), cpu_alias(end), weight));
+  return self;
+}
+
+// relu backward: grad * (self > threshold), from the comparison and select
+// kernels.
+at::Tensor threshold_backward(const at::Tensor& grad_output,
+                              const at::Tensor& self,
+                              const at::Scalar& threshold) {
+  if (sdk_ok(self) && sdk_ok(grad_output) &&
+      self.scalar_type() == grad_output.scalar_type()) {
+    at::Tensor thr = at::scalar_tensor(threshold, self.options());
+    at::Tensor mask = cmp_tensor(self, thr, kCmpGt);
+    count(kThresholdBwd);
+    return where_self(mask, grad_output, at::zeros_like(grad_output));
+  }
+  return to_device(at::threshold_backward(cpu_alias(grad_output),
+                                          cpu_alias(self), threshold),
+                   self);
+}
+
 // Registration runs when the extension shared object is loaded.  The
 // allocator registry and the guard registry live inside libtorch, so this is
 // safe regardless of static-init order between this .so and libtorch.
@@ -1281,6 +1620,20 @@ TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {
          TORCH_FN(torch_ijrsdk::_log_softmax_backward_data));
   m.impl("nll_loss_forward", TORCH_FN(torch_ijrsdk::nll_loss_forward));
   m.impl("nll_loss_backward", TORCH_FN(torch_ijrsdk::nll_loss_backward));
+  m.impl("nll_loss2d_forward", TORCH_FN(torch_ijrsdk::nll_loss2d_forward));
+  m.impl("nll_loss2d_backward", TORCH_FN(torch_ijrsdk::nll_loss2d_backward));
+  // optimizer / relu-backward kernels
+  m.impl("threshold_backward", TORCH_FN(torch_ijrsdk::threshold_backward));
+  m.impl("add_.Tensor", TORCH_FN(torch_ijrsdk::add_inplace));
+  m.impl("add_.Scalar", TORCH_FN(torch_ijrsdk::add_scalar_inplace));
+  m.impl("mul_.Tensor", TORCH_FN(torch_ijrsdk::mul_inplace));
+  m.impl("mul_.Scalar", TORCH_FN(torch_ijrsdk::mul_scalar_inplace));
+  m.impl("div_.Tensor", TORCH_FN(torch_ijrsdk::div_inplace));
+  m.impl("div_.Scalar", TORCH_FN(torch_ijrsdk::div_scalar_inplace));
+  m.impl("addcmul_", TORCH_FN(torch_ijrsdk::addcmul_inplace));
+  m.impl("addcdiv_", TORCH_FN(torch_ijrsdk::addcdiv_inplace));
+  m.impl("lerp_.Tensor", TORCH_FN(torch_ijrsdk::lerp_inplace));
+  m.impl("lerp_.Scalar", TORCH_FN(torch_ijrsdk::lerp_scalar_inplace));
   m.impl("sum", TORCH_FN(torch_ijrsdk::sum));
   m.impl("_softmax", TORCH_FN(torch_ijrsdk::_softmax));
   m.impl("dot", TORCH_FN(torch_ijrsdk::dot));

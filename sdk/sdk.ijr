@@ -545,6 +545,12 @@ class Device():
         for (int i = 0; i < rows; i++):
             dst.set(i, src.get(i * cols + idx[i]))
 
+    ` dst[i] = src[idx[i]]: gather a vector by index (idx is in range).
+    Public func gatherVec(child: self, Tensor(src), long long*(idx), ref Tensor(dst), int(n)) -> nothing:
+        dst.resize(n)
+        for (int i = 0; i < n; i++):
+            dst.set(i, src.get(idx[i]))
+
     ` Elementwise rounding and trigonometry, routed to the GPU when it has them.
     Public func floor(child: self, Tensor(a), ref Tensor(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":

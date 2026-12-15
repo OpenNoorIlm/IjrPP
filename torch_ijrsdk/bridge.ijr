@@ -610,11 +610,21 @@ $export func ijrsdk_gather1(float*(src), long long*(idx), float*(dst), int(rows)
     Device::cpu().gather1(Tensor::borrow(src, rows * cols), idx, td, rows, cols)
     return 0
 
+` dst[i] = src[idx[i]], gathering a vector by index (used by nll_loss with a
+` weight tensor).  idx must be in [0, src_n).
+$export func ijrsdk_gather_vec(float*(src), long long*(idx), float*(dst), int(n), int(src_n)) -> int:
+    if n < 0 or src_n < 0: return 1
+    if n > 0 and (src == null or idx == null or dst == null): return 1
+    Tensor td = Tensor::borrow(dst, n)
+    Device::cpu().gatherVec(Tensor::borrow(src, src_n), idx, td, n)
+    return 0
+
 ` ABI version: bump when the exported signatures change.
 ` 2 added the *_f64 entry points (double buffers) next to the f32 ones.
 ` 3 added the remaining *_f64 entry points (neg, log, relu, softmax, scale,
 `   dot, sum).
 ` 4 added abs, max and min in f64.
 ` 5 added cmp, select, log_softmax, log_softmax_backward and gather1.
+` 6 added gather_vec.
 $export func ijrsdk_abi_version() -> int:
-    return 5
+    return 6

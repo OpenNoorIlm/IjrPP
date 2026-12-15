@@ -551,7 +551,8 @@ def test_training():
     routes = {name for name, n in rd.route_counts().items() if n}
     check("training routed native kernels, got %r" % (sorted(routes),),
           {"matmul", "relu", "max", "min", "log_softmax", "log_softmax_bwd",
-           "gather", "cmp", "select"} <= routes)
+           "gather", "cmp", "select", "threshold_backward", "add_", "mul_",
+           "div_", "addcmul_", "addcdiv_", "lerp_"} <= routes)
 
     # inference after training agrees too
     close("trained logits", net_d(xd).cpu(), net_c(x), tol=1e-4)
@@ -560,9 +561,7 @@ def test_training():
 def test_loss_ops():
     """The loss pieces: comparisons, where/select, log_softmax, nll_loss.
 
-    Each is checked against the cpu result and, where it is native, for the
-    route counter.  nll_loss with a weight tensor has no native kernel yet
-    (it falls back), but must still be correct.
+    Each is checked against the cpu result and for the route counter.
     """
     # ---- comparisons (broadcasting, bool result, native)
     a = torch.randn(3, 4)
@@ -611,17 +610,22 @@ def test_loss_ops():
         close("log_softmax backward %r" % (shape,), sd.grad.cpu(), sc.grad,
               tol=1e-5)
 
-    # a non-last dimension is not the native path, but must stay correct
-    src = torch.randn(3, 4)
-    sd = src.to("ijrsdk").detach().requires_grad_(True)
-    sc = src.detach().clone().requires_grad_(True)
-    got = torch.log_softmax(sd, 0)
-    close("log_softmax dim 0 (fallback)", got.cpu(),
-          torch.log_softmax(sc, 0), tol=1e-5)
-    got.sum().backward()
-    torch.log_softmax(sc, 0).sum().backward()
-    close("log_softmax dim 0 backward (fallback)", sd.grad.cpu(), sc.grad,
-          tol=1e-5)
+    # any dimension is native: the tensor is moved so `dim` is last, the
+    # kernel runs, and the shape is moved back
+    for shape, dim in (((3, 4), 0), ((2, 3, 4), 1), ((2, 3, 4), -2)):
+        src = torch.randn(*shape)
+        sd = src.to("ijrsdk").detach().requires_grad_(True)
+        sc = src.detach().clone().requires_grad_(True)
+        got, routes = routing(lambda: torch.log_softmax(sd, dim))
+        check("log_softmax %r dim %d routed, got %r" % (shape, dim, routes),
+              "log_softmax" in routes)
+        close("log_softmax %r dim %d" % (shape, dim), got.cpu(),
+              torch.log_softmax(sc, dim), tol=1e-5)
+        sd.grad = None
+        got.sum().backward()
+        torch.log_softmax(sc, dim).sum().backward()
+        close("log_softmax %r dim %d backward" % (shape, dim), sd.grad.cpu(),
+              sc.grad, tol=1e-5)
 
     # ---- nll_loss: every reduction, with and without ignore_index
     for reduction in ("none", "mean", "sum"):
@@ -652,23 +656,145 @@ def test_loss_ops():
             close("nll grad %s ignore=%d" % (reduction, ign), lpd.grad.cpu(),
                   lpc.grad)
 
-    # a weight tensor is not native yet (the kernel falls back) but correct
-    lp = torch.log_softmax(torch.randn(6, 4), 1)
-    target = torch.tensor([0, 2, 1, 3, 2, 0])
-    w = torch.tensor([1.0, 2.0, 3.0, 4.0])
-    got = torch.nn.functional.nll_loss(lp.to("ijrsdk"), target.to("ijrsdk"),
-                                      w.to("ijrsdk"))
-    close("nll with weight (fallback)", got.cpu(),
-          torch.nn.functional.nll_loss(lp, target, w))
+    # ---- nll_loss with a weight tensor: native, forward and backward
+    for reduction in ("none", "mean", "sum"):
+        lp = torch.log_softmax(torch.randn(6, 4), 1)
+        target = torch.tensor([0, 2, 1, 3, 2, 0])
+        w = torch.tensor([1.0, 2.0, 3.0, 4.0])
+        lpd = lp.detach().clone().to("ijrsdk").requires_grad_(True)
+        lpc = lp.detach().clone().requires_grad_(True)
+        got, routes = routing(
+            lambda: torch.nn.functional.nll_loss(
+                lpd, target.to("ijrsdk"), w.to("ijrsdk"), reduction=reduction))
+        want = torch.nn.functional.nll_loss(lpc, target, w,
+                                           reduction=reduction)
+        check("weighted nll %s routed gather, got %r" % (reduction, routes),
+              "gather" in routes)
+        close("weighted nll %s" % reduction, got.cpu(), want)
+        torch.autograd.backward(got, torch.ones_like(got))
+        torch.autograd.backward(want, torch.ones_like(want))
+        close("weighted nll grad %s" % reduction, lpd.grad.cpu(), lpc.grad)
+
+    # ---- nll_loss2d: [N, C, H, W] input, [N, H, W] target
+    for reduction in ("none", "mean", "sum"):
+        for use_weight in (False, True):
+            src = torch.log_softmax(torch.randn(3, 5, 4, 2), 1)
+            target = torch.randint(0, 5, (3, 4, 2))
+            w = torch.rand(5) + 0.5 if use_weight else None
+            sd = src.detach().clone().to("ijrsdk").requires_grad_(True)
+            sc = src.detach().clone().requires_grad_(True)
+            wd = w.to("ijrsdk") if w is not None else None
+            got, routes = routing(
+                lambda: torch.nn.functional.nll_loss(
+                    sd, target.to("ijrsdk"), wd, reduction=reduction))
+            want = torch.nn.functional.nll_loss(sc, target, w,
+                                               reduction=reduction)
+            check("nll2d %s weight=%r routed gather, got %r"
+                  % (reduction, use_weight, routes), "gather" in routes)
+            close("nll2d %s weight=%r" % (reduction, use_weight), got.cpu(),
+                  want)
+            torch.autograd.backward(got, torch.ones_like(got))
+            torch.autograd.backward(want, torch.ones_like(want))
+            close("nll2d grad %s weight=%r" % (reduction, use_weight),
+                  sd.grad.cpu(), sc.grad)
+
+    # ---- threshold_backward (relu backward): native cmp + select
+    src = torch.randn(4, 5)
+    sd = src.to("ijrsdk").detach().requires_grad_(True)
+    sc = src.detach().clone().requires_grad_(True)
+    got, routes = routing(lambda: torch.relu(sd))
+    check("relu routed, got %r" % (routes,), "relu" in routes)
+    g = torch.randn(4, 5)
+    sd.grad = None
+    _, broutes = routing(lambda: torch.relu(sd).backward(g.to("ijrsdk")))
+    check("relu backward routed natively, got %r" % (broutes,),
+          {"threshold_backward", "cmp", "select"} <= set(broutes))
+    torch.relu(sc).backward(g)
+    close("relu backward grad", sd.grad.cpu(), sc.grad)
+    close("threshold_backward value",
+          torch.ops.aten.threshold_backward(g.to("ijrsdk"), sd.detach(), 0.0)
+          .cpu(), torch.ops.aten.threshold_backward(g, sc.detach(), 0.0))
 
     # every one of these is a real PrivateUse1 kernel now
     for name in ("lt.Tensor", "le.Tensor", "gt.Tensor", "ge.Tensor",
                  "eq.Tensor", "ne.Tensor", "where.self", "_log_softmax",
                  "_log_softmax_backward_data", "nll_loss_forward",
-                 "nll_loss_backward"):
+                 "nll_loss_backward", "nll_loss2d_forward",
+                 "nll_loss2d_backward", "threshold_backward"):
         check("%s has a PrivateUse1 kernel" % name,
               torch._C._dispatch_has_kernel_for_dispatch_key(
                   "aten::" + name, torch._C.DispatchKey.PrivateUse1))
+
+
+def test_inplace_ops():
+    """The in-place optimizer kernels: native, and the same as cpu.
+
+    These are what an Adam step is made of (add_, mul_, div_, addcmul_,
+    addcdiv_, lerp_), so checking them here pins the optimizer math.
+    """
+    a = torch.randn(3, 4)
+    b = torch.randn(3, 4)
+    row = torch.randn(4)
+    t1 = torch.randn(3, 4)
+    t2 = torch.randn(3, 4) + 0.5
+    end = torch.randn(3, 4)
+    weight = torch.rand(3, 4)
+
+    def run(name, fn, *others):
+        ad = a.clone().to("ijrsdk")
+        ac = a.clone()
+        od = [o.to("ijrsdk") if torch.is_tensor(o) else o for o in others]
+        got, routes = routing(lambda: fn(ad, *od))
+        want = fn(ac, *others)
+        check("%s is in place" % name, got.data_ptr() == ad.data_ptr())
+        check("%s routed through IjrSDK, got %r" % (name, routes),
+              bool(routes))
+        close(name, got.cpu(), want)
+        return routes
+
+    check("add_ route",
+          "add_" in run("add_.Tensor", lambda t, u: t.add_(u), b))
+    run("add_.Tensor alpha", lambda t, u: t.add_(u, alpha=2.0), b)
+    run("add_.Scalar", lambda t: t.add_(0.5))
+    check("mul_ route",
+          "mul_" in run("mul_.Tensor", lambda t, u: t.mul_(u), b))
+    run("mul_.Scalar", lambda t: t.mul_(2.5))
+    check("div_ route",
+          "div_" in run("div_.Tensor", lambda t, u: t.div_(u), t2))
+    run("div_.Scalar", lambda t: t.div_(2.0))
+    check("addcmul_ route",
+          "addcmul_" in run("addcmul_", lambda t, x, y: t.addcmul_(x, y,
+                                                                 value=0.5),
+                            t1, t2))
+    check("addcdiv_ route",
+          "addcdiv_" in run("addcdiv_", lambda t, x, y: t.addcdiv_(x, y,
+                                                                 value=0.5),
+                            t1, t2))
+    check("lerp_ route",
+          "lerp_" in run("lerp_.Tensor", lambda t, e, w: t.lerp_(e, w), end,
+                         weight))
+    run("lerp_.Scalar", lambda t, e: t.lerp_(e, 0.3), end)
+    # an in-place op with a broadcast operand
+    check("add_ broadcast route",
+          "add_" in run("add_ broadcast", lambda t, u: t.add_(u), row))
+
+    # an Adam step (the optimizer Adam actually uses these through) matches
+    torch.manual_seed(0)
+    p_c = torch.randn(4, 3, requires_grad=True)
+    p_d = p_c.detach().clone().to("ijrsdk").requires_grad_(True)
+    opt_c = torch.optim.Adam([p_c], lr=0.01)
+    opt_d = torch.optim.Adam([p_d], lr=0.01)
+    rd.reset_routes()
+    for _ in range(5):
+        g = torch.randn(4, 3)
+        p_c.grad = g.clone()
+        p_d.grad = g.to("ijrsdk")
+        opt_c.step()
+        opt_d.step()
+    close("Adam parameters", p_d.cpu(), p_c)
+    routes = {name for name, n in rd.route_counts().items() if n}
+    check("Adam routed its in-place kernels, got %r" % (sorted(routes),),
+          {"add_", "mul_", "addcmul_", "addcdiv_", "lerp_"} <= routes)
 
 
 def test_aten_coverage():
@@ -692,8 +818,8 @@ def main():
              test_autograd, test_cpu_roundtrip, test_views,
              test_fallback_views, test_copy_from_and_resize, test_resize,
              test_device_rng, test_float64, test_half_dtypes,
-             test_training, test_loss_ops, test_aten_coverage,
-             test_gpu_backend]
+             test_training, test_loss_ops, test_inplace_ops,
+             test_aten_coverage, test_gpu_backend]
     for test in tests:
         test()
         print("ok  %s" % test.__name__)
