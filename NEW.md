@@ -38,6 +38,12 @@ Everything below is landed in `main` and covered by the test suite.
   `array[char]`) instead of silently dropping the `[4]`.
 - An `if` body that is only a comment no longer breaks the following
   `else`.
+- `--module-path` reaches `ijr-compile test` (both the testbench's
+  pre-validation loader and the sanitizer build).
+- Concurrent `ijr-compile test` runs no longer collide (per-process temp
+  files).
+- `p->member` works inside call arguments (`f(s->field)`) and
+  `array[T]()` works in expression position (`return array[int]()`).
 - A failed Godot reload no longer wipes a script's methods.
 
 ## Tools and docs

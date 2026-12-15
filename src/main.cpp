@@ -516,11 +516,11 @@ int main(int argc, char** argv) {
             // Validate the DUT parses/merges (it is pulled into the tb via import).
             primary_file = dut;
             auto dutProg = parse_file(dut);
-            Ijr::ModuleLoader().load(*dutProg, dir_of(dut));
+            Ijr::ModuleLoader().load(*dutProg, dir_of(dut), copts.module_paths);
 
             primary_file = tb;
             auto tbProg = parse_file(tb);
-            Ijr::ModuleLoader().load(*tbProg, dir_of(tb));
+            Ijr::ModuleLoader().load(*tbProg, dir_of(tb), copts.module_paths);
             Ijr::SemanticChecker().check(*tbProg);
 
             int result = 0;
