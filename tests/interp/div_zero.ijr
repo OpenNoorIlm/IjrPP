@@ -1,0 +1,32 @@
+` div_zero.ijr - integer division and modulo by zero are runtime errors, not
+` C++ undefined behaviour: an else arm catches them with #error set, in the
+` interpreter and in the compiled backend alike. Also the signed overflow case
+` (min / -1) wraps instead of trapping.
+func main() -> int:
+    int z = 0
+    int got = 0
+    int q = 7 / z else (printl("div: ", #error); got = 1)
+    printl(got)
+    int m = 7 % z else (printl("mod: ", #error); got = 2)
+    printl(got)
+    ` the compound forms are guarded too
+    int c = 9
+    c /= z else (printl("cdiv: ", #error); got = 3)
+    printl(got, " ", c)
+    c = 9
+    c %= z else (printl("cmod: ", #error); got = 4)
+    printl(got, " ", c)
+    ` ordinary division is unchanged, and C++-style truncation holds
+    printl(7 / 2, " ", 7 % 2, " ", -7 / 2, " ", -7 % 2)
+    int cq = 9
+    cq /= 2
+    int cm = 9
+    cm %= 4
+    printl(cq, " ", cm)
+    ` min / -1 is the other signed trap: it wraps, as 32-bit arithmetic does
+    int mn = -2147483647 - 1
+    printl(mn / -1, " ", mn % -1)
+    ` the else arm still sees the value when nothing fails
+    int ok = 8 / 2 else (ok = 0)
+    printl(ok)
+    return 0

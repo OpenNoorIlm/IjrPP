@@ -75,6 +75,9 @@ struct Value {
     // in a pointer-typed spot (declaration, parameter, field, element, return)
     // and cleared by dereference. Values that are not pointers never carry it.
     bool ptr = false;
+    // Note: a VK::Ref produced by &a[i] also sets arr (the array) and i (the
+    // element index) - both unused for other Ref values - so pointer
+    // arithmetic (p + 1, p[1], p - q) can reach the sibling elements.
 };
 
 struct Env {
@@ -896,153 +899,172 @@ struct InterpImpl {
             }
         }
         checkDeadline();
-        // Note: statement kinds are matched by exact type below; the two
-        // VarDecl subclasses are checked before the plain declaration.
-        if (auto* sd = as<ScopedDecl>(&s)) return execVarDecl(*sd, env);
-        if (auto* rd = as<RefDecl>(&s)) return execVarDecl(*rd, env);
-        if (auto* v = as<VarDecl>(&s)) {
-            return execVarDecl(*v, env);
-        }
-        if (auto* b = as<BindDecl>(&s)) {
-            Value init = eval(*b->init, env);
-            if (init.k == VK::Array) {
-                for (size_t i = 0; i < b->names.size(); ++i)
-                    env->declare(b->names[i], i < init.arr->size() ? cloneValue((*init.arr)[i]) : mkNull());
-            } else {
-                for (size_t i = 0; i < b->names.size(); ++i)
-                    env->declare(b->names[i], i == 0 ? cloneValue(init) : mkNull());
+        // O(1) dispatch on the statement's kind tag (see ast.hpp).
+        switch (s.kind()) {
+            case SKind::ScopedDecl:
+                return execVarDecl(static_cast<const ScopedDecl&>(s), env);
+            case SKind::RefDecl:
+                return execVarDecl(static_cast<const RefDecl&>(s), env);
+            case SKind::VarDecl:
+                return execVarDecl(static_cast<const VarDecl&>(s), env);
+            case SKind::BindDecl: {
+                auto* b = static_cast<const BindDecl*>(&s);
+                Value init = eval(*b->init, env);
+                if (init.k == VK::Array) {
+                    for (size_t i = 0; i < b->names.size(); ++i)
+                        env->declare(b->names[i], i < init.arr->size() ? cloneValue((*init.arr)[i]) : mkNull());
+                } else {
+                    for (size_t i = 0; i < b->names.size(); ++i)
+                        env->declare(b->names[i], i == 0 ? cloneValue(init) : mkNull());
+                }
+                return mkNull();
             }
-            return mkNull();
-        }
-        if (auto* r = as<ReturnStmt>(&s)) {
-            Value out = r->value ? evalWithElse(*r->value, env, r->els) : mkNull();
-            returning = true;
-            retValue = std::move(out);
-            return retValue;
-        }
-        if (auto* e = as<ExprStmt>(&s)) {
-            if (e->els.has) return evalWithElse(*e->expr, env, e->els);
-            return eval(*e->expr, env);
-        }
-        if (as<CommentStmt>(&s)) return mkNull();
-        if (auto* st = as<CallErrStmt>(&s)) {
-            Value err = makeErrorValue(st->type, st->args, env, st->warning);
-            throw RuntimeErr{err, s.line};
-        }
-        if (auto* d = as<DeleteStmt>(&s)) { (void)d; return mkNull(); }
-        if (as<FenceStmt>(&s)) return mkNull();   // single-threaded: nothing to order
-        if (auto* th = as<ThreadStmt>(&s)) {
-            Value v = eval(*th->call, env);       // single-threaded: run it now
-            env->declare(th->name, v);
-            return v;
-        }
-        if (as<JoinStmt>(&s)) return mkNull();    // already finished
-        if (auto* at = as<AtomicStmt>(&s)) {
-            if (at->op == "=") {
-                Value v = eval(*at->value, env);
-                assign(*at->target, v, env);
+            case SKind::ReturnStmt: {
+                auto* r = static_cast<const ReturnStmt*>(&s);
+                Value out = r->value ? evalWithElse(*r->value, env, r->els) : mkNull();
+                returning = true;
+                retValue = std::move(out);
+                return retValue;
+            }
+            case SKind::ExprStmt: {
+                auto* e = static_cast<const ExprStmt*>(&s);
+                if (e->els.has) return evalWithElse(*e->expr, env, e->els);
+                return eval(*e->expr, env);
+            }
+            case SKind::CommentStmt:
+                return mkNull();
+            case SKind::CallErrStmt: {
+                auto* st = static_cast<const CallErrStmt*>(&s);
+                Value err = makeErrorValue(st->type, st->args, env, st->warning);
+                throw RuntimeErr{err, s.line};
+            }
+            case SKind::DeleteStmt:
+                return mkNull();
+            case SKind::FenceStmt:
+                return mkNull();   // single-threaded: nothing to order
+            case SKind::ThreadStmt: {
+                auto* th = static_cast<const ThreadStmt*>(&s);
+                Value v = eval(*th->call, env);       // single-threaded: run it now
+                env->declare(th->name, v);
                 return v;
             }
-            Value cur = eval(*at->target, env);
-            Value v = eval(*at->value, env);
-            int sign = at->op == "+=" ? 1 : -1;
-            Value nv;
-            if (cur.k == VK::Float || v.k == VK::Float)
-                nv = mkFloat(asFloat(cur) + sign * asFloat(v));
-            else
-                nv = mkInt(asInt(cur) + sign * asInt(v));
-            assign(*at->target, nv, env);
-            return nv;
-        }
-        if (as<BreakStmt>(&s)) { loopExit = LoopExit::Break; return mkNull(); }
-        if (as<ContinueStmt>(&s)) { loopExit = LoopExit::Continue; return mkNull(); }
-        if (auto* cb = as<ComptimeBlockStmt>(&s)) {
-            return execBlock(cb->body, env);   // same scope: declarations stay visible
-        }
-        if (auto* i = as<IfStmt>(&s)) {
-            if (truthy(eval(*i->cond, env))) return execScoped(i->then_body, env);
-            if (!i->else_body.empty()) return execScoped(i->else_body, env);
-            return mkNull();
-        }
-        if (auto* w = as<WhileStmt>(&s)) {
-            while (truthy(eval(*w->cond, env))) {
-                checkDeadline();
-                execScoped(w->body, env);
-                if (returning) break;                               // propagate the return
-                if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
-                if (loopExit == LoopExit::Continue) { loopExit = LoopExit::None; continue; }
-            }
-            return mkNull();
-        }
-        if (auto* f = as<ForStmt>(&s)) {
-            auto fe = child(env);
-            if (f->init) execVarDecl(*f->init, fe);
-            std::string var = f->init ? f->init->name : "";
-            int guard = 0;
-            while (!f->cond || truthy(eval(*f->cond, fe))) {
-                checkDeadline();
-                if (++guard > 50000000) fail("loop guard: for loop ran too long");
-                execScoped(f->body, fe);
-                if (returning) break;                               // propagate the return
-                if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
-                loopExit = LoopExit::None;   // continue still runs the increment clause
-                Cell c = var.empty() ? nullptr : fe->find(var);
-                if (c) {
-                    long long n = asInt(*c);
-                    switch (f->inc_op) {
-                        case IncOp::Inc: n += 1; break;
-                        case IncOp::Dec: n -= 1; break;
-                        case IncOp::Double: n *= 2; break;
-                        case IncOp::AddN: n += f->inc_n; break;
-                        case IncOp::SubN: n -= f->inc_n; break;
-                        case IncOp::MulN: n *= f->inc_n; break;
-                        case IncOp::IntDivN: if (f->inc_n) n /= f->inc_n; break;
-                        case IncOp::RevDivN: if (n) n = f->inc_n / n; break;
-                    }
-                    *c = mkInt(n);
+            case SKind::JoinStmt:
+                return mkNull();    // already finished
+            case SKind::AtomicStmt: {
+                auto* at = static_cast<const AtomicStmt*>(&s);
+                if (at->op == "=") {
+                    Value v = eval(*at->value, env);
+                    assign(*at->target, v, env);
+                    return v;
                 }
+                Value cur = eval(*at->target, env);
+                Value v = eval(*at->value, env);
+                int sign = at->op == "+=" ? 1 : -1;
+                Value nv;
+                if (cur.k == VK::Float || v.k == VK::Float)
+                    nv = mkFloat(asFloat(cur) + sign * asFloat(v));
+                else
+                    nv = mkInt(asInt(cur) + sign * asInt(v));
+                assign(*at->target, nv, env);
+                return nv;
             }
-            return mkNull();
-        }
-        if (auto* fe = as<ForEachStmt>(&s)) {
-            // Resolve the iterable to its storage first (once): the loop
-            // variable aliases the elements, as `auto&&` does in C++.
-            LValue iter = lvalueSlot(*fe->iterable, env);
-            Value it = iter.valid ? iter.get() : eval(*fe->iterable, env);
-            if (it.k == VK::Array && it.arr) {
-                size_t count = it.arr->size();   // range captured once, like C++
-                for (size_t k = 0; k < count && k < it.arr->size(); ++k) {
+            case SKind::BreakStmt:
+                loopExit = LoopExit::Break;
+                return mkNull();
+            case SKind::ContinueStmt:
+                loopExit = LoopExit::Continue;
+                return mkNull();
+            case SKind::ComptimeBlockStmt:
+                return execBlock(static_cast<const ComptimeBlockStmt&>(s).body, env);   // same scope: declarations stay visible
+            case SKind::IfStmt: {
+                auto* i = static_cast<const IfStmt*>(&s);
+                if (truthy(eval(*i->cond, env))) return execScoped(i->then_body, env);
+                if (!i->else_body.empty()) return execScoped(i->else_body, env);
+                return mkNull();
+            }
+            case SKind::WhileStmt: {
+                auto* w = static_cast<const WhileStmt*>(&s);
+                while (truthy(eval(*w->cond, env))) {
                     checkDeadline();
-                    auto e = child(env);
-                    e->vars[fe->name] = Cell(it.arr, &(*it.arr)[k]);
-                    execBlock(fe->body, e);
-                    if (returning) break;                           // propagate the return
+                    execScoped(w->body, env);
+                    if (returning) break;                               // propagate the return
                     if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
                     if (loopExit == LoopExit::Continue) { loopExit = LoopExit::None; continue; }
                 }
                 return mkNull();
             }
-            if (it.k != VK::Str) fail("for-in needs an array or a string");
-            size_t count = it.s.size();
-            for (size_t k = 0; k < count && k < it.s.size(); ++k) {
-                checkDeadline();
-                auto e = child(env);
-                Cell c = e->declare(fe->name, mkChar((long long)it.s[k]));
-                // str chars are not cells: write the loop variable back after
-                // the body, so assigning it updates the string like char&.
-                auto flush = [&] {
-                    if (iter.valid) {
-                        Value cur = iter.get();
-                        if (k < cur.s.size()) { cur.s[k] = (char)asInt(*c); iter.set(cur); it = cur; }
-                    } else if (k < it.s.size()) it.s[k] = (char)asInt(*c);
-                };
-                execBlock(fe->body, e);
-                if (returning) break;                           // propagate the return
-                flush();
-                if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
-                if (loopExit == LoopExit::Continue) { loopExit = LoopExit::None; continue; }
+            case SKind::ForStmt: {
+                auto* f = static_cast<const ForStmt*>(&s);
+                auto fe = child(env);
+                if (f->init) execVarDecl(*f->init, fe);
+                std::string var = f->init ? f->init->name : "";
+                int guard = 0;
+                while (!f->cond || truthy(eval(*f->cond, fe))) {
+                    checkDeadline();
+                    if (++guard > 50000000) fail("loop guard: for loop ran too long");
+                    execScoped(f->body, fe);
+                    if (returning) break;                               // propagate the return
+                    if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
+                    loopExit = LoopExit::None;   // continue still runs the increment clause
+                    Cell c = var.empty() ? nullptr : fe->find(var);
+                    if (c) {
+                        long long n = asInt(*c);
+                        switch (f->inc_op) {
+                            case IncOp::Inc: n += 1; break;
+                            case IncOp::Dec: n -= 1; break;
+                            case IncOp::Double: n *= 2; break;
+                            case IncOp::AddN: n += f->inc_n; break;
+                            case IncOp::SubN: n -= f->inc_n; break;
+                            case IncOp::MulN: n *= f->inc_n; break;
+                            case IncOp::IntDivN: if (f->inc_n) n /= f->inc_n; break;
+                            case IncOp::RevDivN: if (n) n = f->inc_n / n; break;
+                        }
+                        *c = mkInt(n);
+                    }
+                }
+                return mkNull();
             }
-            return mkNull();
+            case SKind::ForEachStmt: {
+                auto* fe = static_cast<const ForEachStmt*>(&s);
+                // Resolve the iterable to its storage first (once): the loop
+                // variable aliases the elements, as `auto&&` does in C++.
+                LValue iter = lvalueSlot(*fe->iterable, env);
+                Value it = iter.valid ? iter.get() : eval(*fe->iterable, env);
+                if (it.k == VK::Array && it.arr) {
+                    size_t count = it.arr->size();   // range captured once, like C++
+                    for (size_t k = 0; k < count && k < it.arr->size(); ++k) {
+                        checkDeadline();
+                        auto e = child(env);
+                        e->vars[fe->name] = Cell(it.arr, &(*it.arr)[k]);
+                        execBlock(fe->body, e);
+                        if (returning) break;                           // propagate the return
+                        if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
+                        if (loopExit == LoopExit::Continue) { loopExit = LoopExit::None; continue; }
+                    }
+                    return mkNull();
+                }
+                if (it.k != VK::Str) fail("for-in needs an array or a string");
+                size_t count = it.s.size();
+                for (size_t k = 0; k < count && k < it.s.size(); ++k) {
+                    checkDeadline();
+                    auto e = child(env);
+                    Cell c = e->declare(fe->name, mkChar((long long)it.s[k]));
+                    // str chars are not cells: write the loop variable back after
+                    // the body, so assigning it updates the string like char&.
+                    auto flush = [&] {
+                        if (iter.valid) {
+                            Value cur = iter.get();
+                            if (k < cur.s.size()) { cur.s[k] = (char)asInt(*c); iter.set(cur); it = cur; }
+                        } else if (k < it.s.size()) it.s[k] = (char)asInt(*c);
+                    };
+                    execBlock(fe->body, e);
+                    if (returning) break;                           // propagate the return
+                    flush();
+                    if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
+                    if (loopExit == LoopExit::Continue) { loopExit = LoopExit::None; continue; }
+                }
+                return mkNull();
+            }
         }
         return mkNull();
     }
@@ -2088,166 +2110,207 @@ struct InterpImpl {
     // ---- expressions ----
     Value eval(const Expr& e, const std::shared_ptr<Env>& env) {
         curLine = e.line;
-        // Hottest expression kinds first: each check is one typeid compare.
-        if (auto* x = as<IdentExpr>(&e)) return getVar(env, x->name, e.line);
-        if (auto* x = as<BinaryExpr>(&e)) return evalBinary(*x, env);
-        if (auto* x = as<IntLit>(&e)) return mkInt(wrap32(x->value));
-        if (auto* x = as<AssignExpr>(&e)) {
-            if (!x->op.empty()) {
-                Value rhs = eval(*x->value, env);
-                return compoundAssign(*x->target, x->op, rhs, env);
+        // O(1) dispatch on the node's kind tag (see ast.hpp).
+        switch (e.kind()) {
+            case EKind::IdentExpr: {
+                auto* x = static_cast<const IdentExpr*>(&e);
+                return getVar(env, x->name, e.line);
             }
-            Value v = eval(*x->value, env);
-            assign(*x->target, v, env);
-            return v;
-        }
-        if (auto* x = as<CallExpr>(&e)) return evalCall(*x, env);
-        if (auto* x = as<FloatLit>(&e)) return mkFloat(x->value);
-        if (auto* x = as<BoolLit>(&e)) return mkBool(x->value);
-        if (auto* x = as<StrLit>(&e))
-            return x->is_fstring ? evalFString(x->value, env) : mkStr(decodeEscapes(x->value));
-        if (as<NullLit>(&e)) return mkNull();
-        if (as<ErrorLit>(&e))
-            return caught.empty() ? mkStr("") : mkStr(toStr(caught.back()));
-        if (as<SelfExpr>(&e)) {
-            Cell c = env->find("self");
-            if (!c) fail("self used outside a method");
-            return *c;
-        }
-        if (auto* x = as<UnaryExpr>(&e)) {
-            if (x->op == UnOp::AddrOf) {
-                // &x, &obj.field, &a[i], &Type::static: a reference to the
-                // storage, resolved once.
-                LValue lv = lvalueSlot(*x->operand, env);
-                if (lv.cell) { Value r; r.k = VK::Ref; r.ref = lv.cell; return r; }
-                return lv.valid ? lv.get() : eval(*x->operand, env);
+            case EKind::BinaryExpr:
+                return evalBinary(static_cast<const BinaryExpr&>(e), env);
+            case EKind::IntLit:
+                return mkInt(wrap32(static_cast<const IntLit&>(e).value));
+            case EKind::AssignExpr: {
+                auto* x = static_cast<const AssignExpr*>(&e);
+                if (!x->op.empty()) {
+                    Value rhs = eval(*x->value, env);
+                    return compoundAssign(*x->target, x->op, rhs, env);
+                }
+                Value v = eval(*x->value, env);
+                assign(*x->target, v, env);
+                return v;
             }
-            Value v = eval(*x->operand, env);
-            if (x->op == UnOp::Neg) {
-                if (v.k == VK::Float) return mkFloat(-v.f);
-                if (v.k == VK::Int) return mkInt(wrap32(-v.i));
-                return mkInt(wrap32(-asInt(v)));
+            case EKind::CallExpr:
+                return evalCall(static_cast<const CallExpr&>(e), env);
+            case EKind::FloatLit:
+                return mkFloat(static_cast<const FloatLit&>(e).value);
+            case EKind::BoolLit:
+                return mkBool(static_cast<const BoolLit&>(e).value);
+            case EKind::StrLit: {
+                auto* x = static_cast<const StrLit*>(&e);
+                return x->is_fstring ? evalFString(x->value, env) : mkStr(decodeEscapes(x->value));
             }
-            if (x->op == UnOp::Not) return mkBool(!truthy(v));
-            if (x->op == UnOp::BitNot) return mkInt(wrap32(~asInt(v)));
-            return v;
-        }
-        if (auto* x = as<TernaryExpr>(&e))
-            return truthy(eval(*x->cond, env)) ? eval(*x->then_e, env) : eval(*x->else_e, env);
-        if (auto* x = as<TypeNameExpr>(&e)) return mkStr(x->type.to_str());
-        if (auto* x = as<FieldNamesExpr>(&e)) {
-            Value a = mkArray();
-            if (!x->type.names.empty()) {
-                auto ci = classes.find(x->type.names[0]);
-                if (ci != classes.end())
-                    for (auto& fld : ci->second->fields) a.arr->push_back(mkStr(fld->name));
+            case EKind::NullLit:
+                return mkNull();
+            case EKind::ErrorLit:
+                return caught.empty() ? mkStr("") : mkStr(toStr(caught.back()));
+            case EKind::SelfExpr: {
+                Cell c = env->find("self");
+                if (!c) fail("self used outside a method");
+                return *c;
             }
-            return a;
-        }
-        if (auto* x = as<InsnExpr>(&e)) {
-            unsigned long long v = x->arg ? (unsigned long long)asInt(eval(*x->arg, env)) : 0;
-            if (x->name == "popcnt") return mkInt(__builtin_popcountll(v));
-            if (x->name == "clz") return mkInt(v ? __builtin_clzll(v) : 64);
-            if (x->name == "ctz") return mkInt(v ? __builtin_ctzll(v) : 64);
-            if (x->name == "bswap") return mkInt(__builtin_bswap64(v));
-            if (x->name == "rdtsc") { static unsigned long long t = 0; return mkInt(++t); }
-            if (x->name == "pause" || x->name == "nop") return mkNull();
-            fail("unknown $insn intrinsic '" + x->name + "'");
-        }
-        if (auto* x = as<SyscallExpr>(&e)) {
-            std::vector<long long> a;
-            for (auto& arg : x->args) a.push_back(asInt(eval(*arg, env)));
-            while (a.size() < 7) a.push_back(0);
-            return mkInt(::syscall((long)a[0], (long)a[1], (long)a[2], (long)a[3], (long)a[4], (long)a[5], (long)a[6]));
-        }
-        if (auto* x = as<MemberExpr>(&e)) {
-            Value obj = eval(*x->obj, env);
-            return nativeMember(obj, x->member, {}, false);
-        }
-        if (auto* x = as<AwaitExpr>(&e)) return awaitValue(eval(*x->value, env));
-        if (auto* x = as<DerefExpr>(&e)) {
-            Value v = eval(*x->operand, env);
-            if (v.k == VK::Ref && v.ref) return *v.ref;
-            v.ptr = false;   // *p is the pointee, not the pointer
-            return v;
-        }
-        if (auto* x = as<IndexExpr>(&e)) {
-            Value obj = eval(*x->obj, env);
-            if (obj.k == VK::Func) {
-                // value-generic application f[3] / f[1, 2] -> bind template
-                // params by position (each argument evaluated once)
-                auto fv = std::make_shared<FuncVal>(*obj.fn);
-                if (fv->fn) {
-                    for (auto& arg : x->args) {
-                        size_t pos = fv->targs.size();
-                        if (pos >= fv->fn->template_params.size()) break;
-                        fv->targs[fv->fn->template_params[pos].name] = eval(*arg, env);
+            case EKind::UnaryExpr: {
+                auto* x = static_cast<const UnaryExpr*>(&e);
+                if (x->op == UnOp::AddrOf) {
+                    // &x, &obj.field, &a[i], &Type::static: a reference to the
+                    // storage, resolved once.
+                    LValue lv = lvalueSlot(*x->operand, env);
+                    if (lv.cell) {
+                        Value r; r.k = VK::Ref; r.ref = lv.cell;
+                        if (lv.elemArr) { r.arr = lv.elemArr; r.i = lv.elemIdx; }
+                        return r;
+                    }
+                    return lv.valid ? lv.get() : eval(*x->operand, env);
+                }
+                Value v = eval(*x->operand, env);
+                if (x->op == UnOp::Neg) {
+                    if (v.k == VK::Float) return mkFloat(-v.f);
+                    if (v.k == VK::Int) return mkInt(wrap32(-v.i));
+                    return mkInt(wrap32(-asInt(v)));
+                }
+                if (x->op == UnOp::Not) return mkBool(!truthy(v));
+                if (x->op == UnOp::BitNot) return mkInt(wrap32(~asInt(v)));
+                return v;
+            }
+            case EKind::TernaryExpr: {
+                auto* x = static_cast<const TernaryExpr*>(&e);
+                return truthy(eval(*x->cond, env)) ? eval(*x->then_e, env) : eval(*x->else_e, env);
+            }
+            case EKind::TypeNameExpr:
+                return mkStr(static_cast<const TypeNameExpr*>(&e)->type.to_str());
+            case EKind::FieldNamesExpr: {
+                auto* x = static_cast<const FieldNamesExpr*>(&e);
+                Value a = mkArray();
+                if (!x->type.names.empty()) {
+                    auto ci = classes.find(x->type.names[0]);
+                    if (ci != classes.end())
+                        for (auto& fld : ci->second->fields) a.arr->push_back(mkStr(fld->name));
+                }
+                return a;
+            }
+            case EKind::InsnExpr: {
+                auto* x = static_cast<const InsnExpr*>(&e);
+                unsigned long long v = x->arg ? (unsigned long long)asInt(eval(*x->arg, env)) : 0;
+                if (x->name == "popcnt") return mkInt(__builtin_popcountll(v));
+                if (x->name == "clz") return mkInt(v ? __builtin_clzll(v) : 64);
+                if (x->name == "ctz") return mkInt(v ? __builtin_ctzll(v) : 64);
+                if (x->name == "bswap") return mkInt(__builtin_bswap64(v));
+                if (x->name == "rdtsc") { static unsigned long long t = 0; return mkInt(++t); }
+                if (x->name == "pause" || x->name == "nop") return mkNull();
+                fail("unknown $insn intrinsic '" + x->name + "'");
+            }
+            case EKind::SyscallExpr: {
+                auto* x = static_cast<const SyscallExpr*>(&e);
+                std::vector<long long> a;
+                for (auto& arg : x->args) a.push_back(asInt(eval(*arg, env)));
+                while (a.size() < 7) a.push_back(0);
+                return mkInt(::syscall((long)a[0], (long)a[1], (long)a[2], (long)a[3], (long)a[4], (long)a[5], (long)a[6]));
+            }
+            case EKind::MemberExpr: {
+                auto* x = static_cast<const MemberExpr*>(&e);
+                Value obj = eval(*x->obj, env);
+                return nativeMember(obj, x->member, {}, false);
+            }
+            case EKind::AwaitExpr: {
+                auto* x = static_cast<const AwaitExpr*>(&e);
+                return awaitValue(eval(*x->value, env));
+            }
+            case EKind::DerefExpr: {
+                auto* x = static_cast<const DerefExpr*>(&e);
+                Value v = eval(*x->operand, env);
+                if (v.k == VK::Ref && v.ref) return *v.ref;
+                v.ptr = false;   // *p is the pointee, not the pointer
+                return v;
+            }
+            case EKind::IndexExpr: {
+                auto* x = static_cast<const IndexExpr*>(&e);
+                Value obj = eval(*x->obj, env);
+                if (obj.k == VK::Func) {
+                    // value-generic application f[3] / f[1, 2] -> bind template
+                    // params by position (each argument evaluated once)
+                    auto fv = std::make_shared<FuncVal>(*obj.fn);
+                    if (fv->fn) {
+                        for (auto& arg : x->args) {
+                            size_t pos = fv->targs.size();
+                            if (pos >= fv->fn->template_params.size()) break;
+                            fv->targs[fv->fn->template_params[pos].name] = eval(*arg, env);
+                        }
+                    }
+                    return mkFunc(fv);
+                }
+                if (obj.k == VK::Object && obj.obj && !obj.ptr) {
+                    if (FuncDecl* fn = findMethod(obj.obj->cls, "[]")) {
+                        std::vector<Value> iargs;
+                        for (auto& arg : x->args) iargs.push_back(eval(*arg, env));
+                        FuncVal fv; fv.fn = fn; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
+                        return callFunc(fv, std::move(iargs), {}, x->line);
                     }
                 }
-                return mkFunc(fv);
-            }
-            if (obj.k == VK::Object && obj.obj && !obj.ptr) {
-                if (FuncDecl* fn = findMethod(obj.obj->cls, "[]")) {
-                    std::vector<Value> iargs;
-                    for (auto& arg : x->args) iargs.push_back(eval(*arg, env));
-                    FuncVal fv; fv.fn = fn; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
-                    return callFunc(fv, std::move(iargs), {}, x->line);
+                Value idx = x->args.empty() ? mkNull() : eval(*x->args[0], env);
+                if (isElemPtr(obj)) {   // p[1] on a pointer into an array
+                    long long i = obj.i + asInt(idx);
+                    if (i < 0 || (size_t)i >= obj.arr->size()) fail("array index out of range (" + std::to_string(i) + ")");
+                    return (*obj.arr)[(size_t)i];
                 }
+                if (obj.k == VK::Array && obj.arr) {
+                    long long i = asInt(idx);
+                    if (i < 0 || (size_t)i >= obj.arr->size()) fail("array index out of range (" + std::to_string(i) + ")");
+                    return (*obj.arr)[(size_t)i];
+                }
+                if (obj.k == VK::Str) {
+                    long long i = asInt(idx);
+                    if (i < 0 || (size_t)i >= obj.s.size()) fail("string index out of range");
+                    return mkChar((long long)obj.s[(size_t)i]);
+                }
+                fail("cannot index this value");
             }
-            Value idx = x->args.empty() ? mkNull() : eval(*x->args[0], env);
-            if (obj.k == VK::Array && obj.arr) {
-                long long i = asInt(idx);
-                if (i < 0 || (size_t)i >= obj.arr->size()) fail("array index out of range (" + std::to_string(i) + ")");
-                return (*obj.arr)[(size_t)i];
-            }
-            if (obj.k == VK::Str) {
-                long long i = asInt(idx);
-                if (i < 0 || (size_t)i >= obj.s.size()) fail("string index out of range");
-                return mkChar((long long)obj.s[(size_t)i]);
-            }
-            fail("cannot index this value");
-        }
-        if (auto* x = as<NewExpr>(&e)) {
-            std::vector<Value> args;
-            for (auto& a : x->args) args.push_back(eval(*a, env));
-            std::string name = x->type.names.empty() ? "" : x->type.names[0];
-            if (eclasses.count(name)) {
-                std::vector<ExprPtr> fake;
-                (void)fake;
-                return mkError(name + "()");
-            }
-            Value r = instantiate(name, args, env, e.line, typeArgNames(x->type));
-            r.ptr = true;   // new T yields a T*
-            return r;
-        }
-        if (auto* x = as<AllocExpr>(&e)) {
-            std::string name = x->type.names.empty() ? "" : x->type.names[0];
-            if (classes.count(name)) {
-                Value r = instantiate(name, {}, env, e.line, typeArgNames(x->type));
-                r.ptr = true;   // alloc(T) yields a T*
+            case EKind::NewExpr: {
+                auto* x = static_cast<const NewExpr*>(&e);
+                std::vector<Value> args;
+                for (auto& a : x->args) args.push_back(eval(*a, env));
+                std::string name = x->type.names.empty() ? "" : x->type.names[0];
+                if (eclasses.count(name)) {
+                    return mkError(name + "()");
+                }
+                Value r = instantiate(name, args, env, e.line, typeArgNames(x->type));
+                r.ptr = true;   // new T yields a T*
                 return r;
             }
-            return mkNull();
-        }
-        if (auto* x = as<ArrayLit>(&e)) {
-            Value a = mkArray();
-            for (auto& it : x->items) a.arr->push_back(cloneValue(eval(*it, env)));
-            return a;
-        }
-        if (auto* x = as<TupleExpr>(&e)) {
-            Value a = mkArray();
-            for (auto& it : x->items) a.arr->push_back(cloneValue(eval(*it, env)));
-            return a;
-        }
-        if (auto* x = as<LambdaExpr>(&e)) {
-            auto fv = std::make_shared<FuncVal>();
-            fv->lam = x;
-            fv->closure = env;
-            return mkFunc(fv);
-        }
-        if (auto* x = as<ElseExpr>(&e)) return evalWithElse(*x->value, env, x->els);
-        if (auto* x = as<CallErrExpr>(&e)) {
-            return makeErrorValue(x->type, x->args, env, x->warning);
+            case EKind::AllocExpr: {
+                auto* x = static_cast<const AllocExpr*>(&e);
+                std::string name = x->type.names.empty() ? "" : x->type.names[0];
+                if (classes.count(name)) {
+                    Value r = instantiate(name, {}, env, e.line, typeArgNames(x->type));
+                    r.ptr = true;   // alloc(T) yields a T*
+                    return r;
+                }
+                return mkNull();
+            }
+            case EKind::ArrayLit: {
+                Value a = mkArray();
+                for (auto& it : static_cast<const ArrayLit*>(&e)->items) a.arr->push_back(cloneValue(eval(*it, env)));
+                return a;
+            }
+            case EKind::TupleExpr: {
+                Value a = mkArray();
+                for (auto& it : static_cast<const TupleExpr*>(&e)->items) a.arr->push_back(cloneValue(eval(*it, env)));
+                return a;
+            }
+            case EKind::LambdaExpr: {
+                auto* x = static_cast<const LambdaExpr*>(&e);
+                auto fv = std::make_shared<FuncVal>();
+                fv->lam = x;
+                fv->closure = env;
+                return mkFunc(fv);
+            }
+            case EKind::ElseExpr: {
+                auto* x = static_cast<const ElseExpr*>(&e);
+                return evalWithElse(*x->value, env, x->els);
+            }
+            case EKind::CallErrExpr: {
+                auto* x = static_cast<const CallErrExpr*>(&e);
+                return makeErrorValue(x->type, x->args, env, x->warning);
+            }
         }
         fail("unsupported expression in the interpreter");
     }
@@ -2312,10 +2375,16 @@ struct InterpImpl {
         }
         switch (op) {
             case BinOp::Add:
+                if (isElemPtr(l)) return elemPtrShift(l, asInt(r));
+                if (isElemPtr(r)) return elemPtrShift(r, asInt(l));
                 if (l.k == VK::Str || r.k == VK::Str) return mkStr(toStr(l) + toStr(r));
                 if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) + asFloat(r));
                 return mkInt(wrap32(asInt(l) + asInt(r)));
             case BinOp::Sub:
+                if (isElemPtr(l)) {
+                    if (isElemPtr(r) && r.arr == l.arr) return mkInt(l.i - r.i);   // pointer difference
+                    return elemPtrShift(l, -asInt(r));
+                }
                 if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) - asFloat(r));
                 return mkInt(wrap32(asInt(l) - asInt(r)));
             case BinOp::Mul:
@@ -2398,6 +2467,21 @@ struct InterpImpl {
         return nullptr;
     }
 
+    // A pointer into an array: a Ref that knows its array and element index.
+    static bool isElemPtr(const Value& v) { return v.k == VK::Ref && v.arr != nullptr; }
+
+    // Move such a pointer by n elements. The result must stay inside the
+    // array: one past the end has no element to name, and the interpreter
+    // bounds-checks rather than exposing an address.
+    Value elemPtrShift(const Value& p, long long n) {
+        long long i = p.i + n;
+        if (i < 0 || (size_t)i >= p.arr->size()) fail("pointer arithmetic out of range");
+        Value out = p;
+        out.i = i;
+        out.ref = Cell(p.arr, &(*p.arr)[(size_t)i]);
+        return out;
+    }
+
     bool less(const Value& a, const Value& b) {
         // bool is an integer in C++ too (true < 2), so compare it numerically.
         auto numeric = [](const Value& v) { return isNum(v) || v.k == VK::Bool; };
@@ -2441,6 +2525,11 @@ struct InterpImpl {
     struct LValue {
         bool valid = false;
         Cell cell;   // the storage cell, when the lvalue is backed by one
+        // When the storage is an element of an array, the array and the index:
+        // the address of it (&a[i]) yields a pointer that can move to the
+        // siblings (p + 1, p[1]), as a C++ pointer into the array does.
+        std::shared_ptr<std::vector<Value>> elemArr;
+        long long elemIdx = -1;
         std::function<Value()> get;
         std::function<void(Value)> set;
     };
@@ -2502,6 +2591,19 @@ struct InterpImpl {
             LValue base = lvalueSlot(*ix->obj, env);
             Value obj = base.valid ? base.get() : eval(*ix->obj, env);
             Value idx = eval(*ix->args[0], env);     // once
+            if (isElemPtr(obj)) {                   // p[i] on a pointer into an array
+                long long i = obj.i + asInt(idx);
+                if (i < 0 || (size_t)i >= obj.arr->size()) return r;
+                auto arr = obj.arr;
+                size_t at = (size_t)i;
+                r.valid = true;
+                r.cell = Cell(arr, &(*arr)[at]);
+                r.elemArr = arr;
+                r.elemIdx = i;
+                r.get = [arr, at] { return (*arr)[at]; };
+                r.set = [arr, at](Value v) { (*arr)[at] = std::move(v); };
+                return r;
+            }
             if (obj.k == VK::Array && obj.arr) {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.arr->size()) return r;
@@ -2510,6 +2612,8 @@ struct InterpImpl {
                 r.valid = true;
                 // aliasing shared_ptr: a cell that IS the vector element
                 r.cell = Cell(arr, &(*arr)[at]);
+                r.elemArr = arr;
+                r.elemIdx = (long long)at;
                 r.get = [arr, at] { return (*arr)[at]; };
                 r.set = [arr, at](Value v) { (*arr)[at] = std::move(v); };
             }
@@ -2551,6 +2655,8 @@ struct InterpImpl {
             auto arr = obj.arr;
             r.valid = true;
             r.cell = Cell(arr, &(*arr)[at]);
+            r.elemArr = arr;
+            r.elemIdx = (long long)at;
             r.get = [arr, at] { return (*arr)[at]; };
             r.set = [arr, at](Value v) { (*arr)[at] = std::move(v); };
             return r;
@@ -2644,6 +2750,12 @@ struct InterpImpl {
                     assignThrough(callFunc(fv, std::move(iargs), {}, ix->line), v);
                     return;
                 }
+            }
+            if (isElemPtr(obj)) {   // p[i] = v on a pointer into an array
+                long long i = obj.i + asInt(idx);
+                if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
+                (*obj.arr)[(size_t)i] = cloneValue(v);
+                return;
             }
             if (obj.k == VK::Array && obj.arr) {
                 long long i = asInt(idx);
@@ -2744,6 +2856,13 @@ struct InterpImpl {
                     assignThrough(res, nv);
                     return nv;
                 }
+            }
+            if (isElemPtr(obj)) {   // p[i] op= v on a pointer into an array
+                long long i = obj.i + asInt(idx);
+                if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
+                Value nv = applyBinary(bop, (*obj.arr)[(size_t)i], rhs);
+                (*obj.arr)[(size_t)i] = cloneValue(nv);
+                return nv;
             }
             if (obj.k == VK::Array && obj.arr) {
                 long long i = asInt(idx);

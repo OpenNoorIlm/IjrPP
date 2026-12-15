@@ -1,0 +1,32 @@
+` ptr_arith.ijr - a pointer to an array element supports the C++ operations:
+` p + n, p - n, p[i], *p, p - q and comparisons, for primitive and object arrays.
+` The interpreter has no address model, so the element pointer carries its
+` array and index; both backends must print the same numbers.
+class P(int(v)):
+    Public int w = 0
+
+func second(int*(p)) -> int:
+    p[0] = p[0] + 1
+    return p[1]
+
+func main() -> int:
+    array[int] xs = [10, 20, 30, 40]
+    int* p = &xs[0]
+    printl(*p, " ", p[1], " ", *(p + 2))
+    p = p + 3
+    printl(*p, " ", p[-1], " ", p - &xs[0])
+    printl(p == &xs[3], " ", p > &xs[0], " ", p != &xs[0])
+    int* q = &xs[1]
+    printl(second(q), " ", xs[1])
+    ` object elements: the same pointer machinery, members through it
+    array[P] ps = [P(1), P(2), P(3)]
+    ps[0].w = 10
+    ps[1].w = 20
+    ps[2].w = 30
+    P* op = &ps[0]
+    printl(op[1].w, " ", (*op).w)
+    op = op + 2
+    printl(op[0].w, " ", op - &ps[0])
+    op[0].w = 99
+    printl(ps[2].w)
+    return 0

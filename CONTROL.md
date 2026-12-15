@@ -28,7 +28,7 @@ These five rules decide every feature question for the language:
 | capability | status |
 |---|---|
 | manual memory: `new`, `delete`, `alloc` | have |
-| pointers, `*p`, `p->&m`, `&x` | have (pointer arithmetic planned) |
+| pointers, `*p`, `p->&m`, `&x` | have (arithmetic on array-element pointers: `p + n`, `p[i]`, `p - q`; the interpreter bounds-checks) |
 | unions | have (`data`) |
 | structs | have (classes) |
 | `volatile` memory (MMIO, rings) | have (`$volatile`) |

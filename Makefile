@@ -342,6 +342,10 @@ interpreter-test: ijr-compile host-await-test coop-await-test debug-api-test
 	echo "=== compiled backend agrees (dual-backend tests)"; \
 	./ijr-compile tests/interp/string_escapes.ijr -o /tmp/ijr_string_escapes >/dev/null; \
 	/tmp/ijr_string_escapes; \
+	./ijr-compile tests/interp/div_zero.ijr -o /tmp/ijr_div_zero >/dev/null; \
+	/tmp/ijr_div_zero; \
+	./ijr-compile tests/interp/ptr_arith.ijr -o /tmp/ijr_ptr_arith >/dev/null; \
+	/tmp/ijr_ptr_arith; \
 	./ijr-compile tests/interp/await.ijr -o /tmp/ijr_await >/dev/null; \
 	/tmp/ijr_await; \
 	./ijr-compile tests/interp/await_user.ijr -o /tmp/ijr_await_user >/dev/null; \

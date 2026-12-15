@@ -1363,7 +1363,7 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     if (auto* m = dynamic_cast<MemberExpr*>(&e)) {
         std::string obj = expr_str(*m->obj, false);
         if (m->through_pointer) return "ijr::arrow(" + obj + ")->" + m->member;
-        return obj + "." + m->member;
+        return "(" + obj + ")." + m->member;   // the object may be *p, a[i], f()
     }
     if (auto* aw = dynamic_cast<AwaitExpr*>(&e)) {
         FlagGuard no_auto(no_auto_await_, true);   // the call is the awaited operand
@@ -1378,7 +1378,7 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         // Ordinary indexing a[i]; several args are explicit template
         // arguments (only meaningful in a call - see the CallExpr case).
         if (ix->args.size() == 1)
-            return expr_str(*ix->obj, false) + "[" + expr_str(*ix->args[0], false) + "]";
+            return "(" + expr_str(*ix->obj, false) + ")[" + expr_str(*ix->args[0], false) + "]";
         std::string s = expr_str(*ix->obj, false) + "<";
         for (size_t i = 0; i < ix->args.size(); ++i) {
             if (i) s += ", ";

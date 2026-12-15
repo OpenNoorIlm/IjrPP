@@ -50,55 +50,113 @@ enum class BinOp { Add, Sub, Mul, Div, IntDiv, Mod, Eq, Ne, Lt, Gt, Le, Ge, And,
                    BitAnd, BitOr, BitXor, Shl, Shr };
 enum class UnOp  { Neg, Not, AddrOf, BitNot };
 
+// AST node tags: one value per concrete node type, so a walker can
+// dispatch with a switch instead of a chain of dynamic_cast checks.
+enum class EKind {
+    IntLit,
+    FloatLit,
+    BoolLit,
+    StrLit,
+    NullLit,
+    IdentExpr,
+    SelfExpr,
+    ErrorLit,
+    BinaryExpr,
+    TernaryExpr,
+    UnaryExpr,
+    AssignExpr,
+    AwaitExpr,
+    MemberExpr,
+    DerefExpr,
+    IndexExpr,
+    CallExpr,
+    AllocExpr,
+    NewExpr,
+    ArrayLit,
+    CallErrExpr,
+    TupleExpr,
+    LambdaExpr,
+    SyscallExpr,
+    InsnExpr,
+    TypeNameExpr,
+    FieldNamesExpr,
+    ElseExpr
+};
+
 struct Expr {
+    virtual EKind kind() const = 0;   // O(1) dispatch tag
     int line = 0;
     virtual ~Expr() = default;
     virtual void dump(int d = 0) const = 0;
 };
 
-struct IntLit    : Expr { long long value = 0;   void dump(int d) const override; };
-struct FloatLit  : Expr { double value = 0.0;    void dump(int d) const override; };
-struct BoolLit   : Expr { bool value = false;    void dump(int d) const override; };
-struct StrLit    : Expr { std::string value; bool is_fstring = false; void dump(int d) const override; };
-struct NullLit   : Expr { void dump(int d) const override; };
-struct IdentExpr : Expr { std::string name;      void dump(int d) const override; };
-struct SelfExpr  : Expr { void dump(int d) const override; };
-struct ErrorLit  : Expr { void dump(int d) const override; };   // #error
+struct IntLit    : Expr { EKind kind() const override { return EKind::IntLit; } long long value = 0;   void dump(int d) const override; };
+struct FloatLit  : Expr { EKind kind() const override { return EKind::FloatLit; } double value = 0.0;    void dump(int d) const override; };
+struct BoolLit   : Expr { EKind kind() const override { return EKind::BoolLit; } bool value = false;    void dump(int d) const override; };
+struct StrLit    : Expr { EKind kind() const override { return EKind::StrLit; } std::string value; bool is_fstring = false; void dump(int d) const override; };
+struct NullLit   : Expr { EKind kind() const override { return EKind::NullLit; } void dump(int d) const override; };
+struct IdentExpr : Expr { EKind kind() const override { return EKind::IdentExpr; } std::string name;      void dump(int d) const override; };
+struct SelfExpr  : Expr { EKind kind() const override { return EKind::SelfExpr; } void dump(int d) const override; };
+struct ErrorLit  : Expr { EKind kind() const override { return EKind::ErrorLit; } void dump(int d) const override; };   // #error
 
-struct BinaryExpr : Expr { BinOp op; ExprPtr l, r;  void dump(int d) const override; };
-struct TernaryExpr: Expr { ExprPtr cond, then_e, else_e; void dump(int d) const override; };
-struct UnaryExpr  : Expr { UnOp op; ExprPtr operand; void dump(int d) const override; };
+struct BinaryExpr : Expr { EKind kind() const override { return EKind::BinaryExpr; } BinOp op; ExprPtr l, r;  void dump(int d) const override; };
+struct TernaryExpr: Expr { EKind kind() const override { return EKind::TernaryExpr; } ExprPtr cond, then_e, else_e; void dump(int d) const override; };
+struct UnaryExpr  : Expr { EKind kind() const override { return EKind::UnaryExpr; } UnOp op; ExprPtr operand; void dump(int d) const override; };
 // op is empty for `target = value`; for compound assignment it is the
 // operator text: "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=".
-struct AssignExpr : Expr { ExprPtr target, value; std::string op; void dump(int d) const override; };
+struct AssignExpr : Expr { EKind kind() const override { return EKind::AssignExpr; } ExprPtr target, value; std::string op; void dump(int d) const override; };
 
-struct AwaitExpr  : Expr { ExprPtr value;                 void dump(int d) const override; };  // await e -> resumable
-struct MemberExpr : Expr { ExprPtr obj; std::string member; bool through_pointer = false; void dump(int d) const override; };
-struct DerefExpr  : Expr { ExprPtr operand;         void dump(int d) const override; };  // -> pointee
+struct AwaitExpr  : Expr { EKind kind() const override { return EKind::AwaitExpr; } ExprPtr value;                 void dump(int d) const override; };  // await e -> resumable
+struct MemberExpr : Expr { EKind kind() const override { return EKind::MemberExpr; } ExprPtr obj; std::string member; bool through_pointer = false; void dump(int d) const override; };
+struct DerefExpr  : Expr { EKind kind() const override { return EKind::DerefExpr; } ExprPtr operand;         void dump(int d) const override; };  // -> pointee
 // args is one element for ordinary indexing (a[i]); several for explicit
 // template arguments (f[T1, T2] - bound left to right at a call).
-struct IndexExpr  : Expr { ExprPtr obj; std::vector<ExprPtr> args; void dump(int d) const override; };
-struct CallExpr   : Expr { ExprPtr callee; std::vector<ExprPtr> args; std::vector<std::string> kwargs; bool forward = false;
+struct IndexExpr  : Expr { EKind kind() const override { return EKind::IndexExpr; } ExprPtr obj; std::vector<ExprPtr> args; void dump(int d) const override; };
+struct CallExpr   : Expr { EKind kind() const override { return EKind::CallExpr; } ExprPtr callee; std::vector<ExprPtr> args; std::vector<std::string> kwargs; bool forward = false;
                           bool discarded = false;  // statement position: the result is dropped
                           void dump(int d) const override; };
 
-struct AllocExpr  : Expr { TypeNode type;           void dump(int d) const override; };
-struct NewExpr    : Expr { TypeNode type; std::vector<ExprPtr> args; void dump(int d) const override; };
-struct ArrayLit   : Expr { std::vector<TypeNode> types; std::vector<ExprPtr> items; void dump(int d) const override; };
-struct CallErrExpr: Expr { bool warning = false; TypeNode type; std::vector<ExprPtr> args; void dump(int d) const override; }; // call @ERROR/@WARNING
+struct AllocExpr  : Expr { EKind kind() const override { return EKind::AllocExpr; } TypeNode type;           void dump(int d) const override; };
+struct NewExpr    : Expr { EKind kind() const override { return EKind::NewExpr; } TypeNode type; std::vector<ExprPtr> args; void dump(int d) const override; };
+struct ArrayLit   : Expr { EKind kind() const override { return EKind::ArrayLit; } std::vector<TypeNode> types; std::vector<ExprPtr> items; void dump(int d) const override; };
+struct CallErrExpr: Expr { EKind kind() const override { return EKind::CallErrExpr; } bool warning = false; TypeNode type; std::vector<ExprPtr> args; void dump(int d) const override; }; // call @ERROR/@WARNING
 
-struct TupleExpr  : Expr { std::vector<ExprPtr> items; void dump(int d) const override; };  // (a, b, ...) -> std::make_tuple
-struct LambdaExpr : Expr { std::vector<std::string> params; std::vector<StmtPtr> body; bool has_await = false; void dump(int d) const override; };  // |x, y| expr or |x|: block
-struct SyscallExpr : Expr { std::vector<ExprPtr> args; void dump(int d) const override; };  // $syscall(n, args...)
-struct InsnExpr : Expr { std::string name; ExprPtr arg; void dump(int d) const override; };  // $insn(name[, arg])
-struct TypeNameExpr : Expr { TypeNode type; void dump(int d) const override; };  // $typename(T)
-struct FieldNamesExpr : Expr { TypeNode type; void dump(int d) const override; };  // $fields(T)
+struct TupleExpr  : Expr { EKind kind() const override { return EKind::TupleExpr; } std::vector<ExprPtr> items; void dump(int d) const override; };  // (a, b, ...) -> std::make_tuple
+struct LambdaExpr : Expr { EKind kind() const override { return EKind::LambdaExpr; } std::vector<std::string> params; std::vector<StmtPtr> body; bool has_await = false; void dump(int d) const override; };  // |x, y| expr or |x|: block
+struct SyscallExpr : Expr { EKind kind() const override { return EKind::SyscallExpr; } std::vector<ExprPtr> args; void dump(int d) const override; };  // $syscall(n, args...)
+struct InsnExpr : Expr { EKind kind() const override { return EKind::InsnExpr; } std::string name; ExprPtr arg; void dump(int d) const override; };  // $insn(name[, arg])
+struct TypeNameExpr : Expr { EKind kind() const override { return EKind::TypeNameExpr; } TypeNode type; void dump(int d) const override; };  // $typename(T)
+struct FieldNamesExpr : Expr { EKind kind() const override { return EKind::FieldNamesExpr; } TypeNode type; void dump(int d) const override; };  // $fields(T)
 
 // ---------- Statements ----------
 struct Stmt;
 using StmtPtr = std::unique_ptr<Stmt>;
 
+enum class SKind {
+    ReturnStmt,
+    ExprStmt,
+    CommentStmt,
+    BindDecl,
+    VarDecl,
+    ScopedDecl,
+    RefDecl,
+    CallErrStmt,
+    DeleteStmt,
+    BreakStmt,
+    ContinueStmt,
+    FenceStmt,
+    AtomicStmt,
+    ThreadStmt,
+    JoinStmt,
+    ComptimeBlockStmt,
+    IfStmt,
+    ForEachStmt,
+    WhileStmt,
+    ForStmt
+};
+
 struct Stmt {
+    virtual SKind kind() const = 0;   // O(1) dispatch tag
     int line = 0;
     virtual ~Stmt() = default;
     virtual void dump(int d = 0) const = 0;
@@ -112,38 +170,38 @@ struct ElseArm {
 };
 
 // expr with else fallback:  alloc(Block) else printl(#error)  |  find(id) else (call @ERROR ...; return null)
-struct ElseExpr : Expr {
+struct ElseExpr : Expr { EKind kind() const override { return EKind::ElseExpr; }
     ExprPtr value;
     ElseArm els;
     void dump(int d) const override;
 };
 
-struct ReturnStmt : Stmt { ExprPtr value; ElseArm els;  void dump(int d) const override; };
-struct ExprStmt   : Stmt { ExprPtr expr; ElseArm els;   void dump(int d) const override; };
-struct CommentStmt: Stmt { std::string text;            void dump(int d) const override; };
-struct BindDecl   : Stmt { std::vector<std::string> names; ExprPtr init; void dump(int d) const override; };  // (a, b) := e
-struct VarDecl : Stmt { TypeNode type; std::string name; ExprPtr init;
+struct ReturnStmt : Stmt { SKind kind() const override { return SKind::ReturnStmt; } ExprPtr value; ElseArm els;  void dump(int d) const override; };
+struct ExprStmt   : Stmt { SKind kind() const override { return SKind::ExprStmt; } ExprPtr expr; ElseArm els;   void dump(int d) const override; };
+struct CommentStmt: Stmt { SKind kind() const override { return SKind::CommentStmt; } std::string text;            void dump(int d) const override; };
+struct BindDecl   : Stmt { SKind kind() const override { return SKind::BindDecl; } std::vector<std::string> names; ExprPtr init; void dump(int d) const override; };  // (a, b) := e
+struct VarDecl : Stmt { SKind kind() const override { return SKind::VarDecl; } TypeNode type; std::string name; ExprPtr init;
                         bool inferred = false;   // x := e  (type from initializer)
                         bool is_simd = false;    // $SIMD x := e (broadcast/vector bind)
                         bool is_comptime = false; // $comptime: constexpr (compile-time value)
                         int  bit_width = 0;      // 0 none, -1 b'IDK, N b'N
                         void dump(int d) const override; };
-struct ScopedDecl : VarDecl { void dump(int d) const override; };
-struct RefDecl    : VarDecl { void dump(int d) const override; };
-struct CallErrStmt: Stmt { bool warning = false; TypeNode type; std::vector<ExprPtr> args; void dump(int d) const override; };
-struct DeleteStmt : Stmt { ExprPtr operand;                 void dump(int d) const override; };
-struct BreakStmt    : Stmt {                                   void dump(int d) const override; };
-struct ContinueStmt : Stmt {                                   void dump(int d) const override; };
+struct ScopedDecl : VarDecl { SKind kind() const override { return SKind::ScopedDecl; } void dump(int d) const override; };
+struct RefDecl    : VarDecl { SKind kind() const override { return SKind::RefDecl; } void dump(int d) const override; };
+struct CallErrStmt: Stmt { SKind kind() const override { return SKind::CallErrStmt; } bool warning = false; TypeNode type; std::vector<ExprPtr> args; void dump(int d) const override; };
+struct DeleteStmt : Stmt { SKind kind() const override { return SKind::DeleteStmt; } ExprPtr operand;                 void dump(int d) const override; };
+struct BreakStmt    : Stmt { SKind kind() const override { return SKind::BreakStmt; }                                   void dump(int d) const override; };
+struct ContinueStmt : Stmt { SKind kind() const override { return SKind::ContinueStmt; }                                   void dump(int d) const override; };
 // $fence[(order)] - memory fence; $atomic x += n / x -= n / x = n.
-struct FenceStmt  : Stmt { std::string order = "seq_cst";      void dump(int d) const override; };
-struct AtomicStmt : Stmt { ExprPtr target; std::string op; ExprPtr value; void dump(int d) const override; };
+struct FenceStmt  : Stmt { SKind kind() const override { return SKind::FenceStmt; } std::string order = "seq_cst";      void dump(int d) const override; };
+struct AtomicStmt : Stmt { SKind kind() const override { return SKind::AtomicStmt; } ExprPtr target; std::string op; ExprPtr value; void dump(int d) const override; };
 // $thread t = f(args)  /  $join t
-struct ThreadStmt : Stmt { std::string name; ExprPtr call;   void dump(int d) const override; };
-struct JoinStmt   : Stmt { std::string name;                  void dump(int d) const override; };
+struct ThreadStmt : Stmt { SKind kind() const override { return SKind::ThreadStmt; } std::string name; ExprPtr call;   void dump(int d) const override; };
+struct JoinStmt   : Stmt { SKind kind() const override { return SKind::JoinStmt; } std::string name;                  void dump(int d) const override; };
 
-struct ComptimeBlockStmt : Stmt { std::vector<StmtPtr> body; void dump(int d) const override; };
+struct ComptimeBlockStmt : Stmt { SKind kind() const override { return SKind::ComptimeBlockStmt; } std::vector<StmtPtr> body; void dump(int d) const override; };
 
-struct IfStmt : Stmt {
+struct IfStmt : Stmt { SKind kind() const override { return SKind::IfStmt; }
     ExprPtr cond;
     std::vector<StmtPtr> then_body;
     std::vector<StmtPtr> else_body;
@@ -151,14 +209,14 @@ struct IfStmt : Stmt {
     void dump(int d) const override;
 };
 
-struct ForEachStmt : Stmt {
+struct ForEachStmt : Stmt { SKind kind() const override { return SKind::ForEachStmt; }
     std::string name;
     ExprPtr iterable;
     std::vector<StmtPtr> body;
     void dump(int d) const override;
 };
 
-struct WhileStmt : Stmt {
+struct WhileStmt : Stmt { SKind kind() const override { return SKind::WhileStmt; }
     ExprPtr cond;
     std::vector<StmtPtr> body;
     void dump(int d) const override;
@@ -166,7 +224,7 @@ struct WhileStmt : Stmt {
 
 // increment clause:  j++ | j-- | j** | j+N | j-N | j*N | j//N | j\N
 enum class IncOp { Inc, Dec, Double, AddN, SubN, MulN, IntDivN, RevDivN };
-struct ForStmt : Stmt {
+struct ForStmt : Stmt { SKind kind() const override { return SKind::ForStmt; }
     std::unique_ptr<VarDecl> init;   // for (int i = 0; cond; inc)
     ExprPtr cond;
     IncOp inc_op = IncOp::Inc;
