@@ -52,6 +52,13 @@ func _index(str(alpha), str(c)) -> int:
 
 func _decode(str(text), str(alpha)) -> str:
     str r = ""
+    ` Python's default (validate=False) discards characters outside the alphabet
+    str clean = ""
+    for (int k = 0; k < text.size(); k++):
+        str ch = text.substr(k, 1)
+        if ch == "=" or _index(alpha, ch) >= 0:
+            clean = clean + ch
+    text = clean
     int i = 0
     int n = text.size()
     while i < n:

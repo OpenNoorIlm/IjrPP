@@ -175,4 +175,63 @@ func main() -> int:
     if not tznow.aware or tznow.date.year < 2024: return 99
     ` from_timestamp(now.timestamp()) is the same second
     if datetime_from_timestamp(datetime_time()).date.year < 2024: return 100
+
+    ` ---- strptime ----
+    Date xsd
+    if not xsd.strptime("2026-12-15", "%Y-%m-%d"): return 101
+    if xsd.to_str() != "2026-12-15": return 102
+    if not xsd.strptime("15/12/26", "%d/%m/%y") or xsd.to_str() != "2026-12-15": return 103
+    if not xsd.strptime("December 15, 2026", "%B %d, %Y") or xsd.to_str() != "2026-12-15": return 104
+    if not xsd.strptime("Dec 15 2026", "%b %d %Y") or xsd.to_str() != "2026-12-15": return 105
+    if not xsd.strptime("2026-349", "%Y-%j") or xsd.to_str() != "2026-12-15": return 106
+    if not xsd.strptime("Mon Dec 15 2026", "%a %b %d %Y") or xsd.to_str() != "2026-12-15": return 107
+    if xsd.strptime("2026-02-30", "%Y-%m-%d"): return 108
+    if xsd.strptime("2026-12-15 extra", "%Y-%m-%d"): return 109
+    if xsd.strptime("2026/12/15", "%Y-%m-%d"): return 110
+
+    Time xst
+    if not xst.strptime("11:30:59.123456 PM", "%I:%M:%S.%f %p"): return 111
+    if xst.hour != 23 or xst.minute != 30 or xst.second != 59 or xst.micros != 123456: return 112
+    if not xst.strptime("12:05 AM", "%I:%M %p") or xst.hour != 0 or xst.minute != 5: return 113
+    if not xst.strptime("12:05 PM", "%I:%M %p") or xst.hour != 12: return 114
+    if not xst.strptime("03:04:05.1", "%H:%M:%S.%f") or xst.micros != 100000: return 115
+    if xst.strptime("25:00", "%H:%M"): return 116
+
+    DateTime xsdt
+    if not xsdt.strptime("2026-12-15T03:04:05+02:00", "%Y-%m-%dT%H:%M:%S%z"): return 117
+    if not xsdt.aware or xsdt.tz.offset != 7200 or xsdt.isoformat_tz() != "2026-12-15T03:04:05+02:00": return 118
+    if not xsdt.strptime("2026-12-15 03:04:05Z", "%Y-%m-%d %H:%M:%S%z"): return 119
+    if not xsdt.aware or xsdt.tz.offset != 0: return 120
+    if not xsdt.strptime("2026-12-15 03:04", "%Y-%m-%d %H:%M"): return 121
+    if xsdt.aware or xsdt.time.hour != 3 or xsdt.time.minute != 4: return 122
+
+    ` ---- ISO parsing with offsets ----
+    DateTime xiso
+    if not xiso.from_str("2026-12-15T03:04:05+02:00"): return 123
+    if not xiso.aware or xiso.tz.offset != 7200: return 124
+    if xiso.isoformat_tz() != "2026-12-15T03:04:05+02:00": return 125
+    if not xiso.from_str("2026-12-15T03:04:05Z") or not xiso.aware or xiso.tz.offset != 0: return 126
+    if not xiso.from_str("2026-12-15") or xiso.aware or xiso.time.hour != 0: return 127
+    if not xiso.from_str("2026-12-15 03:04:05.5") or xiso.time.micros != 500000: return 128
+    if not xiso.fromisoformat("2026-01-02T03:04:05-05:30") or xiso.tz.offset != -19800: return 129
+    if xiso.from_str("2026-12-15T25:00"): return 130
+    Time xisor
+    if not xisor.from_str("03:04:05.123456") or xisor.micros != 123456: return 131
+    Date xisod
+    if not xisod.fromisoformat("2026-02-28") or xisod.day != 28: return 132
+
+    ` ---- timedelta arithmetic ----
+    Timedelta xtd = timedelta_new(1, 3600, 500000)
+    if xtd * 2 != timedelta_new(2, 7201, 0): return 133
+    if xtd / 2 != timedelta_new(0, 45000, 250000): return 134
+    if timedelta_new(0, 0, 1) / 2 != timedelta_new(0, 0, 0): return 135
+    if timedelta_new(0, 0, 3) / 2 != timedelta_new(0, 0, 2): return 136
+    if timedelta_new(0, 0, 5) / 2 != timedelta_new(0, 0, 2): return 137
+    Timedelta xtneg = timedelta_new(0, 0, 1).neg()
+    if xtneg.days != -1 or xtneg.seconds != 86399 or xtneg.micros != 999999: return 138
+    if xtneg.abs() != timedelta_new(0, 0, 1): return 139
+    if not (xtd > timedelta_new(0)): return 140
+    if xtd <= timedelta_new(0): return 141
+    if not (xtd >= timedelta_new(1, 3600, 500000)): return 142
+    if timedelta_new(0, 0, 3) * -1 != timedelta_new(0, 0, 3).neg(): return 143
     return 0

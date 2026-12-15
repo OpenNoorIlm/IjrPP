@@ -7,7 +7,10 @@
 ` local naive time, datetime_utcnow() is UTC naive time, and Timezone gives
 ` fixed offsets for aware values (datetime_now_tz, DateTime.astimezone).
 ` Timestamps are epoch seconds in a 32-bit int (1970..2038).  No time-zone
-` database (DST rules) - only fixed offsets.
+` database (DST rules) - only fixed offsets.  strptime covers the common
+` %-directives (%Y %y %m %d %H %I %M %S %f %j %p %z %b %B %a %A %w %%), and
+` DateTime.from_str also accepts an ISO Z/+HH:MM offset.  Timedelta supports
+` + - * / (rounded half-even to the microsecond), abs, neg and comparisons.
 ` Names carry no extra prefix beyond the Date*/Time* class names because
 ` imported modules share one namespace.
 
@@ -58,6 +61,190 @@ func datetime_int(str(s)) -> int:
     if s.size() == 0: return 0
     return std::stoi(s)
 
+` Unsigned byte value of s[i] (Ijr++ str is a byte string).
+func datetime_byte(str(s), int(i)) -> int:
+    int c = s[i]
+    return c < 0 ? c + 256 : c
+
+func datetime_is_space(int(c)) -> bool:
+    return c == 32 or c == 9 or c == 10 or c == 13 or c == 11 or c == 12
+
+` Read up to maxd digits at pos (advanced); -1 when there are none.
+func datetime_read_int(str(s), ref int(pos), int(maxd)) -> int:
+    int n = 0
+    int count = 0
+    while pos < s.size() and count < maxd:
+        int c = datetime_byte(s, pos)
+        if c < 48 or c > 57: break
+        n = n * 10 + (c - 48)
+        pos = pos + 1
+        count = count + 1
+    return count == 0 ? -1 : n
+
+` Case-insensitive ASCII match of name at pos (does not advance).
+func datetime_match_name(str(s), int(pos), str(name)) -> bool:
+    if pos + name.size() > s.size(): return false
+    for (int k = 0; k < name.size(); k++):
+        int a = datetime_byte(s, pos + k)
+        int b = datetime_byte(name, k)
+        if a >= 65 and a <= 90: a = a + 32
+        if b >= 65 and b <= 90: b = b + 32
+        if a != b: return false
+    return true
+
+func datetime_month_names() -> array[str]:
+    return ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+func datetime_month_abbr() -> array[str]:
+    return ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+func datetime_weekday_names() -> array[str]:
+    return ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+func datetime_weekday_abbr() -> array[str]:
+    return ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+` Parse "%..."-style input into date/time fields.  Returns false on a
+` mismatch.  Unset fields keep their defaults (1900-01-01 00:00:00).
+func datetime_scan(str(s), str(fmt), ref int(y), ref int(mo), ref int(d), ref int(h), ref int(mi), ref int(sec), ref int(us), ref int(tzoff), ref bool(hastz)) -> bool:
+    int pos = 0
+    int k = 0
+    bool has_pm = false
+    bool pm = false
+    int doy = -1
+    while k < fmt.size():
+        int fc = datetime_byte(fmt, k)
+        if datetime_is_space(fc):
+            while pos < s.size() and datetime_is_space(datetime_byte(s, pos)):
+                pos = pos + 1
+            k = k + 1
+            continue
+        if fc != 37:   ` not '%'
+            if pos >= s.size() or datetime_byte(s, pos) != fc: return false
+            pos = pos + 1
+            k = k + 1
+            continue
+        if k + 1 >= fmt.size(): return false
+        int e = datetime_byte(fmt, k + 1)
+        k = k + 2
+        if e == 37:   ` %%
+            if pos >= s.size() or datetime_byte(s, pos) != 37: return false
+            pos = pos + 1
+        else if e == 89:   ` %Y
+            int v = datetime_read_int(s, pos, 4)
+            if v < 0: return false
+            y = v
+        else if e == 121:  ` %y
+            int v = datetime_read_int(s, pos, 2)
+            if v < 0: return false
+            y = v <= 68 ? 2000 + v : 1900 + v
+        else if e == 109:  ` %m
+            int v = datetime_read_int(s, pos, 2)
+            if v < 0: return false
+            mo = v
+        else if e == 100:  ` %d
+            int v = datetime_read_int(s, pos, 2)
+            if v < 0: return false
+            d = v
+        else if e == 72 or e == 73:  ` %H or %I
+            int v = datetime_read_int(s, pos, 2)
+            if v < 0: return false
+            h = v
+        else if e == 77:   ` %M
+            int v = datetime_read_int(s, pos, 2)
+            if v < 0: return false
+            mi = v
+        else if e == 83:   ` %S
+            int v = datetime_read_int(s, pos, 2)
+            if v < 0: return false
+            sec = v
+        else if e == 102:  ` %f
+            int start = pos
+            int v = datetime_read_int(s, pos, 6)
+            if v < 0: return false
+            int nd = pos - start
+            while nd < 6:
+                v = v * 10
+                nd = nd + 1
+            us = v
+        else if e == 106:  ` %j day of year
+            int v = datetime_read_int(s, pos, 3)
+            if v < 0: return false
+            doy = v
+        else if e == 112:  ` %p
+            if datetime_match_name(s, pos, "AM"):
+                has_pm = true
+                pm = false
+                pos = pos + 2
+            else if datetime_match_name(s, pos, "PM"):
+                has_pm = true
+                pm = true
+                pos = pos + 2
+            else:
+                return false
+        else if e == 122:  ` %z
+            if pos < s.size() and (datetime_byte(s, pos) == 90 or datetime_byte(s, pos) == 122):
+                tzoff = 0
+                hastz = true
+                pos = pos + 1
+            else:
+                int sign = 1
+                if pos < s.size() and datetime_byte(s, pos) == 43:
+                    pos = pos + 1
+                else if pos < s.size() and datetime_byte(s, pos) == 45:
+                    sign = -1
+                    pos = pos + 1
+                else:
+                    return false
+                int hh = datetime_read_int(s, pos, 2)
+                if hh < 0: return false
+                int mm = 0
+                if pos < s.size() and datetime_byte(s, pos) == 58:
+                    pos = pos + 1
+                    mm = datetime_read_int(s, pos, 2)
+                    if mm < 0: return false
+                else:
+                    int m2 = datetime_read_int(s, pos, 2)
+                    if m2 >= 0: mm = m2
+                tzoff = sign * (hh * 3600 + mm * 60)
+                hastz = true
+        else if e == 98 or e == 66:  ` %b / %B
+            array[str] names = e == 98 ? datetime_month_abbr() : datetime_month_names()
+            int hit = -1
+            for (int i = 0; i < names.size(); i++):
+                if datetime_match_name(s, pos, names[i]): hit = i
+            if hit < 0: return false
+            mo = hit + 1
+            pos = pos + names[hit].size()
+        else if e == 97 or e == 65:  ` %a / %A
+            array[str] names = e == 97 ? datetime_weekday_abbr() : datetime_weekday_names()
+            int hit = -1
+            for (int i = 0; i < names.size(); i++):
+                if datetime_match_name(s, pos, names[i]): hit = i
+            if hit < 0: return false
+            pos = pos + names[hit].size()
+        else if e == 119:  ` %w
+            if pos >= s.size(): return false
+            int c = datetime_byte(s, pos)
+            if c < 48 or c > 54: return false
+            pos = pos + 1
+        else:
+            return false
+    if pos != s.size(): return false
+    if has_pm:
+        h = h % 12
+        if pm: h = h + 12
+    if doy >= 0:
+        int ord = datetime_days_from_civil(y, 1, 1) + doy - 1
+        int yy = y
+        int mm = mo
+        int dd = d
+        datetime_civil_from_days(ord, yy, mm, dd)
+        y = yy
+        mo = mm
+        d = dd
+    return true
+
 ` ---- Timedelta ----
 
 class Timedelta():
@@ -106,7 +293,85 @@ class Timedelta():
         return not (self == o)
 
     Public func <(child: self, Timedelta(o)) -> bool:
-        return self.total_seconds() < o.total_seconds()
+        return self.cmp(o) < 0
+
+    Public func <=(child: self, Timedelta(o)) -> bool:
+        return self.cmp(o) <= 0
+
+    Public func >(child: self, Timedelta(o)) -> bool:
+        return self.cmp(o) > 0
+
+    Public func >=(child: self, Timedelta(o)) -> bool:
+        return self.cmp(o) >= 0
+
+    Public func cmp(child: self, Timedelta(o)) -> int:
+        if self.days != o.days: return self.days < o.days ? -1 : 1
+        if self.seconds != o.seconds: return self.seconds < o.seconds ? -1 : 1
+        if self.micros != o.micros: return self.micros < o.micros ? -1 : 1
+        return 0
+
+    Public func abs(child: self) -> Timedelta:
+        if self.days < 0 or (self.days == 0 and (self.seconds < 0 or (self.seconds == 0 and self.micros < 0))):
+            return self.neg()
+        return self
+
+    Public func neg(child: self) -> Timedelta:
+        Timedelta r
+        r.days = -self.days
+        r.seconds = -self.seconds
+        r.micros = -self.micros
+        r.normalize()
+        return r
+
+    ` Total duration in microseconds (IjrBig: it can exceed 32 bits).
+    Public func total_micros(child: self) -> IjrBig:
+        IjrBig total = 0 b'IDK
+        total = total + self.days
+        total = total * 86400
+        total = total + self.seconds
+        total = total * 1000000
+        total = total + self.micros
+        return total
+
+    Public func from_micros(child: self, IjrBig(total)) -> nothing:
+        IjrBig day_us = 86400000000 b'IDK
+        IjrBig sec_us = 1000000 b'IDK
+        IjrBig days = total / day_us
+        IjrBig rem = total % day_us
+        self.days = std::stoi(str(days))
+        self.seconds = std::stoi(str(rem / sec_us))
+        self.micros = std::stoi(str(rem % sec_us))
+
+    Public func *(child: self, int(n)) -> Timedelta:
+        Timedelta r
+        r.from_micros(self.total_micros() * n)
+        r.normalize()
+        return r
+
+    ` Division by an int, rounded to the nearest microsecond (half to even).
+    Public func /(child: self, int(n)) -> Timedelta:
+        Timedelta r
+        if n == 0: return r
+        IjrBig total = self.total_micros()
+        IjrBig nn = 0 b'IDK
+        nn = nn + n
+        IjrBig q = total / nn
+        IjrBig rem = total % nn
+        IjrBig zero = 0 b'IDK
+        IjrBig arem = rem < 0 ? zero - rem : rem
+        IjrBig an = nn < 0 ? zero - nn : nn
+        IjrBig twice = arem * 2
+        bool bump = false
+        if twice > an:
+            bump = true
+        else if twice == an and q % 2 != 0:
+            bump = true
+        if bump:
+            bool same_sign = (total < 0) == (nn < 0)
+            q = same_sign ? q + 1 : q - 1
+        r.from_micros(q)
+        r.normalize()
+        return r
 
     ` "[-]D days, H:MM:SS[.ffffff]" (the Python str() form).
     Public func to_str(child: self) -> str:
@@ -175,6 +440,26 @@ class Date():
         self.year = datetime_int(parts[0])
         self.month = datetime_int(parts[1])
         self.day = datetime_int(parts[2])
+        return self.valid()
+
+    Public func fromisoformat(child: self, str(s)) -> bool:
+        return self.from_str(s)
+
+    ` strptime over the directives in datetime_scan.
+    Public func strptime(child: self, str(s), str(fmt)) -> bool:
+        int y = 1900
+        int mo = 1
+        int d = 1
+        int h = 0
+        int mi = 0
+        int sec = 0
+        int us = 0
+        int tzoff = 0
+        bool hastz = false
+        if not datetime_scan(s, fmt, y, mo, d, h, mi, sec, us, tzoff, hastz): return false
+        self.year = y
+        self.month = mo
+        self.day = d
         return self.valid()
 
     Public func to_str(child: self) -> str:
@@ -319,6 +604,27 @@ class Time():
                 self.second = datetime_int(sec)
         return self.valid()
 
+    Public func fromisoformat(child: self, str(s)) -> bool:
+        return self.from_str(s)
+
+    ` strptime over the directives in datetime_scan (date and %z parts ignored).
+    Public func strptime(child: self, str(s), str(fmt)) -> bool:
+        int y = 1900
+        int mo = 1
+        int d = 1
+        int h = 0
+        int mi = 0
+        int sec = 0
+        int us = 0
+        int tzoff = 0
+        bool hastz = false
+        if not datetime_scan(s, fmt, y, mo, d, h, mi, sec, us, tzoff, hastz): return false
+        self.hour = h
+        self.minute = mi
+        self.second = sec
+        self.micros = us
+        return self.valid()
+
     Public func to_str(child: self) -> str:
         str r = datetime_two(self.hour) + ":" + datetime_two(self.minute)
         if self.second != 0 or self.micros != 0:
@@ -386,6 +692,36 @@ func timezone_seconds(int(seconds)) -> Timezone:
     t.offset = seconds
     return t
 
+` Parse "Z", "+HH", "+HHMM" or "+HH:MM" into seconds east of UTC.
+func datetime_parse_tz(str(tz), ref int(off)) -> bool:
+    if tz.size() == 0: return false
+    if tz == "Z" or tz == "z":
+        off = 0
+        return true
+    int pos = 0
+    int sign = 1
+    int c = datetime_byte(tz, 0)
+    if c == 43:
+        pos = 1
+    else if c == 45:
+        sign = -1
+        pos = 1
+    else:
+        return false
+    int hh = datetime_read_int(tz, pos, 2)
+    if hh < 0: return false
+    int mm = 0
+    if pos < tz.size() and datetime_byte(tz, pos) == 58:
+        pos = pos + 1
+        mm = datetime_read_int(tz, pos, 2)
+        if mm < 0: return false
+    else:
+        int m2 = datetime_read_int(tz, pos, 2)
+        if m2 >= 0: mm = m2
+    if pos != tz.size(): return false
+    off = sign * (hh * 3600 + mm * 60)
+    return true
+
 ` ---- DateTime ----
 
 class DateTime():
@@ -395,7 +731,7 @@ class DateTime():
     Public Timezone tz
     Public bool aware = false
 
-    ` "YYYY-MM-DD[ T]HH:MM[:SS[.ffffff]]"
+    ` "YYYY-MM-DD[ T]HH:MM[:SS[.ffffff]][Z|+HH:MM]"
     Public func from_str(child: self, str(s)) -> bool:
         int sep = s.find(" ", 0)
         if sep < 0: sep = s.find("T", 0)
@@ -404,8 +740,60 @@ class DateTime():
         if sep >= 0:
             dpart = s.substr(0, sep)
             tpart = s.substr(sep + 1)
+        ` peel an ISO timezone suffix off the time part
+        str tzstr = ""
+        if tpart.size() > 0 and (tpart.substr(tpart.size() - 1, 1) == "Z" or tpart.substr(tpart.size() - 1, 1) == "z"):
+            tzstr = tpart.substr(tpart.size() - 1)
+            tpart = tpart.substr(0, tpart.size() - 1)
+        else:
+            int plus = tpart.find("+", 0)
+            int minus = tpart.find("-", 0)
+            int cut = plus
+            if cut < 0 or (minus >= 0 and minus < cut): cut = minus
+            if cut >= 0:
+                tzstr = tpart.substr(cut)
+                tpart = tpart.substr(0, cut)
         if not self.date.from_str(dpart): return false
-        return self.time.from_str(tpart)
+        if not self.time.from_str(tpart): return false
+        if tzstr.size() > 0:
+            int off = 0
+            if not datetime_parse_tz(tzstr, off): return false
+            self.tz = timezone_seconds(off)
+            self.aware = true
+        else:
+            self.tz = Timezone()
+            self.aware = false
+        return true
+
+    Public func fromisoformat(child: self, str(s)) -> bool:
+        return self.from_str(s)
+
+    ` strptime over the directives in datetime_scan (%z sets the offset).
+    Public func strptime(child: self, str(s), str(fmt)) -> bool:
+        int y = 1900
+        int mo = 1
+        int d = 1
+        int h = 0
+        int mi = 0
+        int sec = 0
+        int us = 0
+        int tzoff = 0
+        bool hastz = false
+        if not datetime_scan(s, fmt, y, mo, d, h, mi, sec, us, tzoff, hastz): return false
+        self.date.year = y
+        self.date.month = mo
+        self.date.day = d
+        self.time.hour = h
+        self.time.minute = mi
+        self.time.second = sec
+        self.time.micros = us
+        if hastz:
+            self.tz = timezone_seconds(tzoff)
+            self.aware = true
+        else:
+            self.tz = Timezone()
+            self.aware = false
+        return self.date.valid() and self.time.valid()
 
     Public func to_str(child: self) -> str:
         return self.date.to_str() + " " + self.time.to_str()

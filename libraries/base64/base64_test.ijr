@@ -14,5 +14,9 @@ func main() -> int:
     str enc = b64encode(raw)
     str dec = b64decode(enc)
     if dec != raw: return 7
+    ` non-alphabet characters are discarded before decoding (Python default)
+    if b64decode("Zg\n==") != "f": return 8
+    if b64decode(" Zm9v ") != "foo": return 9
+    if b64decode("Zm9v\nYmFy") != "foobar": return 10
     printl("base64 ok")
     return 0
