@@ -95,3 +95,4 @@ pstats       libraries/pstats       # profile statistics: aggregate, sort, strip
 sre          libraries/sre          # regex pattern parser + opcode constants (sre_constants/sre_parse subset, ported from Python 3.14)
 shutil       libraries/shutil       # archive/unpack format registries (pure parts, ported from Python 3.14)
 contextlib   libraries/contextlib   # ExitStack-style callback/context stack without exceptions (ported from Python 3.14)
+doctest      libraries/doctest      # docstring example parser + output checker (pure core, ported from Python 3.14)

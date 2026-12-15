@@ -65,7 +65,7 @@ Ijr++-specific libraries, `integration` is a test-only cross-package check,
 | `decimal` | ported | ijr::decimal |
 | `difflib` | ported | ijr::difflib |
 | `dis` | skipped | CPython bytecode disassembly |
-| `doctest` | skipped | runs examples through the interpreter (needs exec); its pure parser/checker were not split out |
+| `doctest` | skipped | runs examples through the interpreter (needs exec); its pure parser/checker are in ijr::doctest |
 | `email` | ported | ijr::email |
 | `encodings` | skipped | codec modules are C-backed or duplicate codecs/base64/quopri; the pure registry part is in codecs |
 | `ensurepip` | skipped | bundles pip wheels |

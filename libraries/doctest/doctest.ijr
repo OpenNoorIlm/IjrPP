@@ -1,0 +1,673 @@
+` ijr::doctest - the pure core of Python 3.14's doctest: the DocTestParser
+` (prompt/PS2 extraction, option directives, expected-exception messages) and
+` the OutputChecker (exact, <BLANKLINE>, NORMALIZE_WHITESPACE, ELLIPSIS,
+` IGNORE_EXCEPTION_DETAIL), plus script_from_examples.  Running examples needs
+` exec() and the interpreter, so DocTestRunner, the finder, the unittest glue
+` and the pdb debugger are not ported.  The fancy REPORT_* diffs are not
+` ported either (difflib is a separate package and libraries do not
+` cross-import); output_difference always shows the expected/got form.
+` Unlike CPython, parse errors do not raise: DtestParser.ok becomes false and
+` error says what was wrong.  Names carry a dtest_/Dtest prefix because
+` imported modules share one namespace.
+
+` Option flags, same bit values as Python's register_optionflag order.
+class DtestOpt():
+    Public static int DONT_ACCEPT_TRUE_FOR_1 = 1
+    Public static int DONT_ACCEPT_BLANKLINE = 2
+    Public static int NORMALIZE_WHITESPACE = 4
+    Public static int ELLIPSIS = 8
+    Public static int SKIP = 16
+    Public static int IGNORE_EXCEPTION_DETAIL = 32
+    Public static int REPORT_UDIFF = 64
+    Public static int REPORT_CDIFF = 128
+    Public static int REPORT_NDIFF = 256
+    Public static int REPORT_ONLY_FIRST_FAILURE = 512
+    Public static int FAIL_FAST = 1024
+
+    Public static str BLANKLINE_MARKER = "<BLANKLINE>"
+    Public static str ELLIPSIS_MARKER = "..."
+
+` Name -> flag, or 0 when unknown (Python raises for unknown names).
+func dtest_flag_by_name(str(name)) -> int:
+    if name == "DONT_ACCEPT_TRUE_FOR_1": return DtestOpt::DONT_ACCEPT_TRUE_FOR_1
+    if name == "DONT_ACCEPT_BLANKLINE": return DtestOpt::DONT_ACCEPT_BLANKLINE
+    if name == "NORMALIZE_WHITESPACE": return DtestOpt::NORMALIZE_WHITESPACE
+    if name == "ELLIPSIS": return DtestOpt::ELLIPSIS
+    if name == "SKIP": return DtestOpt::SKIP
+    if name == "IGNORE_EXCEPTION_DETAIL": return DtestOpt::IGNORE_EXCEPTION_DETAIL
+    if name == "REPORT_UDIFF": return DtestOpt::REPORT_UDIFF
+    if name == "REPORT_CDIFF": return DtestOpt::REPORT_CDIFF
+    if name == "REPORT_NDIFF": return DtestOpt::REPORT_NDIFF
+    if name == "REPORT_ONLY_FIRST_FAILURE": return DtestOpt::REPORT_ONLY_FIRST_FAILURE
+    if name == "FAIL_FAST": return DtestOpt::FAIL_FAST
+    return 0
+
+func dtest_flag_name(int(flag)) -> str:
+    if flag == DtestOpt::DONT_ACCEPT_TRUE_FOR_1: return "DONT_ACCEPT_TRUE_FOR_1"
+    if flag == DtestOpt::DONT_ACCEPT_BLANKLINE: return "DONT_ACCEPT_BLANKLINE"
+    if flag == DtestOpt::NORMALIZE_WHITESPACE: return "NORMALIZE_WHITESPACE"
+    if flag == DtestOpt::ELLIPSIS: return "ELLIPSIS"
+    if flag == DtestOpt::SKIP: return "SKIP"
+    if flag == DtestOpt::IGNORE_EXCEPTION_DETAIL: return "IGNORE_EXCEPTION_DETAIL"
+    if flag == DtestOpt::REPORT_UDIFF: return "REPORT_UDIFF"
+    if flag == DtestOpt::REPORT_CDIFF: return "REPORT_CDIFF"
+    if flag == DtestOpt::REPORT_NDIFF: return "REPORT_NDIFF"
+    if flag == DtestOpt::REPORT_ONLY_FIRST_FAILURE: return "REPORT_ONLY_FIRST_FAILURE"
+    if flag == DtestOpt::FAIL_FAST: return "FAIL_FAST"
+    return ""
+
+` ---------------------------------------------------------------- strings
+
+func dtest_repeat(str(s), int(n)) -> str:
+    str r = ""
+    for (int i = 0; i < n; i++):
+        r = r + s
+    return r
+
+func dtest_starts_with(str(s), str(p)) -> bool:
+    if p.size() > s.size(): return false
+    return s.substr(0, p.size()) == p
+
+func dtest_ends_with(str(s), str(p)) -> bool:
+    if p.size() > s.size(): return false
+    return s.substr(s.size() - p.size(), p.size()) == p
+
+` Split on '\n' (the separator is not kept), like str.split('\n').
+func dtest_split_lines(str(s)) -> array[str]:
+    array[str] res
+    str cur = ""
+    for (int i = 0; i < s.size(); i++):
+        if s[i] == 10:
+            res.push_back(cur)
+            cur = ""
+        else:
+            cur = cur + s.substr(i, 1)
+    res.push_back(cur)
+    return res
+
+` Split on a string separator; consecutive separators give empty pieces.
+func dtest_split_str(str(s), str(sep)) -> array[str]:
+    array[str] res
+    if sep.size() == 0:
+        res.push_back(s)
+        return res
+    int pos = 0
+    int idx = s.find(sep, pos)
+    while idx >= 0:
+        res.push_back(s.substr(pos, idx - pos))
+        pos = idx + sep.size()
+        idx = s.find(sep, pos)
+    res.push_back(s.substr(pos, s.size() - pos))
+    return res
+
+` Split on runs of ASCII whitespace (Python's str.split() with no argument).
+func dtest_split_ws(str(s)) -> array[str]:
+    array[str] res
+    str cur = ""
+    bool have = false
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i]
+        bool ws = c == 32 or c == 9 or c == 10 or c == 13 or c == 11 or c == 12
+        if ws:
+            if have:
+                res.push_back(cur)
+                cur = ""
+                have = false
+        else:
+            cur = cur + s.substr(i, 1)
+            have = true
+    if have:
+        res.push_back(cur)
+    return res
+
+func dtest_join_range(array[str](lines), int(lo), int(hi)) -> str:
+    str r = ""
+    for (int i = lo; i < hi; i++):
+        if i > lo: r = r + "\n"
+        r = r + lines[i]
+    return r
+
+func dtest_join_ws(array[str](parts)) -> str:
+    str r = ""
+    for (int i = 0; i < parts.size(); i++):
+        if i > 0: r = r + " "
+        r = r + parts[i]
+    return r
+
+func dtest_leading_spaces(str(s)) -> int:
+    int n = 0
+    while n < s.size() and s[n] == 32:
+        n = n + 1
+    return n
+
+` Only spaces count as blank here, matching doctest's [ ]*$ patterns.
+func dtest_is_blank(str(s)) -> bool:
+    for (int i = 0; i < s.size(); i++):
+        if s[i] != 32: return false
+    return true
+
+func dtest_trim_right(str(s)) -> str:
+    int n = s.size()
+    while n > 0:
+        int c = s[n - 1]
+        if c == 32 or c == 9 or c == 10 or c == 13 or c == 11 or c == 12:
+            n = n - 1
+        else:
+            break
+    return s.substr(0, n)
+
+` str.expandtabs(8): tabs advance to the next multiple of 8 columns.
+func dtest_expandtabs(str(s)) -> str:
+    str r = ""
+    int col = 0
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i]
+        if c < 0: c = c + 256
+        if c == 9:
+            int n = 8 - (col % 8)
+            r = r + dtest_repeat(" ", n)
+            col = col + n
+        else:
+            r = r + s.substr(i, 1)
+            if c == 10 or c == 13:
+                col = 0
+            else:
+                col = col + 1
+    return r
+
+` Minimum indentation of any non-blank line (spaces only), or 0.
+func dtest_min_indent(str(s)) -> int:
+    array[str] lines = dtest_split_lines(s)
+    int best = -1
+    for line in lines:
+        if dtest_is_blank(line): continue
+        int n = dtest_leading_spaces(line)
+        if best < 0 or n < best: best = n
+    if best < 0: return 0
+    return best
+
+` Remove up to n leading spaces from every line (short lines become empty).
+func dtest_strip_indent(str(s), int(n)) -> str:
+    if n <= 0: return s
+    array[str] lines = dtest_split_lines(s)
+    for (int i = 0; i < lines.size(); i++):
+        if lines[i].size() >= n:
+            lines[i] = lines[i].substr(n, lines[i].size() - n)
+        else:
+            lines[i] = ""
+    return dtest_join_range(lines, 0, lines.size())
+
+` Find w in got between start and end, like got.find(w, start, end).
+func dtest_find_range(str(got), str(w), int(start), int(end)) -> int:
+    if start > end: return -1
+    if start < 0: start = 0
+    if end > got.size(): end = got.size()
+    int hit = got.substr(start, end - start).find(w)
+    if hit < 0: return -1
+    return start + hit
+
+` ---------------------------------------------------------------- values
+
+class DtestExample():
+    Public str source = ""
+    Public str want = ""
+    Public str exc_msg = ""
+    Public bool has_exc = false
+    Public int lineno = 0
+    Public int indent = 0
+    Public int options_on = 0
+    Public int options_off = 0
+
+` One item of DocTestParser.parse: either inter-example text or an Example.
+class DtestPiece():
+    Public bool is_example = false
+    Public str text = ""
+    Public DtestExample example
+
+class Dtest():
+    Public array[DtestExample] examples
+    Public str name = ""
+    Public str filename = ""
+    Public int lineno = 0
+    Public str docstring = ""
+
+func dtest_make_example(str(source), str(want), str(exc_msg), bool(has_exc), int(lineno), int(indent), int(on), int(off)) -> DtestExample:
+    DtestExample e
+    if not dtest_ends_with(source, "\n"): source = source + "\n"
+    if want.size() > 0 and not dtest_ends_with(want, "\n"): want = want + "\n"
+    if has_exc and not dtest_ends_with(exc_msg, "\n"): exc_msg = exc_msg + "\n"
+    e.source = source
+    e.want = want
+    e.exc_msg = exc_msg
+    e.has_exc = has_exc
+    e.lineno = lineno
+    e.indent = indent
+    e.options_on = on
+    e.options_off = off
+    return e
+
+` A blank line or a line holding only a comment.
+func dtest_is_blank_or_comment(str(s)) -> bool:
+    array[str] lines = dtest_split_lines(s)
+    for line in lines:
+        int n = dtest_leading_spaces(line)
+        if n >= line.size(): continue
+        if line[n] == 35: continue   ` '#'
+        return false
+    return true
+
+` ---------------------------------------------------------------- parser
+
+class DtestParser():
+    Public bool ok = true
+    Public str error = ""
+
+    Public func reset(child: self) -> nothing:
+        self.ok = true
+        self.error = ""
+
+    Public func fail(child: self, str(msg)) -> nothing:
+        if self.ok:
+            self.ok = false
+            self.error = msg
+
+    ` The lines of a matched Example, with prompts and indentation removed.
+    Public func source_of(child: self, array[str](src_lines), int(indent), str(name), int(lineno)) -> str:
+        for (int i = 0; i < src_lines.size(); i++):
+            str line = src_lines[i]
+            if line.size() >= indent + 4 and line[indent + 3] != 32:
+                self.fail("line " + str(lineno + i + 1) + " of the docstring for " + name + " lacks blank after " + line.substr(indent, 3) + ": " + line)
+        str prefix = dtest_repeat(" ", indent) + "."
+        for (int i = 1; i < src_lines.size(); i++):
+            str line = src_lines[i]
+            if line.size() > 0 and not dtest_starts_with(line, prefix):
+                self.fail("line " + str(lineno + i + 1) + " of the docstring for " + name + " has inconsistent leading whitespace: " + line)
+        array[str] res
+        for line in src_lines:
+            if line.size() >= indent + 4:
+                res.push_back(line.substr(indent + 4, line.size() - (indent + 4)))
+            else:
+                res.push_back("")
+        return dtest_join_range(res, 0, res.size())
+
+    Public func check_prefix(child: self, array[str](lines), str(prefix), str(name), int(lineno)) -> nothing:
+        for (int i = 0; i < lines.size(); i++):
+            str line = lines[i]
+            if line.size() > 0 and not dtest_starts_with(line, prefix):
+                self.fail("line " + str(lineno + i + 1) + " of the docstring for " + name + " has inconsistent leading whitespace: " + line)
+
+    ` Extract the expected exception message from want, if it has a traceback.
+    Public func exception_of(child: self, str(want), ref str(exc_msg)) -> bool:
+        array[str] lines = dtest_split_lines(want)
+        if lines.size() == 0: return false
+        str hdr = dtest_trim_right(lines[0])
+        bool is_hdr = false
+        if dtest_starts_with(hdr, "Traceback (") and dtest_ends_with(hdr, "):"):
+            str mid = hdr.substr(11, hdr.size() - 13)
+            if mid == "most recent call last" or mid == "innermost last":
+                is_hdr = true
+        if not is_hdr: return false
+        for (int i = 1; i < lines.size(); i++):
+            if lines[i].size() == 0: continue
+            int c = lines[i][0]
+            if c < 0: c = c + 256
+            bool word = (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+            if word:
+                exc_msg = dtest_join_range(lines, i, lines.size())
+                return true
+        return false
+
+    ` Collect +/- option directives from the example source.
+    Public func find_options(child: self, str(source), str(name), int(lineno), ref int(on), ref int(off)) -> nothing:
+        array[str] lines = dtest_split_lines(source)
+        for (int li = 0; li < lines.size(); li++):
+            str line = lines[li]
+            int idx = line.find("#", 0)
+            bool found = false
+            str rest = ""
+            while idx >= 0:
+                int q = idx + 1
+                while q < line.size() and (line[q] == 32 or line[q] == 9): q = q + 1
+                if q + 8 <= line.size() and line.substr(q, 8) == "doctest:":
+                    q = q + 8
+                    while q < line.size() and (line[q] == 32 or line[q] == 9): q = q + 1
+                    rest = line.substr(q, line.size() - q)
+                    found = true
+                    break
+                idx = line.find("#", idx + 1)
+            if not found: continue
+            int cut = rest.size()
+            for (int ci = 0; ci < rest.size(); ci++):
+                int ch = rest[ci]
+                if ch == 39 or ch == 34:
+                    cut = ci
+                    break
+            rest = rest.substr(0, cut)
+            str normalized = ""
+            for (int ci = 0; ci < rest.size(); ci++):
+                if rest[ci] == 44:
+                    normalized = normalized + " "
+                else:
+                    normalized = normalized + rest.substr(ci, 1)
+            array[str] opts = dtest_split_ws(normalized)
+            for opt in opts:
+                if opt.size() < 2 or (opt[0] != 43 and opt[0] != 45):
+                    self.fail("line " + str(lineno + 1) + " of the doctest for " + name + " has an invalid option: " + opt)
+                    return
+                int f = dtest_flag_by_name(opt.substr(1, opt.size() - 1))
+                if f == 0:
+                    self.fail("line " + str(lineno + 1) + " of the doctest for " + name + " has an invalid option: " + opt)
+                    return
+                if opt[0] == 43:
+                    on = on | f
+                else:
+                    off = off | f
+        if (on | off) != 0 and dtest_is_blank_or_comment(source):
+            self.fail("line " + str(lineno) + " of the doctest for " + name + " has an option directive on a line with no example: " + source)
+
+    ` Divide s into alternating text pieces and Examples (line numbers 0-based).
+    Public func parse(child: self, str(s), str(name)) -> array[DtestPiece]:
+        self.reset()
+        array[DtestPiece] output
+        str text = dtest_expandtabs(s)
+        int min_indent = dtest_min_indent(text)
+        if min_indent > 0:
+            text = dtest_strip_indent(text, min_indent)
+        array[str] lines = dtest_split_lines(text)
+        bool ends_nl = text.size() > 0 and text[text.size() - 1] == 10
+        int i = 0
+        int text_start = 0
+        int lineno = 0
+        while i < lines.size() and self.ok:
+            str line = lines[i]
+            int ind = dtest_leading_spaces(line)
+            bool is_ps1 = line.size() >= ind + 3 and line.substr(ind, 3) == ">>>"
+            if not is_ps1:
+                i = i + 1
+                continue
+            ` flush the text that came before this example
+            DtestPiece tp
+            tp.is_example = false
+            if i > text_start:
+                tp.text = dtest_join_range(lines, text_start, i) + "\n"
+            output.push_back(tp)
+            lineno = lineno + (i - text_start)
+            ` source: the PS1 line plus directly following PS2 lines
+            array[str] src_lines
+            src_lines.push_back(line)
+            int j = i + 1
+            while j < lines.size():
+                str l2 = lines[j]
+                int sp = dtest_leading_spaces(l2)
+                if l2.size() >= sp + 3 and l2.substr(sp, 3) == "...":
+                    src_lines.push_back(l2)
+                    j = j + 1
+                else:
+                    break
+            str source = self.source_of(src_lines, ind, name, lineno)
+            ` want: non-blank lines until a blank line or the next PS1
+            int k = j
+            while k < lines.size():
+                str wl = lines[k]
+                if dtest_is_blank(wl): break
+                int wsp = dtest_leading_spaces(wl)
+                if wl.size() >= wsp + 3 and wl.substr(wsp, 3) == ">>>": break
+                k = k + 1
+            str want_raw = ""
+            if k > j:
+                want_raw = dtest_join_range(lines, j, k)
+                if k < lines.size(): want_raw = want_raw + "\n"
+            array[str] want_lines = dtest_split_lines(want_raw)
+            if want_lines.size() > 1 and dtest_is_blank(want_lines[want_lines.size() - 1]):
+                want_lines.resize(want_lines.size() - 1)
+            self.check_prefix(want_lines, dtest_repeat(" ", ind), name, lineno + src_lines.size())
+            array[str] stripped
+            for wl in want_lines:
+                if wl.size() >= ind:
+                    stripped.push_back(wl.substr(ind, wl.size() - ind))
+                else:
+                    stripped.push_back("")
+            str want = dtest_join_range(stripped, 0, stripped.size())
+            str exc_msg = ""
+            bool has_exc = self.exception_of(want, exc_msg)
+            int on = 0
+            int off = 0
+            self.find_options(source, name, lineno, on, off)
+            if not dtest_is_blank_or_comment(source):
+                DtestPiece ep
+                ep.is_example = true
+                ep.example = dtest_make_example(source, want, exc_msg, has_exc, lineno, min_indent + ind, on, off)
+                output.push_back(ep)
+            ` advance past the example (and the newlines it consumed)
+            int consumed = k - i
+            if k == lines.size() and not ends_nl and consumed > 0:
+                consumed = consumed - 1
+            lineno = lineno + consumed
+            text_start = k
+            i = k
+        ` remaining text
+        DtestPiece tail
+        tail.is_example = false
+        if text_start < lines.size():
+            tail.text = dtest_join_range(lines, text_start, lines.size())
+        output.push_back(tail)
+        return output
+
+    Public func get_examples(child: self, str(s), str(name)) -> array[DtestExample]:
+        array[DtestExample] res
+        array[DtestPiece] pieces = self.parse(s, name)
+        for p in pieces:
+            if p.is_example: res.push_back(p.example)
+        return res
+
+    Public func get_doctest(child: self, str(s), str(name), str(filename), int(lineno)) -> Dtest:
+        Dtest d
+        d.examples = self.get_examples(s, name)
+        d.name = name
+        d.filename = filename
+        d.lineno = lineno
+        d.docstring = s
+        return d
+
+` ---------------------------------------------------------------- checker
+
+func dtest_hex(int(v), int(width)) -> str:
+    str digits = "0123456789abcdef"
+    str r = ""
+    for (int k = 0; k < width; k++):
+        int shift = (width - 1 - k) * 4
+        r = r + digits.substr((v >> shift) & 15, 1)
+    return r
+
+` Convert non-ASCII to backslash escapes (Python's ASCII backslashreplace).
+func dtest_to_ascii(str(s)) -> str:
+    str r = ""
+    int i = 0
+    while i < s.size():
+        int c = s[i]
+        if c < 0: c = c + 256
+        if c < 128:
+            r = r + s.substr(i, 1)
+            i = i + 1
+        else:
+            ` decode one UTF-8 code point; fall back to the raw byte
+            int cp = -1
+            int nbytes = 0
+            if c >= 240 and c < 248:
+                cp = c - 240
+                nbytes = 4
+            else if c >= 224 and c < 240:
+                cp = c - 224
+                nbytes = 3
+            else if c >= 192 and c < 224:
+                cp = c - 192
+                nbytes = 2
+            if nbytes > 0 and i + nbytes <= s.size():
+                bool valid = true
+                for (int k = 1; k < nbytes; k++):
+                    int b = s[i + k]
+                    if b < 0: b = b + 256
+                    if b < 128 or b >= 192:
+                        valid = false
+                    else:
+                        cp = (cp << 6) | (b - 128)
+                if valid:
+                    if cp < 256:
+                        r = r + "\\x" + dtest_hex(cp, 2)
+                    else if cp < 65536:
+                        r = r + "\\u" + dtest_hex(cp, 4)
+                    else:
+                        r = r + "\\U" + dtest_hex(cp, 8)
+                    i = i + nbytes
+                    continue
+            r = r + "\\x" + dtest_hex(c, 2)
+            i = i + 1
+    return r
+
+` The doctest ellipsis matcher: "..." in want matches any substring of got.
+func dtest_ellipsis_match(str(want), str(got)) -> bool:
+    str marker = "..."
+    if want.find(marker, 0) < 0: return want == got
+    array[str] ws = dtest_split_str(want, marker)
+    int startpos = 0
+    int endpos = got.size()
+    str w = ws[0]
+    if w.size() > 0:
+        if dtest_starts_with(got, w):
+            startpos = w.size()
+            array[str] rest
+            for (int i = 1; i < ws.size(); i++): rest.push_back(ws[i])
+            ws = rest
+        else:
+            return false
+    if ws.size() == 0: return startpos <= endpos
+    w = ws[ws.size() - 1]
+    if w.size() > 0:
+        if dtest_ends_with(got, w) and endpos - w.size() >= startpos:
+            endpos = endpos - w.size()
+            ws.resize(ws.size() - 1)
+        else:
+            return false
+    if startpos > endpos: return false
+    for w2 in ws:
+        int hit = dtest_find_range(got, w2, startpos, endpos)
+        if hit < 0: return false
+        startpos = hit + w2.size()
+    return true
+
+` Replace <BLANKLINE> marker lines in want with real blank lines.
+func dtest_apply_blankline(str(want)) -> str:
+    array[str] lines = dtest_split_lines(want)
+    for (int i = 0; i < lines.size(); i++):
+        if dtest_trim_right(lines[i]) == DtestOpt::BLANKLINE_MARKER:
+            lines[i] = ""
+    return dtest_join_range(lines, 0, lines.size())
+
+` Remove spaces on lines that contain only whitespace from got.
+func dtest_strip_blank_spaces(str(got)) -> str:
+    array[str] lines = dtest_split_lines(got)
+    for (int i = 0; i < lines.size(); i++):
+        bool only_ws = lines[i].size() > 0
+        for (int k = 0; k < lines[i].size(); k++):
+            int c = lines[i][k]
+            if c != 32 and c != 9 and c != 13 and c != 11 and c != 12: only_ws = false
+        if only_ws: lines[i] = ""
+    return dtest_join_range(lines, 0, lines.size())
+
+` Support for IGNORE_EXCEPTION_DETAIL: keep only the exception name.
+func dtest_strip_exception_details(str(msg)) -> str:
+    int start = 0
+    int end = msg.size()
+    int i = msg.find("\n", 0)
+    if i >= 0: end = i
+    i = dtest_find_range(msg, ":", 0, end)
+    if i >= 0: end = i
+    int dot = msg.substr(0, end).rfind(".")
+    if dot >= 0: start = dot + 1
+    return msg.substr(start, end - start)
+
+class DtestChecker():
+    Public func check_output(child: self, DtestExample(ex), str(got), int(default_flags)) -> bool:
+        int flags = (default_flags | ex.options_on) & ~ex.options_off
+        str want = dtest_to_ascii(ex.want)
+        got = dtest_to_ascii(got)
+        if got == want: return true
+        if (flags & DtestOpt::DONT_ACCEPT_TRUE_FOR_1) == 0:
+            if got == "True\n" and want == "1\n": return true
+            if got == "False\n" and want == "0\n": return true
+        if (flags & DtestOpt::DONT_ACCEPT_BLANKLINE) == 0:
+            if dtest_strip_blank_spaces(got) == dtest_apply_blankline(want): return true
+        if (flags & DtestOpt::NORMALIZE_WHITESPACE) != 0:
+            if dtest_join_ws(dtest_split_ws(got)) == dtest_join_ws(dtest_split_ws(want)): return true
+        if (flags & DtestOpt::ELLIPSIS) != 0:
+            if dtest_ellipsis_match(want, got): return true
+        return false
+
+    ` The want/got comparison used by the runner, including exception detail.
+    Public func check_example(child: self, DtestExample(ex), str(got), str(got_exc), int(default_flags)) -> bool:
+        int flags = (default_flags | ex.options_on) & ~ex.options_off
+        if ex.has_exc:
+            if got_exc.size() == 0: return false
+            if (flags & DtestOpt::IGNORE_EXCEPTION_DETAIL) != 0:
+                return dtest_strip_exception_details(ex.exc_msg) == dtest_strip_exception_details(got_exc)
+            return ex.exc_msg == got_exc
+        return self.check_output(ex, got, default_flags)
+
+    Public func indent(child: self, str(s), int(n)) -> str:
+        str pad = dtest_repeat(" ", n)
+        array[str] lines = dtest_split_lines(s)
+        str r = ""
+        for (int i = 0; i < lines.size(); i++):
+            if i > 0: r = r + "\n"
+            r = r + pad + lines[i]
+        return r
+
+    ` Describe a mismatch (the REPORT_* diff formats are not ported).
+    Public func output_difference(child: self, DtestExample(ex), str(got), int(default_flags)) -> str:
+        int flags = (default_flags | ex.options_on) & ~ex.options_off
+        str want = ex.want
+        if (flags & DtestOpt::DONT_ACCEPT_BLANKLINE) == 0:
+            array[str] lines = dtest_split_lines(got)
+            for (int i = 0; i < lines.size(); i++):
+                if dtest_is_blank(lines[i]): lines[i] = DtestOpt::BLANKLINE_MARKER
+            got = dtest_join_range(lines, 0, lines.size())
+        if want.size() > 0 and got.size() > 0:
+            return "Expected:\n" + self.indent(want, 4) + "Got:\n" + self.indent(got, 4)
+        if want.size() > 0:
+            return "Expected:\n" + self.indent(want, 4) + "Got nothing\n"
+        if got.size() > 0:
+            return "Expected nothing\nGot:\n" + self.indent(got, 4)
+        return "Expected nothing\nGot nothing\n"
+
+` ---------------------------------------------------------------- script
+
+func dtest_comment_line(str(line)) -> str:
+    str t = dtest_trim_right(line)
+    if t.size() > 0: return "# " + t
+    return "#"
+
+` Turn text with examples into a runnable script (expected output commented).
+func dtest_script_from_examples(str(s)) -> str:
+    array[str] output
+    DtestParser p
+    array[DtestPiece] pieces = p.parse(s, "<string>")
+    for piece in pieces:
+        if piece.is_example:
+            DtestExample ex = piece.example
+            output.push_back(ex.source.substr(0, ex.source.size() - 1))
+            if ex.want.size() > 0:
+                output.push_back("# Expected:")
+                array[str] wl = dtest_split_lines(ex.want)
+                for (int i = 0; i < wl.size() - 1; i++):
+                    output.push_back("## " + wl[i])
+        else:
+            array[str] tl = dtest_split_lines(piece.text)
+            for (int i = 0; i < tl.size() - 1; i++):
+                output.push_back(dtest_comment_line(tl[i]))
+    while output.size() > 0 and output[output.size() - 1] == "#":
+        output.resize(output.size() - 1)
+    while output.size() > 0 and output[0] == "#":
+        array[str] rest
+        for (int i = 1; i < output.size(); i++): rest.push_back(output[i])
+        output = rest
+    return dtest_join_range(output, 0, output.size()) + "\n"

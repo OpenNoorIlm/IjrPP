@@ -1,0 +1,142 @@
+import ijr::doctest
+
+func main() -> int:
+    DtestParser p
+
+    ` --- a simple docstring: text, one example, text
+    array[DtestPiece] pieces = p.parse("Some text\n\n>>> 1 + 1\n2\n\nMore text\n", "<string>")
+    if not p.ok: return 1
+    if pieces.size() != 3: return 2
+    if pieces[0].is_example: return 3
+    if pieces[0].text != "Some text\n\n": return 4
+    if not pieces[1].is_example: return 5
+    DtestExample e = pieces[1].example
+    if e.source != "1 + 1\n": return 6
+    if e.want != "2\n": return 7
+    if e.has_exc: return 8
+    if e.lineno != 2: return 9
+    if e.indent != 0: return 10
+    if pieces[2].is_example: return 11
+    if pieces[2].text != "\nMore text\n": return 12
+
+    ` --- common indentation is stripped, Example keeps the original indent
+    array[DtestExample] ex = p.get_examples("    >>> x = 1\n    >>> x\n    1\n", "<string>")
+    if not p.ok: return 13
+    if ex.size() != 2: return 14
+    if ex[0].source != "x = 1\n" or ex[0].want != "": return 15
+    if ex[0].indent != 4 or ex[0].lineno != 0: return 16
+    if ex[1].source != "x\n" or ex[1].want != "1\n": return 17
+    if ex[1].lineno != 1: return 18
+
+    ` --- PS2 continuation lines belong to the source
+    ex = p.get_examples(">>> for i in [1, 2]:\n...     print(i)\n1\n2\n", "<string>")
+    if ex.size() != 1: return 19
+    if ex[0].source != "for i in [1, 2]:\n    print(i)\n": return 20
+    if ex[0].want != "1\n2\n": return 21
+
+    ` --- option directives
+    ex = p.get_examples(">>> x  # doctest: +ELLIPSIS\n...\n", "<string>")
+    if ex.size() != 1: return 22
+    if (ex[0].options_on & DtestOpt::ELLIPSIS) == 0: return 23
+    ex = p.get_examples(">>> x  # doctest: +ELLIPSIS,-NORMALIZE_WHITESPACE\n", "<string>")
+    if (ex[0].options_off & DtestOpt::NORMALIZE_WHITESPACE) == 0: return 24
+
+    ` --- expected exception message
+    ex = p.get_examples(">>> 1/0\nTraceback (most recent call last):\n...\nZeroDivisionError: division by zero\n", "<string>")
+    if ex.size() != 1: return 25
+    if not ex[0].has_exc: return 26
+    if ex[0].exc_msg != "ZeroDivisionError: division by zero\n": return 27
+    if ex[0].want.find("Traceback") != 0: return 28
+
+    ` --- two examples: line numbers count the whole example
+    ex = p.get_examples(">>> x\n1\n>>> y\n2\n", "<string>")
+    if ex.size() != 2: return 29
+    if ex[0].lineno != 0 or ex[1].lineno != 2: return 30
+
+    ` --- get_doctest carries the metadata
+    Dtest d = p.get_doctest(">>> 1\n1\n", "mod.f", "mod.py", 10)
+    if d.examples.size() != 1: return 31
+    if d.name != "mod.f" or d.filename != "mod.py" or d.lineno != 10: return 32
+    if d.docstring != ">>> 1\n1\n": return 33
+
+    ` --- text with no examples, and the empty string
+    pieces = p.parse("text only\n", "<string>")
+    if pieces.size() != 1 or pieces[0].is_example or pieces[0].text != "text only\n": return 34
+    pieces = p.parse("", "<string>")
+    if pieces.size() != 1 or pieces[0].text != "": return 35
+
+    ` --- parse errors are reported, not raised
+    p.parse(">>>x\n", "<string>")
+    if p.ok: return 36
+    p.parse(">>> 1 # doctest: +BOGUS\n", "<string>")
+    if p.ok: return 37
+    p.parse("  >>> 1\n ...\n", "<string>")
+    if p.ok: return 38
+    p.parse("  >>> 1\n x\n", "<string>")
+    if p.ok: return 39
+    p.parse(">>> 1\n", "<string>")
+    if not p.ok: return 40
+
+    ` --- checker
+    DtestChecker c
+    DtestExample ce = dtest_make_example("x\n", "...world\n", "", false, 0, 0, DtestOpt::ELLIPSIS, 0)
+    if not c.check_output(ce, "hello world\n", 0): return 41
+    if c.check_output(ce, "hello there\n", 0): return 42
+    ce = dtest_make_example("x\n", "a b\n", "", false, 0, 0, DtestOpt::NORMALIZE_WHITESPACE, 0)
+    if not c.check_output(ce, "a    b\n", 0): return 43
+    ce = dtest_make_example("x\n", "a\n<BLANKLINE>\nb\n", "", false, 0, 0, 0, 0)
+    if not c.check_output(ce, "a\n\nb\n", 0): return 44
+    if c.check_output(ce, "a\n\nb\n", DtestOpt::DONT_ACCEPT_BLANKLINE): return 45
+    ce = dtest_make_example("x\n", "1\n", "", false, 0, 0, 0, 0)
+    if not c.check_output(ce, "True\n", 0): return 46
+    if c.check_output(ce, "True\n", DtestOpt::DONT_ACCEPT_TRUE_FOR_1): return 47
+    ce = dtest_make_example("x\n", "1\n", "", false, 0, 0, 0, 0)
+    if not c.check_output(ce, "1\n", 0): return 48
+    if c.check_output(ce, "2\n", 0): return 49
+
+    ` options_off overrides a default flag
+    ce = dtest_make_example("x\n", "a b\n", "", false, 0, 0, 0, DtestOpt::NORMALIZE_WHITESPACE)
+    if c.check_output(ce, "a    b\n", DtestOpt::NORMALIZE_WHITESPACE): return 50
+
+    ` --- ellipsis matcher edge cases
+    if dtest_ellipsis_match("aa...aa", "aaa"): return 51
+    if not dtest_ellipsis_match("a...b", "aXb"): return 52
+    if not dtest_ellipsis_match("...", ""): return 53
+    if not dtest_ellipsis_match("abc", "abc"): return 54
+    if dtest_ellipsis_match("abc", "abd"): return 55
+
+    ` --- exception detail
+    if dtest_strip_exception_details("foo.bar.MyError: la di da") != "MyError": return 56
+    if dtest_strip_exception_details("abc.def:\n") != "def": return 57
+    ce = dtest_make_example("x\n", "Traceback (most recent call last):\nMyError: x\n", "MyError: x\n", true, 0, 0, DtestOpt::IGNORE_EXCEPTION_DETAIL, 0)
+    if not c.check_example(ce, "", "other.mod.MyError: y\n", 0): return 58
+    if c.check_example(ce, "", "Different: y\n", 0): return 59
+
+    ` --- to_ascii (strings are bytes, so build the UTF-8 sequences directly)
+    if dtest_to_ascii("plain") != "plain": return 60
+    str eacute = "  "
+    eacute[0] = 195
+    eacute[1] = 169
+    if dtest_to_ascii(eacute) != "\\xe9": return 61
+    str u1234 = "   "
+    u1234[0] = 225
+    u1234[1] = 136
+    u1234[2] = 180
+    if dtest_to_ascii(u1234) != "\\u1234": return 62
+
+    ` --- output_difference
+    DtestExample de = dtest_make_example("x\n", "x\n", "", false, 0, 0, 0, 0)
+    str diff = c.output_difference(de, "y\n", 0)
+    if diff.find("Expected:") < 0 or diff.find("Got:") < 0: return 63
+
+    ` --- script_from_examples
+    str script = dtest_script_from_examples("Here\n\n>>> 1+1\n2\n\n>>> 1/0\nTo Infinity\n")
+    str want_script = "# Here\n#\n1+1\n# Expected:\n## 2\n#\n1/0\n# Expected:\n## To Infinity\n"
+    if script != want_script: return 64
+
+    ` --- flag names round-trip
+    if dtest_flag_by_name("ELLIPSIS") != DtestOpt::ELLIPSIS: return 65
+    if dtest_flag_name(DtestOpt::ELLIPSIS) != "ELLIPSIS": return 66
+    if dtest_flag_by_name("NOPE") != 0: return 67
+
+    return 0
