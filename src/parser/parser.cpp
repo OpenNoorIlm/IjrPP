@@ -763,6 +763,11 @@ std::vector<StmtPtr> Parser::parse_block() {
 std::vector<StmtPtr> Parser::parse_block_or_inline() {
     skip_newlines();
     if (check(TokenKind::INDENT)) return parse_block();
+    // A comment-only body lexes away entirely: the next line's `else` (or a
+    // dedent) must not be parsed as the body statement.
+    if (check(TokenKind::ELSE_KW) || check(TokenKind::DEDENT) ||
+        check(TokenKind::EOF_TOK) || check(TokenKind::NEWLINE))
+        return {};
     return parse_inline_list();
 }
 
@@ -1130,11 +1135,16 @@ StmtPtr Parser::parse_statement_inner() {
                 } else {
                     v->name = advance().text;
                 }
+                if (check(TokenKind::LBRACKET) && check(TokenKind::INT_LIT, 1) &&
+                    check(TokenKind::RBRACKET, 2))
+                    throw FatalParse("C-style array declarators are not supported: use array[T] at line " + std::to_string(peek().line));
                 if (match(TokenKind::EQ)) v->init = parse_expr();
                 parse_bit_suffix(*v);
                 declare(v->name);
                 return v;
             }
+        } catch (const FatalParse&) {
+            throw;   // a real syntax error, not "this was an expression"
         } catch (const std::exception&) {
             // Not a declaration after all (e.g. `xs[0] = ...`); reparse as expr.
         }

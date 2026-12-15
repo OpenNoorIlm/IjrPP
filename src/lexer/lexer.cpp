@@ -186,7 +186,7 @@ Token Lexer::lex_op() {
             return make(TokenKind::EQ,"=",ln,cl);
         case '!':
             if (n == '=') { advance(); return make(TokenKind::NOT_EQ,"!=",ln,cl); }
-            throw std::runtime_error("bad ! at line " + std::to_string(ln));
+            return make(TokenKind::NOT_KW,"!",ln,cl);   // !x is `not x`
         case '<':
             if (n == '=') { advance(); return make(TokenKind::LE,"<=",ln,cl); }
             if (n == '<') { advance(); return make(TokenKind::SHL,"<<",ln,cl); }

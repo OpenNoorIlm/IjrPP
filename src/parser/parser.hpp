@@ -4,6 +4,13 @@
 #include <vector>
 #include <memory>
 #include <utility>
+#include <stdexcept>
+
+// A syntax error the declaration fallback must not swallow and reparse
+// as an expression.
+struct FatalParse : std::runtime_error {
+    explicit FatalParse(const std::string& m) : std::runtime_error(m) {}
+};
 
 // Recursive-descent parser. One method per production in ijr.ebnf.
 // parse_program() returns the AST or throws on a syntax error.
