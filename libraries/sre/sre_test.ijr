@@ -99,5 +99,14 @@ func main() -> int:
     if sre_opname(Sre::BRANCH) != "BRANCH": return 53
     if sre_category_name(Sre::CATEGORY_WORD) != "CATEGORY_WORD": return 54
     if sre_anchor_name(Sre::AT_END) != "AT_END": return 55
+    ` lookbehind is ASSERT/ASSERT_NOT with direction -1 (lookahead is 1)
+    SrePattern lb = sre_parse("(?<=a)(?<!b)")
+    if not lb.ok: return 56
+    SreNode lbr = lb.node(lb.root)
+    if lb.node(lbr.children[0]).op != Sre::ASSERT: return 57
+    if lb.node(lbr.children[0]).arg != -1: return 58
+    if lb.node(lbr.children[1]).op != Sre::ASSERT_NOT: return 59
+    if lb.node(lbr.children[1]).arg != -1: return 60
+    if look.node(lkroot.children[0]).arg != 1: return 61
     printl("sre ok")
     return 0

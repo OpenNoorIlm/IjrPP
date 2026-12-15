@@ -41,6 +41,14 @@ func main() -> int:
     array[int] hdr = tar_slice(buf, 0, 512)
     array[int] sums = tar_calc_chksums(hdr)
     if tar_nti(hdr, 148, 8) != sums[0]: return 17
+    ` the standard checksum: 256 + the bytes, with the checksum field skipped
+    int stored = tar_nti(hdr, 148, 8)
+    int usum = 256
+    for (int i = 0; i < 512; i++):
+        if i >= 148 and i < 156:
+            continue
+        usum += hdr[i] & 255
+    if stored != usum: return 23
     hdr[0] = (hdr[0] + 1) & 255
     if tar_is_tarfile(hdr): return 18
 

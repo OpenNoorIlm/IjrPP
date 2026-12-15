@@ -182,9 +182,10 @@ func tar_calc_chksums(array[int](buf)) -> array[int]:
     int usum = 256
     int ssum = 256
     for (int i = 0; i < 512 and i < buf.size(); i++):
-        int c = 32
-        if i < 148 or i >= 156:
-            c = buf[i] & 255
+        ` the 8 checksum bytes are counted as spaces, already in the seed
+        if i >= 148 and i < 156:
+            continue
+        int c = buf[i] & 255
         usum = usum + c
         ssum = ssum + (c >= 128 ? c - 256 : c)
     return [usum, ssum]

@@ -212,3 +212,57 @@ Ijr++-specific libraries, `integration` is a test-only cross-package check,
 | `zipimport` | skipped | import machinery |
 | `zlib` | skipped | C extension (zlib) |
 | `zoneinfo` | skipped | OS time-zone database plus datetime |
+
+## Language limitations found while porting
+
+These are Ijr++ language issues (not library bugs) hit by the ports, each
+with a minimal repro.  They feed the Ijr++ work.
+
+- `str.find` returns an unsigned `size_t` npos, so `>= 0` is always true:
+
+      func main() -> int:
+          str s = "abc"
+          if s.find("z") >= 0: return 1   ` returns 1, but "z" is not there
+          return 0
+
+  `== -1` works; or assign the result to an `int` first (`int hit = s.find(...)`).
+
+- Scientific-notation float literals are not parsed (`1.5e3` becomes `1.5`
+  followed by an identifier `e3`):
+
+      func main() -> int:
+          float x = 1.5e3
+          return int(x)
+
+- An empty array literal has no element type to infer at a typed parameter:
+
+      func size_of(array[int](xs)) -> int:
+          return xs.size()
+      func main() -> int:
+          return size_of([])   ` std::vector{} deduction fails
+
+  Declare a typed empty array first.
+
+- `int` is 32-bit and wraps: a 64-bit value silently truncates.
+
+      func main() -> int:
+          int x = 281474976710655   ` becomes -1
+          printl(x)
+          return 0
+
+  This is why `struct` has no `q/Q`, `UUID` splits the 48-bit node into
+  `node_hi`/`node_lo`, and TOML integers outside the range wrap.
+
+- An inline `if` body cannot be followed by `else:`:
+
+      func f(int(z)) -> int:
+          if z > 0: return 1
+          else: return 2
+
+  Fails with "unexpected token 'else'"; use a block `if`.
+
+- `array[T]` parameters are passed by value (a copy), so a read-only helper
+  called in a loop over a large array is quadratic.  Use `ref array[T]`:
+
+      func count(array[int](xs)) -> int:   ` copies xs on every call
+          return xs.size()

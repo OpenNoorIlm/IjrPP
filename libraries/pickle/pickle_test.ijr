@@ -54,5 +54,14 @@ func main() -> int:
     outer_items.push_back(inner)
     PickleResult rt6 = pickle_loads(pickle_dumps(pickle_list(outer_items)))
     if not rt6.ok or rt6.value.items[0].items.size() != 2: return 27
+    ` a V opcode is raw-unicode-escape: latin-1 bytes and \U escapes
+    str vline = "V"
+    vline.push_back(233)
+    vline += " \\U0001f600\n."
+    PickleResult ru = pickle_loads(vline)
+    if not ru.ok: return 28
+    if ru.value.text.size() != 7: return 29
+    if (int(ru.value.text[0]) & 255) != 195 or (int(ru.value.text[1]) & 255) != 169: return 30
+    if (int(ru.value.text[3]) & 255) != 240 or (int(ru.value.text[6]) & 255) != 128: return 31
     printl("pickle ok")
     return 0

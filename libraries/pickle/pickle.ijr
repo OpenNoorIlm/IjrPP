@@ -51,31 +51,68 @@ func pickle_utf8(int(cp)) -> str:
         two[0] = 192 + (cp >> 6)
         two[1] = 128 + (cp & 63)
         return two
-    str three = "   "
-    three[0] = 224 + (cp >> 12)
-    three[1] = 128 + ((cp >> 6) & 63)
-    three[2] = 128 + (cp & 63)
-    return three
+    if cp < 65536:
+        str three = "   "
+        three[0] = 224 + (cp >> 12)
+        three[1] = 128 + ((cp >> 6) & 63)
+        three[2] = 128 + (cp & 63)
+        return three
+    str four = "    "
+    four[0] = 240 + (cp >> 18)
+    four[1] = 128 + ((cp >> 12) & 63)
+    four[2] = 128 + ((cp >> 6) & 63)
+    four[3] = 128 + (cp & 63)
+    return four
+
+func pickle_hex(int(v), int(width)) -> str:
+    str digits = "0123456789abcdef"
+    str r = ""
+    for (int k = 0; k < width; k++):
+        int shift = (width - 1 - k) * 4
+        r += digits.substr((v >> shift) & 15, 1)
+    return r
 
 ` raw-unicode-escape style text for the V opcode.
 func pickle_encode_v(str(s)) -> str:
     str r = ""
-    for (int i = 0; i < s.size(); i++):
+    int i = 0
+    while i < s.size():
         int c = pickle_byte(s, i)
-        if c == 92:
-            r += "\\u005c"
-        else if c < 32:
-            str digits = "0123456789abcdef"
-            r += "\\u00" + digits.substr((c >> 4) & 15, 1) + digits.substr(c & 15, 1)
+        if c < 128:
+            if c == 92:
+                r += "\\u005c"
+            else if c < 32:
+                r += "\\u00" + pickle_hex(c, 2)
+            else:
+                r += pickle_ch(c)
+            i += 1
+            continue
+        ` decode one UTF-8 code point
+        int cp = c
+        int nbytes = 0
+        if c >= 240 and c < 248:
+            cp = c - 240
+            nbytes = 4
+        else if c >= 224:
+            cp = c - 224
+            nbytes = 3
         else:
-            r += s.substr(i, 1)
+            cp = c - 192
+            nbytes = 2
+        for (int k = 1; k < nbytes and i + k < s.size(); k++):
+            cp = (cp << 6) | (pickle_byte(s, i + k) & 63)
+        if cp < 65536:
+            r += "\\u" + pickle_hex(cp, 4)
+        else:
+            r += "\\U" + pickle_hex(cp, 8)
+        i += nbytes
     return r
 
 func pickle_decode_v(str(line)) -> str:
     str r = ""
     int i = 0
     while i < line.size():
-        if line.substr(i, 1) == "\\" and i + 6 <= line.size() and line.substr(i + 1, 1) == "u":
+        if line.substr(i, 1) == "\\" and i + 2 <= line.size() and line.substr(i + 1, 1) == "u" and i + 6 <= line.size():
             int cp = 0
             bool good = true
             for (int k = 0; k < 4; k++):
@@ -87,7 +124,24 @@ func pickle_decode_v(str(line)) -> str:
                 r += pickle_utf8(cp)
                 i += 6
                 continue
-        r += line.substr(i, 1)
+        if line.substr(i, 1) == "\\" and i + 2 <= line.size() and line.substr(i + 1, 1) == "U" and i + 10 <= line.size():
+            int cp = 0
+            bool good = true
+            for (int k = 0; k < 8; k++):
+                int d = pickle_hexval(line.substr(i + 2 + k, 1))
+                if d < 0:
+                    good = false
+                cp = cp * 16 + (d < 0 ? 0 : d)
+            if good:
+                r += pickle_utf8(cp)
+                i += 10
+                continue
+        int b = pickle_byte(line, i)
+        if b >= 128:
+            ` raw-unicode-escape keeps code points < 256 as single bytes
+            r += pickle_utf8(b)
+        else:
+            r += line.substr(i, 1)
         i += 1
     return r
 
