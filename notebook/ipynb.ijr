@@ -13,8 +13,9 @@
 `     application/javascript become text blocks with that mime (the UI
 `     renders html and markdown as rich text, csv as an aligned table, json
 `     pretty-printed and latex/javascript as monospace),
-`   - image/png, image/jpeg and image/svg+xml become image blocks (the mime is
-`     stored with the payload; png/jpeg are base64, svg is the XML text),
+`   - image/png, image/jpeg, image/gif, image/webp and image/svg+xml become
+`     image blocks (the mime is stored with the payload; all but svg are
+`     base64, svg is the XML text),
 `   - when an output has no supported mime it falls back to text/plain,
 `   - on export each block is written back in order as a stream or a
 `     display_data output with its mime.
@@ -309,7 +310,7 @@ func IpynbCellExec(JsonValue(cell), bool(v3)) -> int:
     return json_as_int(e)
 
 func IsImageMime(str(mime)) -> bool:
-    return mime == "image/png" or mime == "image/jpeg" or mime == "image/svg+xml"
+    return mime == "image/png" or mime == "image/jpeg" or mime == "image/svg+xml" or mime == "image/gif" or mime == "image/webp"
 
 ` Mimes we know how to display (images are checked separately).
 func KnownTextMime(str(mime)) -> bool:
@@ -325,7 +326,7 @@ func KnownTextMime(str(mime)) -> bool:
 func JsonRichMime(JsonValue(holder)) -> str:
     if holder.kind != 6:
         return ""
-    array[str] mimes = ["image/png", "image/jpeg", "image/svg+xml", "text/html", "text/markdown", "text/latex", "application/json", "text/csv", "application/javascript", "text/x-python", "text/plain"]
+    array[str] mimes = ["image/png", "image/jpeg", "image/svg+xml", "image/gif", "image/webp", "text/html", "text/markdown", "text/latex", "application/json", "text/csv", "application/javascript", "text/x-python", "text/plain"]
     for m in mimes:
         if MimePayloadText(m, json_get(holder, m)) != "":
             return m

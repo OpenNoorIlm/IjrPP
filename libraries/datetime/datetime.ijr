@@ -534,7 +534,9 @@ class Date():
                 continue
             str e = fmt.substr(k + 1, 1)
             if e == "Y":
-                r += str(self.year)
+                str ys = str(self.year)
+                while ys.size() < 4: ys = "0" + ys
+                r += ys
             else if e == "y":
                 r += datetime_two(self.year % 100)
             else if e == "m":

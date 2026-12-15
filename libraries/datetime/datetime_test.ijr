@@ -234,4 +234,9 @@ func main() -> int:
     if xtd <= timedelta_new(0): return 141
     if not (xtd >= timedelta_new(1, 3600, 500000)): return 142
     if timedelta_new(0, 0, 3) * -1 != timedelta_new(0, 0, 3).neg(): return 143
+    ` %Y is zero-padded to four digits (glibc/Python)
+    Date y1
+    y1.year = 1
+    if y1.strftime("%Y") != "0001": return 144
+    if y1.strftime("%y") != "01": return 145
     return 0

@@ -185,4 +185,12 @@ func main() -> int:
     if tc.min(decimal_int(3), decimal_int(5)) != decimal_int(3): return 119
     if tc.copy_abs(decimal_int(-7)) != decimal_int(7): return 120
     if tc.copy_negate(decimal_int(7)) != decimal_int(-7): return 121
+    ` rounding to prec digits must re-round when the carry adds a digit
+    Context p3
+    p3.prec = 3
+    p3.rounding = decimal_round_half_even()
+    if p3.apply(decimal_parse("9.999")).to_str() != "10.0": return 122
+    p3.rounding = decimal_round_up()
+    if p3.apply(decimal_parse("9.999")).to_str() != "10.0": return 123
+    if p3.apply(decimal_parse("-9.999")).to_str() != "-10.0": return 124
     return 0

@@ -80,14 +80,61 @@ struct Value {
     // arithmetic (p + 1, p[1], p - q) can reach the sibling elements.
 };
 
+// A scope's name -> cell table. Scopes are small (a function frame holds its
+// parameters, locals and loop variables; a constructor's holds the fields),
+// and lookup happens millions of times per run, so this is a flat vector
+// searched linearly instead of a hash table: no per-lookup string hash, no
+// bucket indirection, and one contiguous allocation per scope. It exposes the
+// map-like surface the interpreter uses (find/end, operator[], emplace,
+// erase, iteration), so callers read the same as before.
+struct VarTable {
+    using Entry = std::pair<std::string, Cell>;
+    std::vector<Entry> v;
+    using iterator = Entry*;
+    using const_iterator = const Entry*;
+
+    iterator begin() { return v.empty() ? nullptr : v.data(); }
+    iterator end() { return v.empty() ? nullptr : v.data() + v.size(); }
+    const_iterator begin() const { return v.empty() ? nullptr : v.data(); }
+    const_iterator end() const { return v.empty() ? nullptr : v.data() + v.size(); }
+    size_t size() const { return v.size(); }
+    bool empty() const { return v.empty(); }
+    void clear() { v.clear(); }
+
+    iterator find(const std::string& n) {
+        for (auto& e : v) if (e.first == n) return &e;
+        return end();
+    }
+    const_iterator find(const std::string& n) const {
+        for (auto& e : v) if (e.first == n) return &e;
+        return end();
+    }
+    Cell& operator[](const std::string& n) {
+        auto it = find(n);
+        if (it != end()) return it->second;
+        v.emplace_back(n, Cell{});
+        return v.back().second;
+    }
+    void emplace(const std::string& n, Cell c) {
+        if (find(n) == end()) v.emplace_back(n, std::move(c));
+    }
+    size_t erase(const std::string& n) {
+        for (size_t i = 0; i < v.size(); ++i)
+            if (v[i].first == n) { v.erase(v.begin() + i); return 1; }
+        return 0;
+    }
+};
+
 struct Env {
     std::shared_ptr<Env> parent;
-    std::unordered_map<std::string, Cell> vars;
+    VarTable vars;
 
-    Cell find(const std::string& n) {
+    // The cell, or null: a pointer into the table so a lookup (millions per
+    // run) does not bump a shared_ptr refcount just to read the value.
+    Cell* find(const std::string& n) {
         for (Env* e = this; e; e = e->parent.get()) {
             auto it = e->vars.find(n);
-            if (it != e->vars.end()) return it->second;
+            if (it != e->vars.end()) return &it->second;
         }
         return nullptr;
     }
@@ -750,11 +797,6 @@ struct InterpImpl {
         return n;
     }
 
-    Cell lookup(const std::shared_ptr<Env>& env, const std::string& name) {
-        Cell c = env->find(name);
-        return c;
-    }
-
     Value getVar(const std::shared_ptr<Env>& env, const std::string& name, int line) {
         // The C++-spelled constants are rare: reject them by first character
         // and length before the (hot) ordinary variable lookup.
@@ -768,7 +810,7 @@ struct InterpImpl {
                     break;
             }
         }
-        Cell c = env->find(name);
+        Cell* c = env->find(name);
         if (!c) {
             // static field? Type::name
             size_t p = name.find("::");
@@ -797,7 +839,7 @@ struct InterpImpl {
             curLine = line;
             fail("undefined name '" + name + "'");
         }
-        return *c;
+        return **c;
     }
 
     // ---- debugger bookkeeping ----
@@ -1072,9 +1114,9 @@ struct InterpImpl {
                     if (returning) break;                               // propagate the return
                     if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
                     loopExit = LoopExit::None;   // continue still runs the increment clause
-                    Cell c = var.empty() ? nullptr : fe->find(var);
+                    Cell* c = var.empty() ? nullptr : fe->find(var);
                     if (c) {
-                        long long n = asInt(*c);
+                        long long n = asInt(**c);
                         switch (f->inc_op) {
                             case IncOp::Inc: n += 1; break;
                             case IncOp::Dec: n -= 1; break;
@@ -1085,7 +1127,7 @@ struct InterpImpl {
                             case IncOp::IntDivN: if (f->inc_n) n /= f->inc_n; break;
                             case IncOp::RevDivN: if (n) n = f->inc_n / n; break;
                         }
-                        *c = mkInt(n);
+                        **c = mkInt(n);
                     }
                 }
                 return mkNull();
@@ -1679,7 +1721,7 @@ struct InterpImpl {
         if (!f.named_rets.empty()) {
             Value tup = mkArray();
             for (auto& nr : f.named_rets) {
-                Value rv = *env->find(nr.name);
+                Value rv = **env->find(nr.name);
                 if (nr.type.pointer) { rv.ptr = true; tup.arr->push_back(rv); }
                 else tup.arr->push_back(cloneValue(rv));
             }
@@ -1698,8 +1740,8 @@ struct InterpImpl {
                 for (size_t g = 0; g < p.group.size(); ++g, ++ai) {
                     if (p.is_ref && ai < args.size() && ai < c.args.size()) {
                         if (auto* id = as<IdentExpr>(c.args[ai].get())) {
-                            Cell cell = env->find(id->name);
-                            if (cell) { Value r; r.k = VK::Ref; r.ref = cell; args[ai] = r; }
+                            Cell* cell = env->find(id->name);
+                            if (cell) { Value r; r.k = VK::Ref; r.ref = *cell; args[ai] = r; }
                         }
                     }
                 }
@@ -1708,8 +1750,8 @@ struct InterpImpl {
             if (p.is_variadic) break;
             if (p.is_ref && ai < args.size() && ai < c.args.size()) {
                 if (auto* id = as<IdentExpr>(c.args[ai].get())) {
-                    Cell cell = env->find(id->name);
-                    if (cell) { Value r; r.k = VK::Ref; r.ref = cell; args[ai] = r; }
+                    Cell* cell = env->find(id->name);
+                    if (cell) { Value r; r.k = VK::Ref; r.ref = *cell; args[ai] = r; }
                 }
             }
             ai++;
@@ -2235,9 +2277,9 @@ struct InterpImpl {
             case EKind::ErrorLit:
                 return caught.empty() ? mkStr("") : mkStr(toStr(caught.back()));
             case EKind::SelfExpr: {
-                Cell c = env->find("self");
+                Cell* c = env->find("self");
                 if (!c) fail("self used outside a method");
-                return *c;
+                return **c;
             }
             case EKind::UnaryExpr: {
                 auto* x = static_cast<const UnaryExpr*>(&e);
@@ -2630,8 +2672,9 @@ struct InterpImpl {
     LValue lvalueSlot(const Expr& e, const std::shared_ptr<Env>& env) {
         LValue r;
         if (auto* id = as<IdentExpr>(&e)) {
-            Cell c = env->find(id->name);
-            if (c) {
+            Cell* pc = env->find(id->name);
+            if (pc) {
+                Cell c = *pc;   // the lambdas below outlive the lookup
                 r.valid = true;
                 r.cell = c;
                 r.get = [c] { return *c; };
@@ -2790,7 +2833,7 @@ struct InterpImpl {
 
     void assign(const Expr& target, Value v, const std::shared_ptr<Env>& env) {
         if (auto* id = as<IdentExpr>(&target)) {
-            Cell c = env->find(id->name);
+            Cell* c = env->find(id->name);
             if (!c) {
                 size_t p = id->name.find("::");
                 if (p != std::string::npos) {
@@ -2810,7 +2853,7 @@ struct InterpImpl {
                 env->declare(id->name, cloneValue(v));
                 return;
             }
-            *c = sliceToHeld(*c, cloneValue(v));
+            **c = sliceToHeld(**c, cloneValue(v));
             return;
         }
         if (auto* m = as<MemberExpr>(&target)) {
@@ -2897,7 +2940,7 @@ struct InterpImpl {
     Value compoundAssign(const Expr& target, const std::string& op, Value rhs, const std::shared_ptr<Env>& env) {
         BinOp bop = compoundOp(op);
         if (auto* id = as<IdentExpr>(&target)) {
-            Cell c = env->find(id->name);
+            Cell* c = env->find(id->name);
             if (!c) {
                 // static field: Type::name
                 size_t p = id->name.find("::");
@@ -2918,8 +2961,8 @@ struct InterpImpl {
                 }
                 fail("undefined name '" + id->name + "' in compound assignment");
             }
-            Value nv = applyBinary(bop, *c, rhs);
-            *c = cloneValue(nv);
+            Value nv = applyBinary(bop, **c, rhs);
+            **c = cloneValue(nv);
             return nv;
         }
         if (auto* m = as<MemberExpr>(&target)) {
@@ -3092,8 +3135,8 @@ struct InterpImpl {
             auto ci = classes.find(name);
             if (ci != classes.end()) return instantiate(name, args, env, c.line);
             // maybe a variable holding a function
-            Cell cell = env->find(name);
-            if (cell && cell->k == VK::Func) return callValue(*cell, args, c.kwargs, c.line);
+            Cell* cell = env->find(name);
+            if (cell && (*cell)->k == VK::Func) return callValue(**cell, args, c.kwargs, c.line);
             fail("unknown function '" + name + "'");
         }
 

@@ -185,6 +185,10 @@ $QML func SaveImage(str(payload), str(name), str(mime)) -> str:
         ext = ".jpg"
     else if mime == "image/svg+xml":
         ext = ".svg"
+    else if mime == "image/gif":
+        ext = ".gif"
+    else if mime == "image/webp":
+        ext = ".webp"
     str path = dir + "/" + name + ext
     FILE* f = fopen(path.c_str(), "wb")
     if f == nullptr:

@@ -45,7 +45,8 @@ Window {
     function parseAtts(text) { return parseJsonList(text) }
 
     function isImageMime(mime) {
-        return mime === "image/png" || mime === "image/jpeg" || mime === "image/svg+xml"
+        return mime === "image/png" || mime === "image/jpeg" || mime === "image/svg+xml" ||
+               mime === "image/gif" || mime === "image/webp"
     }
 
     // Rich mimes that Qt can render as rich text (plain kernel text goes
@@ -56,7 +57,23 @@ Window {
 
     function textFormat(mime) {
         if (mime === "text/markdown") return Text.MarkdownText
+        if (mime === "text/x-python") return Text.RichText
         return isRichText(mime) ? Text.RichText : Text.PlainText
+    }
+
+    // Cheap Python highlighting: escape first (via the ANSI converter with no
+    // escapes), then wrap whole keywords. Strings/comments are not parsed.
+    function pythonHtml(code) {
+        var html = ijr.AnsiHtml(code)
+        var words = ["def", "class", "import", "from", "return", "if", "elif", "else",
+                     "for", "while", "in", "not", "and", "or", "try", "except",
+                     "finally", "with", "as", "pass", "raise", "lambda", "yield",
+                     "None", "True", "False"]
+        for (var i = 0; i < words.length; i++) {
+            var re = new RegExp("\\b" + words[i] + "\\b", "g")
+            html = html.replace(re, "<font color=\"#c792ea\">" + words[i] + "</font>")
+        }
+        return html
     }
 
     function padRight(s, n) {
@@ -99,6 +116,7 @@ Window {
             try { return JSON.stringify(JSON.parse(b.s), null, 2) } catch (e) { return b.s }
         }
         if (b.m === "text/csv") return csvTable(b.s)
+        if (b.m === "text/x-python") return pythonHtml(b.s)
         if (b.m === undefined || b.m === "") return ijr.AnsiHtml(b.s)
         return b.s          // text/latex, application/javascript: monospace
     }
@@ -107,6 +125,7 @@ Window {
     function attachmentText(a) {
         if (a.m === "text/html" || a.m === "text/markdown") return a.s
         if (a.m === "text/csv") return csvTable(a.s)
+        if (a.m === "text/x-python") return pythonHtml(a.s)
         return "[" + a.m + "]\n" + a.s
     }
 
@@ -167,17 +186,52 @@ Window {
     property bool cellRunning: false
     property var runQueue: []
     property int advanceAfter: -1
-    // The running cell's output, kept as a list of chunks (appending a chunk
-    // must not copy the whole text) and joined only for display. Only one
-    // cell runs at a time, so this is its buffer. streamVersion is bumped on
-    // every push so the display binding re-evaluates.
-    property var streamChunks: []
-    property int streamVersion: 0
+    // The running cell's output: each streamed chunk becomes one item with its
+    // already-rendered rich text, so a repaint never re-joins or re-converts
+    // the whole output. Only one cell runs at a time.
 
     function rangeCells(from, to) {
         var r = []
         for (var i = from; i < to; i++) r.push(i)
         return r
+    }
+
+    // Dev measurement (NOTEBOOK_STREAM_BENCH=n): the old per-poll full
+    // concat of the buffer vs one join vs appending n rendered chunks.
+    function benchStream(n) {
+        var chunk = "the quick brown fox jumps over the lazy dog 0123456789\n"
+        var t0 = Date.now()
+        var text = ""
+        for (var i = 0; i < n; i++) text = text + chunk
+        var concatMs = Date.now() - t0
+
+        var t1 = Date.now()
+        var chunks = []
+        for (var j = 0; j < n; j++) chunks.push(chunk)
+        var joined = chunks.join("")
+        var joinMs = Date.now() - t1
+
+        var t2 = Date.now()
+        var html = ""
+        for (var k = 0; k < n; k++) html = html + ijr.AnsiHtml(chunk)
+        var ansiMs = Date.now() - t2
+
+        var t3 = Date.now()
+        streamModel.clear()
+        for (var m = 0; m < n; m++) streamModel.append({ "html": ijr.AnsiHtml(chunk) })
+        var modelMs = Date.now() - t3
+
+        // The old display path: re-join and re-convert everything each poll.
+        // Capped so the benchmark stays short.
+        var oldN = n > 300 ? 300 : n
+        var t4 = Date.now()
+        var oldHtml = ""
+        for (var q = 1; q <= oldN; q++) oldHtml = ijr.AnsiHtml(chunks.slice(0, q).join(""))
+        var oldMs = Date.now() - t4
+
+        console.log("stream-bench n=" + n + " bytes=" + text.length +
+                    " concat=" + concatMs + "ms join=" + joinMs + "ms ansi=" + ansiMs +
+                    "ms model+ansi=" + modelMs + "ms old(" + oldN + ")=" + oldMs + "ms")
     }
 
     function startCell(i) {
@@ -187,8 +241,7 @@ Window {
         focusedCell = i
         runningCell = i
         cellRunning = true
-        streamChunks = []
-        streamVersion = 0
+        streamModel.clear()
         cells.setProperty(i, "blocks", "")
         // The tag lets the history entry find this cell again.
         ijr.BeginCellAt(cell.code, cell.kind, i)
@@ -201,11 +254,9 @@ Window {
         if (!cellRunning) return
         var i = runningCell
         var chunk = ijr.PollCell()
-        // O(1) append; the display joins the chunks when the version changes.
-        if (chunk.length > 0) {
-            streamChunks.push(chunk)
-            streamVersion = streamVersion + 1
-        }
+        // Render just this chunk and append one delegate: O(chunk), not
+        // O(all output so far).
+        if (chunk.length > 0) streamModel.append({ "html": ijr.AnsiHtml(chunk) })
         if (ijr.CellBusy()) return
         cellPoll.stop()
         stopWatch.stop()
@@ -213,8 +264,7 @@ Window {
         cells.setProperty(i, "blocks", out.length > 0 ? JSON.stringify([{ "t": "text", "s": out }]) : "")
         var m = /^\[(\d+)\]/.exec(out)
         if (m) cells.setProperty(i, "exec", parseInt(m[1]))
-        streamChunks = []
-        streamVersion = 0
+        streamModel.clear()
         finishCell(i)
     }
 
@@ -274,8 +324,7 @@ Window {
         runningCell = -1
         runQueue = []
         advanceAfter = -1
-        streamChunks = []
-        streamVersion = 0
+        streamModel.clear()
     }
 
     function checkCell(i) {
@@ -432,6 +481,8 @@ Window {
     }
 
     ListModel { id: historyModel }
+    // Streamed output of the running cell: one rendered HTML chunk per item.
+    ListModel { id: streamModel }
 
     // Polls the kernel while a cell runs, so streamed output shows up live.
     Timer {
@@ -462,6 +513,12 @@ Window {
     }
 
     Component.onCompleted: {
+        var bench = ijr.Env("NOTEBOOK_STREAM_BENCH")
+        if (bench.length > 0) {
+            benchStream(parseInt(bench))
+            Qt.quit()
+            return
+        }
         var shot = ijr.Env("NOTEBOOK_SHOT")
         if (shot.length > 0) {
             shotTimer.target = shot
@@ -824,25 +881,30 @@ Window {
                         // Live output of the running cell (the final RESULT
                         // replaces it, so nothing is shown twice).
                         Rectangle {
-                            visible: root.runningCell === index && root.streamVersion > 0
+                            visible: root.runningCell === index && streamModel.count > 0
                             width: parent.width
-                            height: streamTextItem.implicitHeight + 16
+                            height: streamColumn.implicitHeight + 16
                             radius: 6
                             color: "#0a0d13"
                             border.width: 1
                             border.color: "#1c2230"
-                            Text {
-                                id: streamTextItem
+                            Column {
+                                id: streamColumn
                                 anchors.fill: parent
                                 anchors.margins: 8
-                                // streamVersion is a dependency: pushing a
-                                // chunk does not notify on its own.
-                                text: { root.streamVersion; return ijr.AnsiHtml(root.streamChunks.join("")) }
-                                textFormat: Text.RichText
-                                color: "#cfe9da"
-                                font.family: "monospace"
-                                font.pixelSize: 12
-                                wrapMode: Text.Wrap
+                                spacing: 0
+                                Repeater {
+                                    model: streamModel
+                                    Text {
+                                        width: streamColumn.width
+                                        text: model.html
+                                        textFormat: Text.RichText
+                                        color: "#cfe9da"
+                                        font.family: "monospace"
+                                        font.pixelSize: 12
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
                             }
                         }
                         Repeater {

@@ -456,7 +456,12 @@ class Context():
         if self.prec <= 0: return d
         int nd = self.digits_of(d)
         if nd <= self.prec: return d
-        return self.round_to(d, d.exp + nd - self.prec)
+        Decimal r = self.round_to(d, d.exp + nd - self.prec)
+        ` a carry can add a digit (9.999 -> 10.00), so round once more
+        int rd = self.digits_of(r)
+        if rd > self.prec:
+            r = self.round_to(r, r.exp + rd - self.prec)
+        return r
 
     Public func plus(child: self, Decimal(a)) -> Decimal:
         return self.apply(a)

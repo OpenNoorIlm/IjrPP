@@ -25,9 +25,28 @@ func struct_big(str(fmt)) -> bool:
 func struct_start(str(fmt)) -> int:
     if fmt.size() == 0: return 0
     str p = fmt.substr(0, 1)
-    if p == "<" or p == ">" or p == "=" or p == "!":
+    if p == "<" or p == ">" or p == "=" or p == "!" or p == "@":
         return 1
     return 0
+
+` Native mode ("@" or no prefix) uses natural alignment like Python.
+func struct_native(str(fmt)) -> bool:
+    if fmt.size() == 0: return true
+    str p = fmt.substr(0, 1)
+    return p != "<" and p != ">" and p != "=" and p != "!"
+
+` Alignment required by a code in native mode (1 when it does not align).
+func struct_align_of(str(code)) -> int:
+    if code == "h" or code == "H": return 2
+    if code == "i" or code == "I" or code == "l" or code == "L" or code == "f": return 4
+    if code == "d": return 8
+    return 1
+
+` off rounded up to a multiple of align.
+func struct_align_off(int(off), int(align)) -> int:
+    if align <= 1: return off
+    int pad = (align - off % align) % align
+    return off + pad
 
 ` Parse a repeat count and the following code at pos, advancing pos.
 ` Returns "" at the end of the format, "?" for a bad format (digits with no
@@ -113,6 +132,7 @@ func struct_bad_values() -> array[Dyn]:
 
 ` Size of the record described by fmt, or -1 for an unsupported format.
 func struct_calcsize(str(fmt)) -> int:
+    bool native = struct_native(fmt)
     int pos = struct_start(fmt)
     int total = 0
     while pos < fmt.size():
@@ -123,6 +143,8 @@ func struct_calcsize(str(fmt)) -> int:
         int n = struct_size(code, count)
         if n < 0 or total > 2000000000 - n:
             return -1
+        if native and code != "x" and code != "s":
+            total = struct_align_off(total, struct_align_of(code))
         total = total + n
     return total
 
@@ -131,6 +153,7 @@ func struct_calcsize(str(fmt)) -> int:
 func struct_pack(str(fmt), array[Dyn](items)) -> array[int]:
     array[int] packed
     bool big = struct_big(fmt)
+    bool native = struct_native(fmt)
     int pos = struct_start(fmt)
     int item = 0
     while pos < fmt.size():
@@ -141,6 +164,10 @@ func struct_pack(str(fmt), array[Dyn](items)) -> array[int]:
         int n = struct_size(code, count)
         if n < 0:
             return struct_bad_bytes()
+        if native and code != "x" and code != "s":
+            int target = struct_align_off(packed.size(), struct_align_of(code))
+            while packed.size() < target:
+                packed.push_back(0)
         if code == "x":
             for (int k = 0; k < count; k++):
                 packed.push_back(0)
@@ -196,6 +223,7 @@ func struct_pack(str(fmt), array[Dyn](items)) -> array[int]:
 func struct_unpack(str(fmt), array[int](bytes)) -> array[Dyn]:
     array[Dyn] vals
     bool big = struct_big(fmt)
+    bool native = struct_native(fmt)
     int pos = struct_start(fmt)
     int off = 0
     while pos < fmt.size():
@@ -206,6 +234,8 @@ func struct_unpack(str(fmt), array[int](bytes)) -> array[Dyn]:
         int n = struct_size(code, count)
         if n < 0:
             return struct_bad_values()
+        if native and code != "x" and code != "s":
+            off = struct_align_off(off, struct_align_of(code))
         if off + n > bytes.size():
             return struct_bad_values()
         if code == "x":

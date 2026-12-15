@@ -35,7 +35,7 @@ func main() -> int:
     if struct_calcsize(">i2h") != 8: return 2
     if struct_calcsize("=i2h") != 8: return 3
     if struct_calcsize("i2h") != 8: return 4
-    if struct_calcsize("bBhHiI") != 14: return 5
+    if struct_calcsize("bBhHiI") != 16: return 5
     if struct_calcsize("4s") != 4: return 6
     if struct_calcsize("<f") != 4: return 7
     if struct_calcsize("<d") != 8: return 8
@@ -55,7 +55,7 @@ func main() -> int:
     if tb_pack3(">i2h", 1, 2, 3) != "0000000100020003": return 20
     if tb_pack3("=i2h", 1, 2, 3) != "0100000002000300": return 21
     if tb_pack3("i2h", 1, 2, 3) != "0100000002000300": return 22
-    if tb_pack6("bBhHiI", -1, 255, -2, 65535, -3, -1) != "fffffefffffffdffffffffffffff": return 23
+    if tb_pack6("bBhHiI", -1, 255, -2, 65535, -3, -1) != "fffffeffffff0000fdffffffffffffff": return 23
     if tb_pack2("<2i", 0x01020304, -2) != "04030201feffffff": return 24
     if tb_pack2(">2i", 0x01020304, -2) != "01020304fffffffe": return 25
     if tb_pack1("4s", "abcd") != "61626364": return 26
@@ -150,5 +150,17 @@ func main() -> int:
     str bs = u[0].str()
     if int(bs[0]) != -1 or int(bs[1]) != 65: return 77
 
+    ` ---- native alignment ("@" and no prefix) ----
+    if struct_calcsize("@") != 0: return 78
+    if struct_calcsize("@i") != 4: return 79
+    if struct_calcsize("@bi") != 8: return 80
+    if tb_pack2("@bi", 1, 2) != "0100000002000000": return 81
+    array[Dyn] ua = struct_unpack("@bi", [1, 0, 0, 0, 2, 0, 0, 0])
+    if ua.size() != 2 or ua[0].num() != 1 or ua[1].num() != 2: return 82
+    if struct_calcsize("<bi") != 5: return 83
+    if struct_calcsize("=bi") != 5: return 84
+    if struct_calcsize(">bi") != 5: return 85
+    if struct_calcsize("!bi") != 5: return 86
+    if tb_pack2("@bh", 1, 2) != "01000200": return 87
     printl("struct ok")
     return 0

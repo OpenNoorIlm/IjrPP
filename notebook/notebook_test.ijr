@@ -266,7 +266,7 @@ func main() -> int:
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 3, \"metadata\": {\"ijr_kind\": \"main\"}, \"outputs\": [{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"first\\n\"]}, {\"output_type\": \"display_data\", \"data\": {\"image/png\": \"" + png + "\"}, \"metadata\": {}}, {\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"second\\n\"]}], \"source\": \"x : int = 9\\nprintl(x)\"}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": null, \"metadata\": {}, \"outputs\": [{\"output_type\": \"execute_result\", \"data\": {\"text/plain\": [\"42\"]}, \"execution_count\": null}], \"source\": \"6 * 7\"}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 4, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"image/jpeg\": \"" + jpeg + "\", \"text/plain\": [\"<Figure>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/svg+xml\": " + json_escape(svg) + ", \"text/plain\": [\"<SVG>\"]}, \"metadata\": {}}], \"source\": \"plot()\"}, "
-    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 5, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"text/html\": \"<b>rich</b>\", \"text/plain\": [\"<b>rich</b>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/markdown\": \"**md**\", \"text/plain\": [\"md\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": {\"a\": 1}, \"text/plain\": [\"{'a': 1}\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": [1, 2, 3], \"text/plain\": [\"[1, 2, 3]\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/latex\": \"$x^2$\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/csv\": \"name,qty\\napple,2\\n\", \"text/plain\": [\"<csv>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/javascript\": \"var x = 1;\", \"text/plain\": [\"<js>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/x-python\": \"print(1)\", \"text/plain\": [\"<py>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.custom\": \"custom payload\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.unknown\": \"zzz\", \"text/plain\": [\"fallback\"]}, \"metadata\": {}}], \"source\": \"rich()\"}"
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 5, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"text/html\": \"<b>rich</b>\", \"text/plain\": [\"<b>rich</b>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/markdown\": \"**md**\", \"text/plain\": [\"md\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": {\"a\": 1}, \"text/plain\": [\"{'a': 1}\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": [1, 2, 3], \"text/plain\": [\"[1, 2, 3]\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/latex\": \"$x^2$\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/csv\": \"name,qty\\napple,2\\n\", \"text/plain\": [\"<csv>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/javascript\": \"var x = 1;\", \"text/plain\": [\"<js>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/x-python\": \"print(1)\", \"text/plain\": [\"<py>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.custom\": \"custom payload\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/gif\": \"aGVsbG8=\", \"text/plain\": [\"<gif>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/webp\": \"aGVsbG8=\", \"text/plain\": [\"<webp>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.unknown\": \"zzz\", \"text/plain\": [\"fallback\"]}, \"metadata\": {}}], \"source\": \"rich()\"}"
     nb = nb + "], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}"
     if not IsIpynbText(nb):
         return Fail(30, "ipynb text is detected", nb)
@@ -293,6 +293,8 @@ func main() -> int:
         return Fail(60, "output order is kept", ours)
     if not Has(ours, "\"mime\": \"image/jpeg\"") or not Has(ours, "\"mime\": \"image/svg+xml\""):
         return Fail(61, "jpeg/svg mimes are kept", ours)
+    if not Has(ours, "\"mime\": \"image/gif\"") or not Has(ours, "\"mime\": \"image/webp\""):
+        return Fail(108, "gif/webp mimes are kept", ours)
     if not Has(ours, "---att--- {\"name\": \"pic.png\", \"mime\": \"image/png\"") or not Has(ours, "---att--- {\"name\": \"pic.jpg\", \"mime\": \"image/jpeg\""):
         return Fail(51, "markdown attachments are kept", ours)
     if not Has(ours, "\"mime\": \"text/html\"") or not Has(ours, "<b>rich</b>"):
@@ -320,6 +322,8 @@ func main() -> int:
         return Fail(34, "ipynb roundtrip", ipynbBack)
     if not Has(ipynbBack, "stream") or not Has(ipynbBack, "image/png") or not Has(ipynbBack, "image/jpeg") or not Has(ipynbBack, "image/svg+xml"):
         return Fail(47, "outputs exported with their mimes", ipynbBack)
+    if not Has(ipynbBack, "image/gif") or not Has(ipynbBack, "image/webp"):
+        return Fail(109, "gif/webp exported", ipynbBack)
     if not Has(ipynbBack, "text/html") or not Has(ipynbBack, "application/json") or not Has(ipynbBack, "text/latex"):
         return Fail(71, "rich mimes exported", ipynbBack)
     ` application/json is a JSON value, not a quoted string of JSON
@@ -393,6 +397,12 @@ func main() -> int:
         return Fail(64, "SaveImage writes svg", svgPath)
     if ReadAll(svgPath).find("<svg") != 0:
         return Fail(65, "SaveImage keeps svg text", ReadAll(svgPath))
+    str gifPath = SaveImage(jpeg, "unit-gif", "image/gif")
+    if not Has(gifPath, ".gif") or not Exists(gifPath):
+        return Fail(110, "SaveImage writes gif", gifPath)
+    str webpPath = SaveImage(jpeg, "unit-webp", "image/webp")
+    if not Has(webpPath, ".webp") or not Exists(webpPath):
+        return Fail(111, "SaveImage writes webp", webpPath)
 
     ` --- nbformat 3 (worksheets) import ---
     str nb3 = "{\"nbformat\": 3, \"nbformat_minor\": 0, \"worksheets\": [{\"cells\": ["
