@@ -61,7 +61,7 @@ func dtest_flag_name(int(flag)) -> str:
 func dtest_repeat(str(s), int(n)) -> str:
     str r = ""
     for (int i = 0; i < n; i++):
-        r = r + s
+        r += s
     return r
 
 func dtest_starts_with(str(s), str(p)) -> bool:
@@ -81,7 +81,7 @@ func dtest_split_lines(str(s)) -> array[str]:
             res.push_back(cur)
             cur = ""
         else:
-            cur = cur + s.substr(i, 1)
+            cur += s.substr(i, 1)
     res.push_back(cur)
     return res
 
@@ -114,24 +114,24 @@ func dtest_split_ws(str(s)) -> array[str]:
                 cur = ""
                 have = false
         else:
-            cur = cur + s.substr(i, 1)
+            cur += s.substr(i, 1)
             have = true
     if have:
         res.push_back(cur)
     return res
 
-func dtest_join_range(array[str](lines), int(lo), int(hi)) -> str:
+func dtest_join_range(ref array[str](lines), int(lo), int(hi)) -> str:
     str r = ""
     for (int i = lo; i < hi; i++):
-        if i > lo: r = r + "\n"
-        r = r + lines[i]
+        if i > lo: r += "\n"
+        r += lines[i]
     return r
 
 func dtest_join_ws(array[str](parts)) -> str:
     str r = ""
     for (int i = 0; i < parts.size(); i++):
-        if i > 0: r = r + " "
-        r = r + parts[i]
+        if i > 0: r += " "
+        r += parts[i]
     return r
 
 func dtest_leading_spaces(str(s)) -> int:
@@ -165,10 +165,10 @@ func dtest_expandtabs(str(s)) -> str:
         if c < 0: c = c + 256
         if c == 9:
             int n = 8 - (col % 8)
-            r = r + dtest_repeat(" ", n)
+            r += dtest_repeat(" ", n)
             col = col + n
         else:
-            r = r + s.substr(i, 1)
+            r += s.substr(i, 1)
             if c == 10 or c == 13:
                 col = 0
             else:
@@ -346,9 +346,9 @@ class DtestParser():
             str normalized = ""
             for (int ci = 0; ci < rest.size(); ci++):
                 if rest[ci] == 44:
-                    normalized = normalized + " "
+                    normalized += " "
                 else:
-                    normalized = normalized + rest.substr(ci, 1)
+                    normalized += rest.substr(ci, 1)
             array[str] opts = dtest_split_ws(normalized)
             for opt in opts:
                 if opt.size() < 2 or (opt[0] != 43 and opt[0] != 45):
@@ -476,7 +476,7 @@ func dtest_hex(int(v), int(width)) -> str:
     str r = ""
     for (int k = 0; k < width; k++):
         int shift = (width - 1 - k) * 4
-        r = r + digits.substr((v >> shift) & 15, 1)
+        r += digits.substr((v >> shift) & 15, 1)
     return r
 
 ` Convert non-ASCII to backslash escapes (Python's ASCII backslashreplace).
@@ -487,7 +487,7 @@ func dtest_to_ascii(str(s)) -> str:
         int c = s[i]
         if c < 0: c = c + 256
         if c < 128:
-            r = r + s.substr(i, 1)
+            r += s.substr(i, 1)
             i = i + 1
         else:
             ` decode one UTF-8 code point; fall back to the raw byte
@@ -513,14 +513,14 @@ func dtest_to_ascii(str(s)) -> str:
                         cp = (cp << 6) | (b - 128)
                 if valid:
                     if cp < 256:
-                        r = r + "\\x" + dtest_hex(cp, 2)
+                        r += "\\x" + dtest_hex(cp, 2)
                     else if cp < 65536:
-                        r = r + "\\u" + dtest_hex(cp, 4)
+                        r += "\\u" + dtest_hex(cp, 4)
                     else:
-                        r = r + "\\U" + dtest_hex(cp, 8)
+                        r += "\\U" + dtest_hex(cp, 8)
                     i = i + nbytes
                     continue
-            r = r + "\\x" + dtest_hex(c, 2)
+            r += "\\x" + dtest_hex(c, 2)
             i = i + 1
     return r
 
@@ -618,8 +618,8 @@ class DtestChecker():
         array[str] lines = dtest_split_lines(s)
         str r = ""
         for (int i = 0; i < lines.size(); i++):
-            if i > 0: r = r + "\n"
-            r = r + pad + lines[i]
+            if i > 0: r += "\n"
+            r += pad + lines[i]
         return r
 
     ` Describe a mismatch (the REPORT_* diff formats are not ported).

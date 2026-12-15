@@ -10,10 +10,10 @@ func xml_replace(str(s), str(needle), str(repl)) -> str:
     int start = 0
     int at = s.find(needle, start)
     while at != -1:
-        r = r + s.substr(start, at - start) + repl
+        r += s.substr(start, at - start) + repl
         start = at + needle.size()
         at = s.find(needle, start)
-    r = r + s.substr(start)
+    r += s.substr(start)
     return r
 
 ` Escape &, < and >.
@@ -181,7 +181,7 @@ Public class DomElement():
     Public func toxml(child: self) -> str:
         str r = "<" + self.tagName
         for (int i = 0; i < self.attr_names.size(); i++):
-            r = r + " " + self.attr_names[i] + "=" + xml_quoteattr(self.attr_values[i])
+            r += " " + self.attr_names[i] + "=" + xml_quoteattr(self.attr_values[i])
         if self.text.size() == 0:
             return r + "/>"
         return r + ">" + xml_escape(self.text) + "</" + self.tagName + ">"
@@ -327,7 +327,7 @@ func xml_unescape_full(str(s)) -> str:
                     r.push_back(128 + ((cp >> 6) & 63))
                     r.push_back(128 + (cp & 63))
             else:
-                r = r + "&" + ent + ";"
+                r += "&" + ent + ";"
             k = semi + 1
         else:
             r.push_back(c)
@@ -872,21 +872,21 @@ Public class XmlTree():
 
     Public func write_node(child: self, int(idx), ref str(res)) -> nothing:
         XmlNode n = self.nodes[idx]
-        res = res + "<" + n.qname
+        res += "<" + n.qname
         for (int k = 0; k < n.attr_names.size(); k++):
-            res = res + " " + n.attr_names[k] + "=" + xml_quoteattr(n.attr_values[k])
+            res += " " + n.attr_names[k] + "=" + xml_quoteattr(n.attr_values[k])
         bool empty_child = n.first < 0 and n.text.size() == 0
         if empty_child:
-            res = res + "/>"
+            res += "/>"
         else:
-            res = res + ">"
-            res = res + xml_escape(n.text)
+            res += ">"
+            res += xml_escape(n.text)
             int c = n.first
             while c >= 0:
                 self.write_node(c, res)
                 c = self.nodes[c].next
-            res = res + "</" + n.qname + ">"
-        res = res + xml_escape(n.tail)
+            res += "</" + n.qname + ">"
+        res += xml_escape(n.tail)
 
     Public func to_str(child: self) -> str:
         str r = ""

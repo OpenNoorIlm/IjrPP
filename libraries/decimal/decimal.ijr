@@ -121,7 +121,7 @@ class Decimal():
         if self.exp >= 0:
             r = ds
             for (int k = 0; k < self.exp; k++):
-                r = r + "0"
+                r += "0"
         else:
             int point = ds.size() + self.exp
             if point > 0:
@@ -129,8 +129,8 @@ class Decimal():
             else:
                 r = "0."
                 for (int k = 0; k < -point; k++):
-                    r = r + "0"
-                r = r + ds
+                    r += "0"
+                r += ds
         if neg: r = "-" + r
         return r
 

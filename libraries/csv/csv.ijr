@@ -21,19 +21,19 @@ func csv_parse(str(line), str(delimiter = ",")) -> array[str]:
         if quoted:
             if c == "\"":
                 if i + 1 < line.size() and line.substr(i + 1, 1) == "\"":
-                    cur = cur + "\""
+                    cur += "\""
                     i = i + 1
                 else:
                     quoted = false
             else:
-                cur = cur + c
+                cur += c
         else if c == delimiter:
             fields.push_back(cur)
             cur = ""
         else if c == "\"" and cur.size() == 0:
             quoted = true
         else:
-            cur = cur + c
+            cur += c
     fields.push_back(cur)
     return fields
 
@@ -45,9 +45,9 @@ func csv_quote(str(field), str(delimiter = ",")) -> str:
     for (int i = 0; i < field.size(); i++):
         str c = field.substr(i, 1)
         if c == "\"":
-            r = r + "\"\""
+            r += "\"\""
         else:
-            r = r + c
+            r += c
     return r + "\""
 
 ` Join fields into one CSV record, quoting where needed.
@@ -57,6 +57,6 @@ func csv_join(array[str](fields), str(delimiter = ",")) -> str:
         return "\"\""
     str r = ""
     for (int i = 0; i < fields.size(); i++):
-        if i > 0: r = r + delimiter
-        r = r + csv_quote(fields[i], delimiter)
+        if i > 0: r += delimiter
+        r += csv_quote(fields[i], delimiter)
     return r

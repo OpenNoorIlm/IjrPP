@@ -293,7 +293,7 @@ class ReParser():
                     self.pos += 3
                     str name = ""
                     while self.peek().size() > 0 and self.peek() != ">":
-                        name = name + self.peek()
+                        name += self.peek()
                         self.pos += 1
                     if self.peek() != ">" or name.size() == 0:
                         self.fail("missing group name")

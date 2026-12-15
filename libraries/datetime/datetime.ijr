@@ -383,7 +383,7 @@ class Timedelta():
         if self.micros != 0:
             str us = str(self.micros)
             while us.size() < 6: us = "0" + us
-            tail = tail + "." + us
+            tail += "." + us
         if d == 1: return r + "1 day, " + tail
         return r + str(d) + " days, " + tail
 
@@ -491,7 +491,7 @@ class Date():
     Public func day_of_year(child: self) -> int:
         int r = self.day
         for (int m = 1; m < self.month; m++):
-            r = r + datetime_days_in_month(self.year, m)
+            r += datetime_days_in_month(self.year, m)
         return r
 
     Public func +(child: self, Timedelta(t)) -> Date:
@@ -529,36 +529,36 @@ class Date():
         while k < fmt.size():
             str c = fmt.substr(k, 1)
             if c != "%" or k + 1 >= fmt.size():
-                r = r + c
+                r += c
                 k = k + 1
                 continue
             str e = fmt.substr(k + 1, 1)
             if e == "Y":
-                r = r + str(self.year)
+                r += str(self.year)
             else if e == "y":
-                r = r + datetime_two(self.year % 100)
+                r += datetime_two(self.year % 100)
             else if e == "m":
-                r = r + datetime_two(self.month)
+                r += datetime_two(self.month)
             else if e == "d":
-                r = r + datetime_two(self.day)
+                r += datetime_two(self.day)
             else if e == "j":
                 str j = str(self.day_of_year())
                 while j.size() < 3: j = "0" + j
-                r = r + j
+                r += j
             else if e == "A":
-                r = r + dayn[self.weekday()]
+                r += dayn[self.weekday()]
             else if e == "a":
-                r = r + dayn[self.weekday()].substr(0, 3)
+                r += dayn[self.weekday()].substr(0, 3)
             else if e == "B":
-                r = r + mon[self.month - 1]
+                r += mon[self.month - 1]
             else if e == "b":
-                r = r + mon[self.month - 1].substr(0, 3)
+                r += mon[self.month - 1].substr(0, 3)
             else if e == "w":
-                r = r + str((self.weekday() + 1) % 7)
+                r += str((self.weekday() + 1) % 7)
             else if e == "%":
-                r = r + "%"
+                r += "%"
             else:
-                r = r + "%" + e
+                r += "%" + e
             k = k + 2
         return r
 
@@ -628,11 +628,11 @@ class Time():
     Public func to_str(child: self) -> str:
         str r = datetime_two(self.hour) + ":" + datetime_two(self.minute)
         if self.second != 0 or self.micros != 0:
-            r = r + ":" + datetime_two(self.second)
+            r += ":" + datetime_two(self.second)
             if self.micros != 0:
                 str us = str(self.micros)
                 while us.size() < 6: us = "0" + us
-                r = r + "." + us
+                r += "." + us
         return r
 
     ` Seconds since midnight.
@@ -829,7 +829,7 @@ class DateTime():
     Public func isoformat_tz(child: self) -> str:
         str r = self.date.to_str() + "T" + self.time.to_str()
         if self.aware:
-            r = r + self.tz.offset_str()
+            r += self.tz.offset_str()
         return r
 
     ` Epoch seconds (aware values use their offset).
@@ -892,24 +892,24 @@ class DateTime():
         while k < fmt.size():
             str c = fmt.substr(k, 1)
             if c != "%" or k + 1 >= fmt.size():
-                r = r + c
+                r += c
                 k = k + 1
                 continue
             str e = fmt.substr(k + 1, 1)
             if e == "H":
-                r = r + datetime_two(self.time.hour)
+                r += datetime_two(self.time.hour)
             else if e == "M":
-                r = r + datetime_two(self.time.minute)
+                r += datetime_two(self.time.minute)
             else if e == "S":
-                r = r + datetime_two(self.time.second)
+                r += datetime_two(self.time.second)
             else if e == "f":
                 str us = str(self.time.micros)
                 while us.size() < 6: us = "0" + us
-                r = r + us
+                r += us
             else if e == "p":
-                r = r + (self.time.hour < 12 ? "AM" : "PM")
+                r += (self.time.hour < 12 ? "AM" : "PM")
             else:
-                r = r + self.date.strftime("%" + e)
+                r += self.date.strftime("%" + e)
             k = k + 2
         return r
 
