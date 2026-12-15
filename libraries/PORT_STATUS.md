@@ -1,75 +1,214 @@
 # Python 3.14 standard library port status
 
-The source list is `stdlib_python3_14.jsonl` (186 modules, alphabetical).
-Each agent owns one third of the list and records its slice here.
+## Verdict
 
-## middle slice
+This port covers the **pure-logic** part of the Python 3.14 standard library
+in Ijr++: 84 of the 186 modules in `stdlib_python3_14.jsonl` are ported
+(each with a `*_test.ijr`), 102 are skipped for an explicit reason, and
+0 are left unreasoned.  It is complete for that scope.
 
-Items 62-124 of the list (`gzip` .. `sched`).
+"Ported" means the module's pure algorithms are rewritten in Ijr++ with no
+CPython, Cython or C extension behind them.  Modules that are only partly
+pure are judged as a whole: when the non-pure part is what the module is for
+(a runner, an OS binding, an interpreter hook), the module is skipped, and
+any pure piece worth extracting was put in a neighbouring package
+(`encodings` aliases in `codecs`, `pstats` reports, `email` header parsing,
+`genericpath` helpers in `posixpath`).  GUI, network, threading, process and
+filesystem bindings are out of scope; so are modules that need CPython's
+dynamic object model or its `unicodedata` tables.
 
-### Ported (pure Ijr++, with tests)
+Six packages are not lines of the module list: `dict`, `str` and `web` are
+Ijr++-specific libraries, `integration` is a test-only cross-package check,
+`templatelib` is `string.templatelib`, and `sre` covers `sre_constants` and
+`sre_parse`.
 
-| module | library | notes |
+## Module table
+
+| module | status | package / reason |
 |---|---|---|
-| ipaddress | `libraries/ipaddress` | IPv4 as 32-bit ints, IPv6 as 8-hextet arrays; parsers return result classes instead of raising |
-| json | `libraries/json` | JsonValue trees (kind + text payload); numbers keep their literal text because `int` is 32-bit |
-| mimetypes | `libraries/mimetypes` | representative subset of the standard extension table, encodings and suffix maps |
-| netrc | `libraries/netrc` | lexer + parser over the file text; syntax errors are reported in the result class |
-| operator | `libraries/operator` | generic operator functions; dynamic lookup objects are not expressible |
-| posixpath | `libraries/posixpath` | pure path strings; splits return classes (tuple returns do not survive imports) |
-| pprint | `libraries/pprint` | core width-aware array formatting; no dynamic repr dispatch |
-| quopri | `libraries/quopri` | quoted-printable encode/decode (pure-Python algorithm) |
-| reprlib | `libraries/reprlib` | Repr with size limits for str/int/arrays |
-| sched | `libraries/sched` | Scheduler with a caller-owned clock, no threads |
-
-### Already in `libraries/` (skipped)
-
-- hashlib (63), heapq (64), html (66), math (82), random (117)
-
-### Skipped, with reasons
-
-- gzip (62): zlib-backed C compression plus file IO
-- hmac (65): needs a hash digest; cross-importing `ijr::hashlib` is not allowed and duplicating a digest is out of scope
-- http (67), imaplib (68), poplib (102): network protocols
-- importlib (69), pkgutil (99), modulefinder (85), pyclbr (111), pydoc (112), pydoc_data (113), runpy (123): interpreter / import machinery or Python-source introspection
-- inspect (70): interpreter introspection
-- io (71), linecache (76), mailbox (80): OS streams and file IO
-- itertools (73): a C extension in CPython 3.14 (no pure-Python source); the iterator protocol has no Ijr++ equivalent
-- keyword (75): Python grammar keyword list (interpreter-specific)
-- locale (77): OS locale database
-- logging (78): IO, time, OS and threading infrastructure
-- lzma (79): C extension (liblzma)
-- marshal (81): CPython bytecode serialization
-- mmap (84): OS memory mapping
-- multiprocessing (86): processes and threads
-- ntpath (88): Windows-only path flavour (drive letters, UNC); the portable path logic is in posixpath
-- nturl2path (89): deprecated in 3.14; depends on urllib.parse and ntpath
-- numbers (90): abstract base class machinery
-- opcode (91): CPython bytecode details
-- optparse (93): command-line parser tied to argv and process exit
-- os (94), posix (103), pwd (109), resource (121): OS interfaces
-- pathlib (95): filesystem-bound; its pure path logic overlaps posixpath
-- pdb (96): interactive debugger (interpreter)
-- pickle (97), pickletools (98): depend on the dynamic object model and import machinery
-- platform (100): OS/CPU introspection
-- plistlib (101): depends on pyexpat (C) and datetime
-- profile (106), pstats (107): interpreter profiler and its statistics
-- pty (108), readline (119), rlcompleter (122): OS terminals / GNU readline C extension
-- py_compile (110): compiler machinery
-- pyexpat (114): C extension (expat XML parser)
-- queue (115): threading
-- re (118): full regular-expression engine (out of scope; depends on sre_parse/sre_compile)
-
-### Middle slice - batch 2 (previously skipped, now ported)
-
-- re: a real backtracking engine (compiled to a SPLIT/JMP/SAVE VM with a step and depth limit). Supported: literals, `.`, classes and class escapes, `\d \w \s` and negations, groups (capturing and `(?:)`) and `|`, `* + ? {m} {m,} {m,n}` greedy and lazy, `^ $ \A \Z \b \B`, flags IGNORECASE/MULTILINE/DOTALL, findall/split/sub. Not ported: backreferences, lookaround, named groups, inline flags, Unicode classes, match-object API.
-- logging: level constants and names, LogRecord, Formatter (`%(key)s`), Handler (collects formatted lines, optional echo), Logger (levels, handlers, log/debug/info/warning/error/critical). No threads, files, timers, config machinery.
-- pathlib: POSIX `Path` value object (name/suffix/suffixes/stem/parent/parts/joinpath/`/`/with_name/with_suffix/with_stem/relative_to/ancestors). Filesystem methods not ported; invalid operations return an empty Path.
-- hmac: HMAC per RFC 2104 with a generic digest function, HMAC-SHA256, constant-time compare. SHA-256 is embedded because libraries may not cross-import (no shared module root in the test harness).
-- numbers: the numeric tower as marker classes + a name registry (register/unregister/level and is_number/is_complex/is_real/is_rational/is_integral), plus mixin helpers (floor/ceil/round/trunc/numerator/denominator/conjugate).
-- keyword: Python keyword and soft-keyword lists, iskeyword/issoftkeyword/isidentifier.
-- optparse: Option/OptionValues/OptionParser with store, store_true/false, store_const, append, count actions; string/int/float/choice types; `-f val`, `-fval`, `--opt=val`, `--opt val`, short clusters, unambiguous long prefixes, `--` terminator. Help formatting and exit-on-error are not ported (errors are reported in ParseResult).
-- pickle: protocol-0 text format loader and dumper on PickleValue trees (stack machine with MARK/APPEND/SETITEM/SETITEMS/memo PUT/GET). Protocols 1-5, GLOBAL/class references, persistent ids and reduce are not ported.
-- plistlib: XML property lists (string/integer/real/true/false/array/dict/data/date) with a small XML scanner, entity handling, base64 for data, and an emitter. The binary plist format and UID are not ported.
-
-Nothing is left unported from this batch.
+| `abc` | skipped | metaclass machinery; Ijr++ classes are static (numbers ports the numeric tower) |
+| `annotationlib` | skipped | runtime annotation introspection |
+| `argparse` | ported | ijr::argparse |
+| `array` | skipped | C extension (array.array) |
+| `ast` | skipped | CPython AST and parser |
+| `asyncio` | skipped | event loop and OS I/O |
+| `atexit` | skipped | interpreter shutdown hooks |
+| `base64` | ported | ijr::base64 |
+| `bdb` | skipped | debugger hooks into the interpreter |
+| `binascii` | ported | ijr::binascii |
+| `bisect` | ported | ijr::bisect |
+| `builtins` | skipped | interpreter builtin namespace |
+| `bz2` | skipped | C extension (libbz2) |
+| `cProfile` | skipped | C profiler (pstats covers the report side) |
+| `calendar` | ported | ijr::calendar |
+| `cmath` | ported | ijr::cmath |
+| `cmd` | ported | ijr::cmd |
+| `code` | skipped | interpreter code objects |
+| `codecs` | ported | ijr::codecs |
+| `codeop` | skipped | compiles Python source |
+| `collections` | ported | ijr::collections |
+| `colorsys` | ported | ijr::colorsys |
+| `compileall` | skipped | bytecode compiler |
+| `compression` | skipped | gzip/bz2/lzma are C-backed |
+| `concurrent` | skipped | threads and processes |
+| `configparser` | ported | ijr::configparser |
+| `contextlib` | ported | ijr::contextlib |
+| `contextvars` | skipped | interpreter context state |
+| `copy` | ported | ijr::copy |
+| `copyreg` | skipped | registry over the Python object model (pickle covers protocol-0 values) |
+| `csv` | ported | ijr::csv |
+| `ctypes` | skipped | C FFI |
+| `curses` | skipped | terminal C library |
+| `dataclasses` | skipped | runtime class creation and introspection |
+| `datetime` | ported | ijr::datetime |
+| `dbm` | skipped | OS database files |
+| `decimal` | ported | ijr::decimal |
+| `difflib` | ported | ijr::difflib |
+| `dis` | skipped | CPython bytecode disassembly |
+| `doctest` | skipped | runs examples through the interpreter (needs exec); its pure parser/checker were not split out |
+| `email` | ported | ijr::email |
+| `encodings` | skipped | codec modules are C-backed or duplicate codecs/base64/quopri; the pure registry part is in codecs |
+| `ensurepip` | skipped | bundles pip wheels |
+| `enum` | ported | ijr::enum |
+| `errno` | ported | ijr::errno |
+| `faulthandler` | skipped | C signal handler |
+| `fcntl` | skipped | OS file descriptors |
+| `filecmp` | skipped | filesystem stat and file IO |
+| `fileinput` | skipped | file/stdin IO |
+| `fnmatch` | ported | ijr::fnmatch |
+| `fractions` | ported | ijr::fractions |
+| `ftplib` | skipped | network |
+| `functools` | ported | ijr::functools |
+| `gc` | skipped | interpreter garbage collector |
+| `genericpath` | skipped | OS stat/path existence; its pure helpers live in posixpath/ntpath |
+| `getopt` | ported | ijr::getopt |
+| `getpass` | skipped | terminal/OS input |
+| `gettext` | ported | ijr::gettext |
+| `glob` | ported | ijr::glob |
+| `graphlib` | ported | ijr::graphlib |
+| `grp` | skipped | C extension (group database) |
+| `gzip` | skipped | zlib compression plus file IO |
+| `hashlib` | ported | ijr::hashlib |
+| `heapq` | ported | ijr::heapq |
+| `hmac` | ported | ijr::hmac |
+| `html` | ported | ijr::html |
+| `http` | ported | ijr::http |
+| `imaplib` | skipped | network |
+| `importlib` | skipped | import machinery |
+| `inspect` | skipped | interpreter introspection |
+| `io` | skipped | OS streams and C IO |
+| `ipaddress` | ported | ijr::ipaddress |
+| `itertools` | ported | ijr::itertools |
+| `json` | ported | ijr::json |
+| `keyword` | ported | ijr::keyword |
+| `linecache` | skipped | file IO |
+| `locale` | ported | ijr::locale |
+| `logging` | ported | ijr::logging |
+| `lzma` | skipped | C extension (liblzma) |
+| `mailbox` | skipped | mailbox/maildir file IO (email covers header parsing) |
+| `marshal` | skipped | CPython serialization |
+| `math` | ported | ijr::math |
+| `mimetypes` | ported | ijr::mimetypes |
+| `mmap` | skipped | OS memory mapping |
+| `modulefinder` | skipped | import machinery |
+| `multiprocessing` | skipped | processes and threads |
+| `netrc` | ported | ijr::netrc |
+| `ntpath` | ported | ijr::ntpath |
+| `nturl2path` | skipped | deprecated in 3.14; urllib.parse plus Windows paths |
+| `numbers` | ported | ijr::numbers |
+| `opcode` | skipped | CPython bytecode tables |
+| `operator` | ported | ijr::operator |
+| `optparse` | ported | ijr::optparse |
+| `os` | skipped | OS interface |
+| `pathlib` | ported | ijr::pathlib |
+| `pdb` | skipped | interactive debugger |
+| `pickle` | ported | ijr::pickle |
+| `pickletools` | ported | ijr::pickletools |
+| `pkgutil` | skipped | import machinery |
+| `platform` | skipped | OS/CPU introspection |
+| `plistlib` | ported | ijr::plistlib |
+| `poplib` | skipped | network |
+| `posix` | skipped | OS interface (C) |
+| `posixpath` | ported | ijr::posixpath |
+| `pprint` | ported | ijr::pprint |
+| `profile` | skipped | interpreter profiler (pstats covers reports) |
+| `pstats` | ported | ijr::pstats |
+| `pty` | skipped | OS pseudo-terminals |
+| `pwd` | skipped | C extension (password database) |
+| `py_compile` | skipped | bytecode compiler |
+| `pyclbr` | skipped | Python-source class browser; needs import machinery |
+| `pydoc` | skipped | documentation generator tied to imports |
+| `pydoc_data` | skipped | documentation text tables for pydoc |
+| `pyexpat` | skipped | C extension (expat) |
+| `queue` | ported | ijr::queue |
+| `quopri` | ported | ijr::quopri |
+| `random` | ported | ijr::random |
+| `re` | ported | ijr::re |
+| `readline` | skipped | GNU readline C extension |
+| `reprlib` | ported | ijr::reprlib |
+| `resource` | skipped | OS resource limits |
+| `rlcompleter` | skipped | readline-based completion |
+| `runpy` | skipped | runs Python modules |
+| `sched` | ported | ijr::sched |
+| `secrets` | skipped | needs OS entropy (random covers the generator) |
+| `select` | skipped | OS I/O multiplexing |
+| `selectors` | skipped | OS I/O multiplexing |
+| `shelve` | skipped | dbm-backed persistence |
+| `shlex` | ported | ijr::shlex |
+| `shutil` | ported | ijr::shutil |
+| `signal` | skipped | OS signals |
+| `site` | skipped | interpreter startup paths |
+| `smtplib` | skipped | network |
+| `socket` | skipped | OS network |
+| `socketserver` | skipped | network |
+| `sqlite3` | skipped | C extension (SQLite) |
+| `sre_compile` | skipped | compiler half of sre; the sre package covers constants and parsing |
+| `sre_constants` | ported | ijr::sre (opcode/category constants) |
+| `sre_parse` | ported | ijr::sre (pattern parser subset) |
+| `ssl` | skipped | C extension (OpenSSL) |
+| `stat` | ported | ijr::stat |
+| `statistics` | ported | ijr::statistics |
+| `string` | ported | ijr::string |
+| `stringprep` | skipped | Unicode 3.2 tables plus unicodedata categories/normalization/bidi |
+| `struct` | ported | ijr::struct |
+| `subprocess` | skipped | processes and OS |
+| `symtable` | skipped | C extension and interpreter |
+| `sys` | skipped | interpreter |
+| `sysconfig` | skipped | OS/build paths |
+| `syslog` | skipped | C system logger |
+| `tabnanny` | ported | ijr::tabnanny |
+| `tarfile` | ported | ijr::tarfile |
+| `tempfile` | skipped | OS temporary files |
+| `termios` | skipped | C terminal control |
+| `textwrap` | ported | ijr::textwrap |
+| `threading` | skipped | OS threads |
+| `time` | skipped | C/OS clock |
+| `timeit` | ported | ijr::timeit |
+| `tkinter` | skipped | GUI toolkit |
+| `token` | ported | ijr::token |
+| `tokenize` | ported | ijr::tokenize |
+| `tomllib` | ported | ijr::tomllib |
+| `trace` | skipped | interpreter tracing |
+| `traceback` | ported | ijr::traceback |
+| `tracemalloc` | skipped | interpreter memory tracing |
+| `tty` | skipped | OS terminal modes |
+| `turtle` | skipped | tkinter GUI |
+| `types` | ported | ijr::types |
+| `typing` | ported | ijr::typing |
+| `unicodedata` | skipped | C extension (Unicode database) |
+| `unittest` | ported | ijr::unittest |
+| `urllib` | ported | ijr::urllib |
+| `uuid` | ported | ijr::uuid |
+| `venv` | skipped | creates environments on disk |
+| `warnings` | ported | ijr::warnings |
+| `wave` | ported | ijr::wave |
+| `weakref` | skipped | interpreter object model |
+| `webbrowser` | skipped | launches OS browsers |
+| `wsgiref` | ported | ijr::wsgiref |
+| `xml` | ported | ijr::xml |
+| `xmlrpc` | skipped | network RPC |
+| `zipapp` | skipped | packaging built on zipfile plus filesystem |
+| `zipfile` | ported | ijr::zipfile |
+| `zipimport` | skipped | import machinery |
+| `zlib` | skipped | C extension (zlib) |
+| `zoneinfo` | skipped | OS time-zone database plus datetime |
