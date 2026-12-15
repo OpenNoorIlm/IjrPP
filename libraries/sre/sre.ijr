@@ -1,0 +1,493 @@
+` ijr::sre - a standalone subset of Python's sre_constants/sre_parse API
+` (ported from Python 3.14's re._constants and re._parser).  parse() builds a
+` SrePattern tree of SreNode values; the matcher and compiler are not ported
+` (ijr::re is a separate engine and libraries do not cross-import).
+` Names carry an sre_ prefix because imported modules share a namespace.
+
+` Regex error marker: SrePattern.ok is false and error says why.
+class SreError():
+    Public bool ok = true
+    Public str error = ""
+
+` Opcode and category numbers (sre_constants).
+class Sre():
+    Public static int LITERAL = 1
+    Public static int NOT_LITERAL = 2
+    Public static int ANY = 3
+    Public static int IN = 4
+    Public static int RANGE = 5
+    Public static int CATEGORY = 6
+    Public static int BRANCH = 7
+    Public static int SUBPATTERN = 8
+    Public static int MAX_REPEAT = 9
+    Public static int MIN_REPEAT = 10
+    Public static int AT = 11
+    Public static int ASSERT = 12
+    Public static int ASSERT_NOT = 13
+    Public static int GROUPREF = 14
+    Public static int SEQ = 15
+    Public static int NEGATE = 16
+    Public static int MAXREPEAT = 2147483647
+
+    Public static int AT_BEGINNING = 1
+    Public static int AT_BEGINNING_STRING = 2
+    Public static int AT_BOUNDARY = 3
+    Public static int AT_NON_BOUNDARY = 4
+    Public static int AT_END = 5
+    Public static int AT_END_STRING = 6
+
+    Public static int CATEGORY_DIGIT = 1
+    Public static int CATEGORY_NOT_DIGIT = 2
+    Public static int CATEGORY_SPACE = 3
+    Public static int CATEGORY_NOT_SPACE = 4
+    Public static int CATEGORY_WORD = 5
+    Public static int CATEGORY_NOT_WORD = 6
+
+` Decimal value of a run of digits (int(str) is not available in codegen).
+func sre_to_int(str(s)) -> int:
+    int r = 0
+    for (int i = 0; i < s.size(); i++):
+        r = r * 10 + (s[i] - 48)
+    return r
+
+func sre_opname(int(op)) -> str:
+    if op == Sre::LITERAL: return "LITERAL"
+    if op == Sre::NOT_LITERAL: return "NOT_LITERAL"
+    if op == Sre::ANY: return "ANY"
+    if op == Sre::IN: return "IN"
+    if op == Sre::RANGE: return "RANGE"
+    if op == Sre::CATEGORY: return "CATEGORY"
+    if op == Sre::BRANCH: return "BRANCH"
+    if op == Sre::SUBPATTERN: return "SUBPATTERN"
+    if op == Sre::MAX_REPEAT: return "MAX_REPEAT"
+    if op == Sre::MIN_REPEAT: return "MIN_REPEAT"
+    if op == Sre::AT: return "AT"
+    if op == Sre::ASSERT: return "ASSERT"
+    if op == Sre::ASSERT_NOT: return "ASSERT_NOT"
+    if op == Sre::GROUPREF: return "GROUPREF"
+    if op == Sre::SEQ: return "SEQ"
+    if op == Sre::NEGATE: return "NEGATE"
+    return "OP_" + str(op)
+
+func sre_anchor_name(int(a)) -> str:
+    if a == Sre::AT_BEGINNING: return "AT_BEGINNING"
+    if a == Sre::AT_BEGINNING_STRING: return "AT_BEGINNING_STRING"
+    if a == Sre::AT_BOUNDARY: return "AT_BOUNDARY"
+    if a == Sre::AT_NON_BOUNDARY: return "AT_NON_BOUNDARY"
+    if a == Sre::AT_END: return "AT_END"
+    if a == Sre::AT_END_STRING: return "AT_END_STRING"
+    return "AT_" + str(a)
+
+func sre_category_name(int(c)) -> str:
+    if c == Sre::CATEGORY_DIGIT: return "CATEGORY_DIGIT"
+    if c == Sre::CATEGORY_NOT_DIGIT: return "CATEGORY_NOT_DIGIT"
+    if c == Sre::CATEGORY_SPACE: return "CATEGORY_SPACE"
+    if c == Sre::CATEGORY_NOT_SPACE: return "CATEGORY_NOT_SPACE"
+    if c == Sre::CATEGORY_WORD: return "CATEGORY_WORD"
+    if c == Sre::CATEGORY_NOT_WORD: return "CATEGORY_NOT_WORD"
+    return "CATEGORY_" + str(c)
+
+` One parsed element.  children are indexes into SrePattern.nodes, so the
+` tree has no self-referential fields.
+class SreNode():
+    Public int op = 0
+    Public int arg = 0
+    Public int arg2 = 0
+    Public str text = ""
+    Public array[int] children
+
+class SrePattern():
+    Public bool ok = true
+    Public str error = ""
+    Public int root = -1
+    Public array[SreNode] nodes
+    Public array[str] group_names
+    Public array[int] group_numbers
+
+    Public func node(child: self, int(idx)) -> SreNode:
+        return self.nodes[idx]
+
+    Public func child_count(child: self, int(idx)) -> int:
+        return self.nodes[idx].children.size()
+
+    Public func child_at(child: self, int(idx), int(n)) -> int:
+        return self.nodes[idx].children[n]
+
+    Public func fail(child: self, str(msg)) -> nothing:
+        if self.ok:
+            self.ok = false
+            self.error = msg
+
+    Public func new_node(child: self, int(op)) -> int:
+        SreNode n
+        n.op = op
+        self.nodes.push_back(n)
+        return self.nodes.size() - 1
+
+    Public func add_child(child: self, int(parent), int(item)) -> nothing:
+        SreNode n = self.nodes[parent]
+        n.children.push_back(item)
+        self.nodes[parent] = n
+
+    Public func add_name(child: self, int(number), str(name)) -> nothing:
+        self.group_numbers.push_back(number)
+        self.group_names.push_back(name)
+
+class SreParser():
+    Public str source = ""
+    Public int pos = 0
+    Public SrePattern pat
+    Public int ngroups = 0
+
+    Public func byte_at(child: self, int(i)) -> int:
+        int c = self.source[i]
+        return c < 0 ? c + 256 : c
+
+    Public func at(child: self, str(s)) -> bool:
+        if self.pos + s.size() > self.source.size():
+            return false
+        return self.source.substr(self.pos, s.size()) == s
+
+    Public func parse(child: self) -> SrePattern:
+        int root = self.parse_alternation(false)
+        if self.pat.ok and self.pos < self.source.size():
+            self.pat.fail("unbalanced parenthesis")
+        self.pat.root = root
+        return self.pat
+
+    Public func parse_alternation(child: self, bool(in_group)) -> int:
+        array[int] alts
+        alts.push_back(self.parse_sequence(in_group))
+        while self.pat.ok and self.pos < self.source.size() and self.source.substr(self.pos, 1) == "|":
+            self.pos = self.pos + 1
+            alts.push_back(self.parse_sequence(in_group))
+        if alts.size() == 1:
+            return alts[0]
+        int br = self.pat.new_node(Sre::BRANCH)
+        for a in alts:
+            self.pat.add_child(br, a)
+        return br
+
+    Public func parse_sequence(child: self, bool(in_group)) -> int:
+        int seq = self.pat.new_node(Sre::SEQ)
+        while self.pat.ok and self.pos < self.source.size():
+            str c = self.source.substr(self.pos, 1)
+            if c == "|":
+                break
+            if c == ")":
+                if in_group:
+                    break
+                self.pat.fail("unbalanced parenthesis")
+                break
+            int item = self.parse_item()
+            if not self.pat.ok:
+                break
+            if item >= 0:
+                item = self.parse_quantifier(item)
+                self.pat.add_child(seq, item)
+        return seq
+
+    Public func parse_item(child: self) -> int:
+        str c = self.source.substr(self.pos, 1)
+        if c == "(":
+            return self.parse_group()
+        if c == "[":
+            return self.parse_class()
+        if c == "\\":
+            self.pos = self.pos + 1
+            return self.parse_escape(false)
+        self.pos = self.pos + 1
+        if c == ".":
+            return self.pat.new_node(Sre::ANY)
+        if c == "^":
+            int n = self.pat.new_node(Sre::AT)
+            SreNode nn = self.pat.nodes[n]
+            nn.arg = Sre::AT_BEGINNING
+            self.pat.nodes[n] = nn
+            return n
+        if c == "$":
+            int n = self.pat.new_node(Sre::AT)
+            SreNode nn = self.pat.nodes[n]
+            nn.arg = Sre::AT_END
+            self.pat.nodes[n] = nn
+            return n
+        if c == "*" or c == "+" or c == "?":
+            self.pat.fail("nothing to repeat")
+            return -1
+        int lit = self.pat.new_node(Sre::LITERAL)
+        SreNode ln = self.pat.nodes[lit]
+        ln.arg = self.byte_at(self.pos - 1)
+        self.pat.nodes[lit] = ln
+        return lit
+
+    Public func hexval(child: self, str(c)) -> int:
+        int v = c[0] & 255
+        if v >= 48 and v <= 57: return v - 48
+        if v >= 65 and v <= 70: return v - 55
+        if v >= 97 and v <= 102: return v - 87
+        return -1
+
+    Public func hex2(child: self) -> int:
+        if self.pos + 2 > self.source.size():
+            return -1
+        int hi = self.hexval(self.source.substr(self.pos, 1))
+        int lo = self.hexval(self.source.substr(self.pos + 1, 1))
+        if hi < 0 or lo < 0:
+            return -1
+        self.pos = self.pos + 2
+        return hi * 16 + lo
+
+    Public func category_node(child: self, int(cat)) -> int:
+        int n = self.pat.new_node(Sre::CATEGORY)
+        SreNode node = self.pat.nodes[n]
+        node.arg = cat
+        self.pat.nodes[n] = node
+        return n
+
+    ` A \d/\s/\w style escape (after the backslash) inside or outside [].
+    Public func parse_escape(child: self, bool(in_class)) -> int:
+        if self.pos >= self.source.size():
+            self.pat.fail("bad escape (end of pattern)")
+            return -1
+        str c = self.source.substr(self.pos, 1)
+        self.pos = self.pos + 1
+        if c == "d": return self.category_node(Sre::CATEGORY_DIGIT)
+        if c == "D": return self.category_node(Sre::CATEGORY_NOT_DIGIT)
+        if c == "s": return self.category_node(Sre::CATEGORY_SPACE)
+        if c == "S": return self.category_node(Sre::CATEGORY_NOT_SPACE)
+        if c == "w": return self.category_node(Sre::CATEGORY_WORD)
+        if c == "W": return self.category_node(Sre::CATEGORY_NOT_WORD)
+        if not in_class and (c == "b" or c == "B"):
+            int n = self.pat.new_node(Sre::AT)
+            SreNode nn = self.pat.nodes[n]
+            nn.arg = c == "b" ? Sre::AT_BOUNDARY : Sre::AT_NON_BOUNDARY
+            self.pat.nodes[n] = nn
+            return n
+        if not in_class and (c == "A" or c == "Z"):
+            int n = self.pat.new_node(Sre::AT)
+            SreNode nn = self.pat.nodes[n]
+            nn.arg = c == "A" ? Sre::AT_BEGINNING_STRING : Sre::AT_END_STRING
+            self.pat.nodes[n] = nn
+            return n
+        if not in_class and c >= "1" and c <= "9":
+            int g = sre_to_int(c)
+            int n = self.pat.new_node(Sre::GROUPREF)
+            SreNode nn = self.pat.nodes[n]
+            nn.arg = g
+            self.pat.nodes[n] = nn
+            return n
+        int value = -1
+        if c == "x":
+            value = self.hex2()
+            if value < 0:
+                self.pat.fail("incomplete escape \\x")
+                return -1
+        else if c == "b" and in_class:
+            value = 8
+        else if c == "n":
+            value = 10
+        else if c == "t":
+            value = 9
+        else if c == "r":
+            value = 13
+        else if c == "f":
+            value = 12
+        else if c == "v":
+            value = 11
+        else if c == "a":
+            value = 7
+        else if c == "0":
+            value = 0
+        else:
+            value = self.byte_at(self.pos - 1)
+        int n = self.pat.new_node(Sre::LITERAL)
+        SreNode nn = self.pat.nodes[n]
+        nn.arg = value
+        self.pat.nodes[n] = nn
+        return n
+
+    Public func parse_group(child: self) -> int:
+        self.pos = self.pos + 1
+        bool capturing = true
+        int extra_op = 0
+        str name = ""
+        if self.pos < self.source.size() and self.source.substr(self.pos, 1) == "?":
+            self.pos = self.pos + 1
+            if self.pos >= self.source.size():
+                self.pat.fail("unexpected end of pattern")
+                return -1
+            str c = self.source.substr(self.pos, 1)
+            if c == ":":
+                capturing = false
+                self.pos = self.pos + 1
+            else if c == "=":
+                extra_op = Sre::ASSERT
+                self.pos = self.pos + 1
+            else if c == "!":
+                extra_op = Sre::ASSERT_NOT
+                self.pos = self.pos + 1
+            else if c == "P" and self.pos + 1 < self.source.size() and self.source.substr(self.pos + 1, 1) == "<":
+                self.pos = self.pos + 2
+                int start = self.pos
+                while self.pos < self.source.size() and self.source.substr(self.pos, 1) != ">":
+                    self.pos = self.pos + 1
+                if self.pos >= self.source.size():
+                    self.pat.fail("missing >, unterminated name")
+                    return -1
+                name = self.source.substr(start, self.pos - start)
+                self.pos = self.pos + 1
+            else:
+                self.pat.fail("unsupported group extension")
+                return -1
+        int groupnum = 0
+        if capturing:
+            self.ngroups = self.ngroups + 1
+            groupnum = self.ngroups
+            if name != "":
+                self.pat.add_name(groupnum, name)
+        int inner = self.parse_alternation(true)
+        if not self.pat.ok:
+            return -1
+        if self.pos >= self.source.size() or self.source.substr(self.pos, 1) != ")":
+            self.pat.fail("missing ), unterminated subpattern")
+            return -1
+        self.pos = self.pos + 1
+        if extra_op != 0:
+            int n = self.pat.new_node(extra_op)
+            self.pat.add_child(n, inner)
+            return n
+        int n = self.pat.new_node(Sre::SUBPATTERN)
+        SreNode nn = self.pat.nodes[n]
+        nn.arg = groupnum
+        self.pat.nodes[n] = nn
+        self.pat.add_child(n, inner)
+        return n
+
+    Public func parse_class(child: self) -> int:
+        self.pos = self.pos + 1
+        int node = self.pat.new_node(Sre::IN)
+        bool negate = false
+        if self.pos < self.source.size() and self.source.substr(self.pos, 1) == "^":
+            negate = true
+            self.pos = self.pos + 1
+        bool first = true
+        bool closed = false
+        while self.pos < self.source.size():
+            str c = self.source.substr(self.pos, 1)
+            if c == "]" and not first:
+                self.pos = self.pos + 1
+                closed = true
+                break
+            first = false
+            if c == "\\":
+                self.pos = self.pos + 1
+                int it = self.parse_escape(true)
+                if it >= 0:
+                    self.pat.add_child(node, it)
+                continue
+            int lo = self.byte_at(self.pos)
+            self.pos = self.pos + 1
+            if self.pos + 1 < self.source.size() and self.source.substr(self.pos, 1) == "-" and self.source.substr(self.pos + 1, 1) != "]":
+                self.pos = self.pos + 1
+                int hi = self.byte_at(self.pos)
+                self.pos = self.pos + 1
+                int r = self.pat.new_node(Sre::RANGE)
+                SreNode rn = self.pat.nodes[r]
+                rn.arg = lo
+                rn.arg2 = hi
+                self.pat.nodes[r] = rn
+                self.pat.add_child(node, r)
+            else:
+                int lit = self.pat.new_node(Sre::LITERAL)
+                SreNode ln = self.pat.nodes[lit]
+                ln.arg = lo
+                self.pat.nodes[lit] = ln
+                self.pat.add_child(node, lit)
+        if not closed:
+            self.pat.fail("unterminated character set")
+        if negate:
+            SreNode nn = self.pat.nodes[node]
+            nn.arg = 1
+            self.pat.nodes[node] = nn
+        return node
+
+    ` {m}, {m,} or {m,n} at pos; [] when the brace is a literal.
+    Public func parse_brace(child: self) -> array[int]:
+        int save = self.pos
+        self.pos = self.pos + 1
+        str num = ""
+        while self.pos < self.source.size() and self.source.substr(self.pos, 1) >= "0" and self.source.substr(self.pos, 1) <= "9":
+            num = num + self.source.substr(self.pos, 1)
+            self.pos = self.pos + 1
+        if num == "":
+            self.pos = save
+            array[int] none
+            return none
+        int lo = sre_to_int(num)
+        int hi = lo
+        if self.pos < self.source.size() and self.source.substr(self.pos, 1) == ",":
+            self.pos = self.pos + 1
+            str num2 = ""
+            while self.pos < self.source.size() and self.source.substr(self.pos, 1) >= "0" and self.source.substr(self.pos, 1) <= "9":
+                num2 = num2 + self.source.substr(self.pos, 1)
+                self.pos = self.pos + 1
+            if num2 == "":
+                hi = Sre::MAXREPEAT
+            else:
+                hi = sre_to_int(num2)
+        if self.pos >= self.source.size() or self.source.substr(self.pos, 1) != "}":
+            self.pos = save
+            array[int] none
+            return none
+        self.pos = self.pos + 1
+        array[int] r = [lo, hi]
+        return r
+
+    Public func parse_quantifier(child: self, int(item)) -> int:
+        if self.pos >= self.source.size():
+            return item
+        str c = self.source.substr(self.pos, 1)
+        int lo = 0
+        int hi = 0
+        bool found = true
+        if c == "*":
+            lo = 0
+            hi = Sre::MAXREPEAT
+            self.pos = self.pos + 1
+        else if c == "+":
+            lo = 1
+            hi = Sre::MAXREPEAT
+            self.pos = self.pos + 1
+        else if c == "?":
+            lo = 0
+            hi = 1
+            self.pos = self.pos + 1
+        else if c == "{":
+            array[int] br = self.parse_brace()
+            if br.size() == 2:
+                lo = br[0]
+                hi = br[1]
+            else:
+                found = false
+        else:
+            found = false
+        if not found:
+            return item
+        bool greedy = true
+        if self.pos < self.source.size() and self.source.substr(self.pos, 1) == "?":
+            greedy = false
+            self.pos = self.pos + 1
+        int op = greedy ? Sre::MAX_REPEAT : Sre::MIN_REPEAT
+        int n = self.pat.new_node(op)
+        SreNode nn = self.pat.nodes[n]
+        nn.arg = lo
+        nn.arg2 = hi
+        self.pat.nodes[n] = nn
+        self.pat.add_child(n, item)
+        return n
+
+` Parse a pattern into a SrePattern tree.
+func sre_parse(str(pattern)) -> SrePattern:
+    SreParser p
+    p.source = pattern
+    return p.parse()

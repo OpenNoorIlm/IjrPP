@@ -83,3 +83,106 @@ func month(int(y), int(m)) -> str:
     if col % 7 != 0:
         r = r + "\n"
     return r
+
+` ---------------------------------------------------------------------------
+` TextCalendar-style formatting (the pure formatting half of calendar.py).
+` timegm is not ported: int is 32-bit and seconds since the epoch overflow
+` after 2038.
+
+func calendar_pad_left(str(s), int(width)) -> str:
+    str r = s
+    while r.size() < width:
+        r = " " + r
+    return r
+
+func calendar_rstrip(str(s)) -> str:
+    int end = s.size()
+    while end > 0 and (s.substr(end - 1, 1) == " " or s.substr(end - 1, 1) == "\n" or s.substr(end - 1, 1) == "\t"):
+        end = end - 1
+    return s.substr(0, end)
+
+func calendar_center(str(s), int(width)) -> str:
+    if s.size() >= width:
+        return s
+    int pad = width - s.size()
+    int left = pad / 2
+    int right = pad - left
+    str r = ""
+    for (int i = 0; i < left; i++):
+        r = r + " "
+    r = r + s
+    for (int i = 0; i < right; i++):
+        r = r + " "
+    return r
+
+func calendar_repeat(str(s), int(n)) -> str:
+    str r = ""
+    for (int i = 0; i < n; i++):
+        r = r + s
+    return r
+
+` Weeks of a month: each row is seven day numbers, 0 outside the month.
+func calendar_monthcalendar(int(y), int(m)) -> array[array[int]]:
+    array[int] info = monthrange(y, m)
+    int start = info[0]
+    int days = info[1]
+    array[array[int]] weeks
+    array[int] week
+    for (int i = 0; i < start; i++):
+        week.push_back(0)
+    for (int d = 1; d <= days; d++):
+        week.push_back(d)
+        if week.size() == 7:
+            weeks.push_back(week)
+            week.resize(0)
+    if week.size() > 0:
+        while week.size() < 7:
+            week.push_back(0)
+        weeks.push_back(week)
+    return weeks
+
+func calendar_formatday(int(day), int(width)) -> str:
+    if day == 0:
+        return calendar_repeat(" ", width)
+    return calendar_pad_left(str(day), width)
+
+func calendar_formatweek(array[int](week), int(width)) -> str:
+    str r = ""
+    for (int i = 0; i < week.size(); i++):
+        if i > 0:
+            r = r + " "
+        r = r + calendar_formatday(week[i], width)
+    return calendar_rstrip(r)
+
+func calendar_formatweekheader(int(width)) -> str:
+    str r = ""
+    for (int i = 0; i < 7; i++):
+        str name = day_abbr(i)
+        if name.size() > width:
+            name = name.substr(0, width)
+        if i > 0:
+            r = r + " "
+        r = r + calendar_center(name, width)
+    return calendar_rstrip(r)
+
+func calendar_formatmonth(int(y), int(m), int(w = 0), int(l = 1)) -> str:
+    int width = w
+    if width < 2:
+        width = 2
+    int lines = l
+    if lines < 1:
+        lines = 1
+    int colwidth = 7 * (width + 1) - 1
+    str s = calendar_rstrip(calendar_center(month_name(m) + " " + str(y), colwidth))
+    s = s + calendar_repeat("\n", lines)
+    s = s + calendar_formatweekheader(width)
+    s = s + calendar_repeat("\n", lines)
+    array[array[int]] weeks = calendar_monthcalendar(y, m)
+    for week in weeks:
+        s = s + calendar_formatweek(week, width)
+        s = s + calendar_repeat("\n", lines)
+    return s
+
+` Python's prmonth prints formatmonth; here it returns the same string.
+func calendar_prmonth(int(y), int(m), int(w = 0), int(l = 1)) -> str:
+    return calendar_formatmonth(y, m, w, l)

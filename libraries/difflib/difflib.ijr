@@ -400,3 +400,123 @@ func difflib_get_close_matches(str(word), array[str](possibilities), int(n = 3),
     for (int k = 0; k < words.size() and k < n; k++):
         r.push_back(words[k])
     return r
+
+` ---------------------------------------------------------------------------
+` Context diffs and hunk grouping (difflib.get_grouped_opcodes/context_diff/
+` restore).
+
+` "start+1,length" (or just "start+1" for 0/1 lines), as context diffs use.
+func difflib_format_range_context(int(start), int(stop)) -> str:
+    int beginning = start + 1
+    int length = stop - start
+    if length == 0:
+        beginning = beginning - 1
+    if length <= 1:
+        return str(beginning)
+    return str(beginning) + "," + str(beginning + length - 1)
+
+` Opcodes split into hunks with n lines of context.
+func difflib_get_grouped_opcodes(DifflibSeqMatcher(sm), int(n = 3)) -> array[array[DifflibOp]]:
+    array[DifflibOp] codes = sm.get_opcodes()
+    if codes.size() == 0:
+        DifflibOp eq
+        eq.tag = "equal"
+        eq.i2 = 1
+        eq.j2 = 1
+        codes.push_back(eq)
+    if codes[0].tag == "equal":
+        DifflibOp c = codes[0]
+        DifflibOp r = c
+        if c.i2 - n > c.i1:
+            r.i1 = c.i2 - n
+        if c.j2 - n > c.j1:
+            r.j1 = c.j2 - n
+        codes[0] = r
+    int last = codes.size() - 1
+    if codes[last].tag == "equal":
+        DifflibOp c = codes[last]
+        DifflibOp r = c
+        if c.i1 + n < c.i2:
+            r.i2 = c.i1 + n
+        if c.j1 + n < c.j2:
+            r.j2 = c.j1 + n
+        codes[last] = r
+    int nn = n + n
+    array[array[DifflibOp]] groups
+    array[DifflibOp] group
+    for op in codes:
+        if op.tag == "equal" and op.i2 - op.i1 > nn:
+            DifflibOp mid = op
+            mid.i2 = op.i1 + n
+            mid.j2 = op.j1 + n
+            group.push_back(mid)
+            groups.push_back(group)
+            array[DifflibOp] fresh
+            group = fresh
+            op.i1 = op.i2 - n
+            op.j1 = op.j2 - n
+        group.push_back(op)
+    if group.size() > 0 and not (group.size() == 1 and group[0].tag == "equal"):
+        groups.push_back(group)
+    return groups
+
+` A context diff ("***"/"---"/"! ") as lines, no trailing newline.
+func difflib_context_diff(array[str](a), array[str](b), str(fromfile), str(tofile), int(context = 3)) -> array[str]:
+    DifflibSeqMatcher sm
+    sm.set_seqs(a, b)
+    array[array[DifflibOp]] groups = difflib_get_grouped_opcodes(sm, context)
+    array[str] res
+    bool started = false
+    for group in groups:
+        if not started:
+            started = true
+            res.push_back("*** " + fromfile)
+            res.push_back("--- " + tofile)
+        DifflibOp first = group[0]
+        DifflibOp last = group[group.size() - 1]
+        res.push_back("***************")
+        res.push_back("*** " + difflib_format_range_context(first.i1, last.i2) + " ****")
+        bool any_del = false
+        for op in group:
+            if op.tag == "replace" or op.tag == "delete":
+                any_del = true
+        if any_del:
+            for op in group:
+                if op.tag != "insert":
+                    str prefix = "  "
+                    if op.tag == "delete":
+                        prefix = "- "
+                    else if op.tag == "replace":
+                        prefix = "! "
+                    for (int k = op.i1; k < op.i2; k++):
+                        res.push_back(prefix + a[k])
+        res.push_back("--- " + difflib_format_range_context(first.j1, last.j2) + " ----")
+        bool any_ins = false
+        for op in group:
+            if op.tag == "replace" or op.tag == "insert":
+                any_ins = true
+        if any_ins:
+            for op in group:
+                if op.tag != "delete":
+                    str prefix = "  "
+                    if op.tag == "insert":
+                        prefix = "+ "
+                    else if op.tag == "replace":
+                        prefix = "! "
+                    for (int k = op.j1; k < op.j2; k++):
+                        res.push_back(prefix + b[k])
+    return res
+
+` Reconstruct side which (1 = a, 2 = b) from an ndiff delta.
+func difflib_restore(array[str](delta), int(which)) -> array[str]:
+    array[str] res
+    if which != 1 and which != 2:
+        return res
+    str tag = which == 1 ? "- " : "+ "
+    for line in delta:
+        str two = line
+        if line.size() >= 2:
+            two = line.substr(0, 2)
+        if two == "  " or two == tag:
+            res.push_back(line.substr(2, line.size() - 2))
+    return res

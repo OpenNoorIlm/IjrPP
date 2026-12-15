@@ -1,0 +1,30 @@
+import ijr::contextlib
+
+func main() -> int:
+    ContextlibExitStack s
+    array[str] trace
+    s.callback(| | trace.push_back("a"), "a")
+    s.callback(| | trace.push_back("b"), "b")
+    ContextlibContext c1 = contextlib_nullcontext("one")
+    ContextlibContext c2 = contextlib_nullcontext("two")
+    if s.enter_context(c1) != "one": return 1
+    if s.enter_context(c2) != "two": return 2
+    ContextlibCloser cl
+    cl.name = "res"
+    s.push(cl)
+    if s.count() != 5: return 3
+    s.close()
+    if trace.size() != 2: return 4
+    if trace[0] != "b" or trace[1] != "a": return 5
+    if not s.contexts[0].exited or not s.contexts[1].exited: return 6
+    if not s.closers[0].closed: return 7
+    if s.count() != 0: return 8
+    ContextlibExitStack t
+    t.callback(| | trace.push_back("c"))
+    ContextlibExitStack u = t.pop_all()
+    if t.count() != 0: return 9
+    if u.count() != 1: return 10
+    u.close()
+    if trace.size() != 3 or trace[2] != "c": return 11
+    printl("contextlib ok")
+    return 0

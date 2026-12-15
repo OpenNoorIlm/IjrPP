@@ -1,0 +1,173 @@
+` ijr::shutil - the pure archive/unpack format registries from Python 3.14's
+` shutil.  Copying files, removing trees and creating/extracting archives are
+` filesystem operations and are not ported; the registry stores format names,
+` descriptions, extensions and extra arguments only (Ijr++ cannot store a
+` callable of arbitrary signature in a value class).
+` Names carry a shutil_ prefix because imported modules share one namespace.
+
+class ShutilResult():
+    Public bool ok = true
+    Public str error = ""
+
+class ShutilArchiveFormat():
+    Public str name = ""
+    Public str description = ""
+    Public array[array[str]] extra_args
+
+class ShutilUnpackFormat():
+    Public str name = ""
+    Public array[str] extensions
+    Public str description = ""
+    Public array[array[str]] extra_args
+
+func shutil_archive(str(name), str(description)) -> ShutilArchiveFormat:
+    ShutilArchiveFormat e
+    e.name = name
+    e.description = description
+    return e
+
+func shutil_unpack(str(name), array[str](exts), str(description)) -> ShutilUnpackFormat:
+    ShutilUnpackFormat e
+    e.name = name
+    e.extensions = exts
+    e.description = description
+    return e
+
+func shutil_default_archive_formats() -> array[ShutilArchiveFormat]:
+    array[ShutilArchiveFormat] r
+    r.push_back(shutil_archive("bztar", "bzip2'ed tar-file"))
+    r.push_back(shutil_archive("gztar", "gzip'ed tar-file"))
+    r.push_back(shutil_archive("tar", "uncompressed tar file"))
+    r.push_back(shutil_archive("xztar", "xz'ed tar-file"))
+    r.push_back(shutil_archive("zip", "ZIP file"))
+    return r
+
+func shutil_default_unpack_formats() -> array[ShutilUnpackFormat]:
+    array[ShutilUnpackFormat] r
+    r.push_back(shutil_unpack("bztar", [".tar.bz2", ".tbz2"], "bzip2'ed tar-file"))
+    r.push_back(shutil_unpack("gztar", [".tar.gz", ".tgz"], "gzip'ed tar-file"))
+    r.push_back(shutil_unpack("tar", [".tar"], "uncompressed tar file"))
+    r.push_back(shutil_unpack("xztar", [".tar.xz", ".txz"], "xz'ed tar-file"))
+    r.push_back(shutil_unpack("zip", [".zip"], "ZIP file"))
+    return r
+
+` The process-wide registries (like shutil._ARCHIVE_FORMATS/_UNPACK_FORMATS).
+class ShutilFormats():
+    Public static array[ShutilArchiveFormat] archive_formats = shutil_default_archive_formats()
+    Public static array[ShutilUnpackFormat] unpack_formats = shutil_default_unpack_formats()
+
+func shutil_find_archive(str(name)) -> int:
+    for (int i = 0; i < ShutilFormats::archive_formats.size(); i++):
+        if ShutilFormats::archive_formats[i].name == name:
+            return i
+    return -1
+
+func shutil_find_unpack(str(name)) -> int:
+    for (int i = 0; i < ShutilFormats::unpack_formats.size(); i++):
+        if ShutilFormats::unpack_formats[i].name == name:
+            return i
+    return -1
+
+` Archive formats sorted by name.
+func shutil_get_archive_formats() -> array[ShutilArchiveFormat]:
+    array[ShutilArchiveFormat] r
+    for e in ShutilFormats::archive_formats:
+        r.push_back(e)
+    for (int p = 1; p < r.size(); p++):
+        ShutilArchiveFormat cur = r[p]
+        int q = p - 1
+        while q >= 0 and r[q].name > cur.name:
+            r[q + 1] = r[q]
+            q = q - 1
+        r[q + 1] = cur
+    return r
+
+` Unpack formats sorted by name.
+func shutil_get_unpack_formats() -> array[ShutilUnpackFormat]:
+    array[ShutilUnpackFormat] r
+    for e in ShutilFormats::unpack_formats:
+        r.push_back(e)
+    for (int p = 1; p < r.size(); p++):
+        ShutilUnpackFormat cur = r[p]
+        int q = p - 1
+        while q >= 0 and r[q].name > cur.name:
+            r[q + 1] = r[q]
+            q = q - 1
+        r[q + 1] = cur
+    return r
+
+func shutil_valid_extra_args(array[array[str]](extra_args)) -> bool:
+    for e in extra_args:
+        if e.size() != 2:
+            return false
+    return true
+
+func shutil_register_archive_format(str(name), array[array[str]](extra_args), str(description)) -> ShutilResult:
+    ShutilResult res
+    if not shutil_valid_extra_args(extra_args):
+        res.ok = false
+        res.error = "extra_args elements are : (arg_name, value)"
+        return res
+    ShutilArchiveFormat e
+    e.name = name
+    e.extra_args = extra_args
+    e.description = description
+    int at = shutil_find_archive(name)
+    if at < 0:
+        ShutilFormats::archive_formats.push_back(e)
+    else:
+        ShutilFormats::archive_formats[at] = e
+    return res
+
+func shutil_unregister_archive_format(str(name)) -> bool:
+    int at = shutil_find_archive(name)
+    if at < 0:
+        return false
+    array[ShutilArchiveFormat] r
+    for (int i = 0; i < ShutilFormats::archive_formats.size(); i++):
+        if i != at:
+            r.push_back(ShutilFormats::archive_formats[i])
+    ShutilFormats::archive_formats = r
+    return true
+
+func shutil_extension_owner(str(ext)) -> str:
+    for e in ShutilFormats::unpack_formats:
+        for x in e.extensions:
+            if x == ext:
+                return e.name
+    return ""
+
+func shutil_register_unpack_format(str(name), array[str](extensions), array[array[str]](extra_args), str(description)) -> ShutilResult:
+    ShutilResult res
+    for ext in extensions:
+        str owner = shutil_extension_owner(ext)
+        if owner != "":
+            res.ok = false
+            res.error = ext + " is already registered for \"" + owner + "\""
+            return res
+    if not shutil_valid_extra_args(extra_args):
+        res.ok = false
+        res.error = "extra_args elements are : (arg_name, value)"
+        return res
+    ShutilUnpackFormat e
+    e.name = name
+    e.extensions = extensions
+    e.extra_args = extra_args
+    e.description = description
+    int at = shutil_find_unpack(name)
+    if at < 0:
+        ShutilFormats::unpack_formats.push_back(e)
+    else:
+        ShutilFormats::unpack_formats[at] = e
+    return res
+
+func shutil_unregister_unpack_format(str(name)) -> bool:
+    int at = shutil_find_unpack(name)
+    if at < 0:
+        return false
+    array[ShutilUnpackFormat] r
+    for (int i = 0; i < ShutilFormats::unpack_formats.size(); i++):
+        if i != at:
+            r.push_back(ShutilFormats::unpack_formats[i])
+    ShutilFormats::unpack_formats = r
+    return true

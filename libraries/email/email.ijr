@@ -108,3 +108,78 @@ func email_addresses(str(line)) -> array[str]:
     for p in email_getaddresses(lines):
         if p[1].size() > 0: r.push_back(p[1])
     return r
+
+` ---------------------------------------------------------------------------
+` Header parsing without the mailbox/message machinery.
+
+func email_lower(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i] & 255
+        if c >= 65 and c <= 90:
+            c = c + 32
+        r.push_back(c)
+    return r
+
+` Split "Name: value" at the first colon; [] when there is no name or colon.
+func email_parse_header(str(line)) -> array[str]:
+    array[str] r
+    int colon = line.find(":")
+    if colon < 0:
+        return r
+    str name = email_strip(line.substr(0, colon))
+    str value = email_strip(line.substr(colon + 1, line.size() - colon - 1))
+    if name.size() == 0:
+        return r
+    r.push_back(name)
+    r.push_back(value)
+    return r
+
+` Remove folded line breaks: CRLF/LF followed by whitespace becomes the
+` whitespace alone (RFC 5322 unfolding).
+func email_unfold(str(text)) -> str:
+    str r = ""
+    int i = 0
+    while i < text.size():
+        str c = text.substr(i, 1)
+        if c == "\r" and i + 1 < text.size() and text.substr(i + 1, 1) == "\n":
+            i = i + 1
+            continue
+        if c == "\n" and i + 1 < text.size() and (text.substr(i + 1, 1) == " " or text.substr(i + 1, 1) == "\t"):
+            i = i + 1
+            continue
+        r = r + c
+        i = i + 1
+    return r
+
+func email_split_lines(str(s)) -> array[str]:
+    array[str] r
+    int start = 0
+    for (int i = 0; i < s.size(); i++):
+        if s.substr(i, 1) == "\n":
+            r.push_back(s.substr(start, i - start))
+            start = i + 1
+    r.push_back(s.substr(start, s.size() - start))
+    return r
+
+` [name, value] pairs from header lines, with continuations unfolded.
+func email_header_items(array[str](lines)) -> array[array[str]]:
+    str joined = ""
+    for (int i = 0; i < lines.size(); i++):
+        if i > 0:
+            joined = joined + "\n"
+        joined = joined + lines[i]
+    array[array[str]] r
+    for line in email_split_lines(email_unfold(joined)):
+        array[str] p = email_parse_header(line)
+        if p.size() == 2:
+            r.push_back(p)
+    return r
+
+` First value for a header name (case-insensitive), or "".
+func email_header_value(array[str](lines), str(name)) -> str:
+    str want = email_lower(name)
+    for p in email_header_items(lines):
+        if email_lower(p[0]) == want:
+            return p[1]
+    return ""

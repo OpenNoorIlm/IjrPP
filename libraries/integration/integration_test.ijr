@@ -12,9 +12,11 @@ import ijr::bisect
 import ijr::calendar
 import ijr::cmath
 import ijr::cmd
+import ijr::codecs
 import ijr::collections
 import ijr::colorsys
 import ijr::configparser
+import ijr::contextlib
 import ijr::copy
 import ijr::csv
 import ijr::datetime
@@ -29,6 +31,7 @@ import ijr::fractions
 import ijr::functools
 import ijr::getopt
 import ijr::gettext
+import ijr::glob
 import ijr::graphlib
 import ijr::hashlib
 import ijr::heapq
@@ -39,6 +42,7 @@ import ijr::ipaddress
 import ijr::itertools
 import ijr::json
 import ijr::keyword
+import ijr::locale
 import ijr::logging
 import ijr::math
 import ijr::mimetypes
@@ -53,6 +57,7 @@ import ijr::pickletools
 import ijr::plistlib
 import ijr::posixpath
 import ijr::pprint
+import ijr::pstats
 import ijr::queue
 import ijr::quopri
 import ijr::random
@@ -60,12 +65,16 @@ import ijr::re
 import ijr::reprlib
 import ijr::sched
 import ijr::shlex
+import ijr::shutil
+import ijr::sre
 import ijr::stat
 import ijr::statistics
 import ijr::str
 import ijr::string
 import ijr::struct
+import ijr::tabnanny
 import ijr::tarfile
+import ijr::templatelib
 import ijr::textwrap
 import ijr::timeit
 import ijr::token
@@ -283,5 +292,31 @@ func main() -> int:
     ` zipfile
     if zip_ZIP_STORED() != 0: return 80
 
+    ` glob
+    if not glob_match("a.ijr", "*.ijr"): return 81
+    ` tabnanny
+    TabnannyWhitespace tws
+    tws.setup("    ")
+    if tws.indent_level(8) != 4: return 82
+    ` codecs
+    if codecs_lookup("UTF-8") != "utf_8": return 83
+    ` locale
+    LocaleConv lcv
+    lcv.thousands_sep = ","
+    lcv.grouping = [3]
+    if locale_localize("1234", lcv, true, false) != "1,234": return 84
+    ` templatelib
+    TemplatelibConvertResult tcr = templatelib_convert(7, "s")
+    if tcr.value != "7": return 85
+    ` pstats
+    if pstats_f8(1.5) != "   1.500": return 86
+    ` sre
+    SrePattern srp = sre_parse("a+")
+    if not srp.ok: return 87
+    ` shutil
+    if shutil_find_archive("zip") < 0: return 88
+    ` contextlib
+    ContextlibContext clc = contextlib_nullcontext("v")
+    if clc.enter() != "v": return 89
     printl("integration ok")
     return 0

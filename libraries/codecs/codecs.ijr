@@ -237,3 +237,286 @@ func codecs_decode(str(raw), str(encoding)) -> CodecsResult:
     if name == "hex_codec":
         return codecs_hex_decode(raw)
     return codecs_err("decoder not ported: " + name)
+
+` ---------------------------------------------------------------------------
+` Punycode (RFC 3492), from Python's encodings.punycode.  Inputs are Unicode
+` code points; the high-level helpers convert to/from Ijr++'s UTF-8 bytes.
+` int is 32-bit, so very long inputs can overflow the delta arithmetic.
+
+` Decode UTF-8 bytes to code points (invalid bytes pass through as values).
+func codecs_utf8_codepoints(str(s)) -> array[int]:
+    array[int] r
+    int i = 0
+    while i < s.size():
+        int c = s[i] & 255
+        int n = codecs_utf8_seqlen(c)
+        if n == 0 or i + n > s.size():
+            r.push_back(c)
+            i = i + 1
+            continue
+        int cp = c
+        if n > 1:
+            cp = c & (255 >> (n + 1))
+            for (int k = 1; k < n; k++):
+                cp = (cp << 6) | (s[i + k] & 255)
+        r.push_back(cp)
+        i = i + n
+    return r
+
+func codecs_codepoints_utf8(array[int](cps)) -> str:
+    str r
+    for cp in cps:
+        if cp < 128:
+            r.push_back(cp)
+        else if cp < 2048:
+            r.push_back(192 | (cp >> 6))
+            r.push_back(128 | (cp & 63))
+        else if cp < 65536:
+            r.push_back(224 | (cp >> 12))
+            r.push_back(128 | ((cp >> 6) & 63))
+            r.push_back(128 | (cp & 63))
+        else:
+            r.push_back(240 | (cp >> 18))
+            r.push_back(128 | ((cp >> 12) & 63))
+            r.push_back(128 | ((cp >> 6) & 63))
+            r.push_back(128 | (cp & 63))
+    return r
+
+class PunySegregated():
+    Public array[int] base
+    Public array[int] extended
+
+` 3.1 Basic code point segregation (extended is sorted and unique).
+func puny_segregate(array[int](cps)) -> PunySegregated:
+    PunySegregated r
+    for c in cps:
+        if c < 128:
+            r.base.push_back(c)
+        else:
+            bool seen = false
+            for e in r.extended:
+                if e == c:
+                    seen = true
+            if not seen:
+                r.extended.push_back(c)
+    for (int p = 1; p < r.extended.size(); p++):
+        int cur = r.extended[p]
+        int q = p - 1
+        while q >= 0 and r.extended[q] > cur:
+            r.extended[q + 1] = r.extended[q]
+            q = q - 1
+        r.extended[q + 1] = cur
+    return r
+
+func puny_selective_len(array[int](cps), int(mx)) -> int:
+    int res = 0
+    for c in cps:
+        if c < mx:
+            res = res + 1
+    return res
+
+` [index, pos], or [-1, -1].
+func puny_selective_find(array[int](cps), int(ch), int(index), int(pos)) -> array[int]:
+    int l = cps.size()
+    while true:
+        pos = pos + 1
+        if pos == l:
+            array[int] none = [-1, -1]
+            return none
+        int c = cps[pos]
+        if c == ch:
+            array[int] hit = [index + 1, pos]
+            return hit
+        else if c < ch:
+            index = index + 1
+    array[int] none2 = [-1, -1]
+    return none2
+
+` 3.2 Insertion unsort coding.
+func puny_insertion_unsort(array[int](cps), array[int](extended)) -> array[int]:
+    int oldchar = 128
+    array[int] result
+    int oldindex = -1
+    for c in extended:
+        int index = -1
+        int pos = -1
+        int ch = c
+        int curlen = puny_selective_len(cps, ch)
+        int delta = (curlen + 1) * (ch - oldchar)
+        while true:
+            array[int] hit = puny_selective_find(cps, ch, index, pos)
+            index = hit[0]
+            pos = hit[1]
+            if index == -1:
+                break
+            delta = delta + index - oldindex
+            result.push_back(delta - 1)
+            oldindex = index
+            delta = 0
+        oldchar = ch
+    return result
+
+func puny_T(int(j), int(bias)) -> int:
+    int res = 36 * (j + 1) - bias
+    if res < 1:
+        return 1
+    if res > 26:
+        return 26
+    return res
+
+func puny_digits() -> str:
+    return "abcdefghijklmnopqrstuvwxyz0123456789"
+
+` 3.3 Generalized variable-length integers.
+func puny_generate_generalized_integer(int(num), int(bias)) -> str:
+    str result = ""
+    str digits = puny_digits()
+    int j = 0
+    while true:
+        int t = puny_T(j, bias)
+        if num < t:
+            result = result + digits.substr(num, 1)
+            return result
+        result = result + digits.substr(t + ((num - t) % (36 - t)), 1)
+        num = (num - t) / (36 - t)
+        j = j + 1
+    return result
+
+func puny_adapt(int(delta), bool(first), int(numchars)) -> int:
+    if first:
+        delta = delta / 700
+    else:
+        delta = delta / 2
+    delta = delta + delta / numchars
+    int divisions = 0
+    while delta > 455:
+        delta = delta / 35
+        divisions = divisions + 36
+    return divisions + (36 * delta / (delta + 38))
+
+` 3.4 Bias adaptation.
+func puny_generate_integers(int(baselen), array[int](deltas)) -> str:
+    str result = ""
+    int bias = 72
+    for (int points = 0; points < deltas.size(); points++):
+        result = result + puny_generate_generalized_integer(deltas[points], bias)
+        bias = puny_adapt(deltas[points], points == 0, baselen + points + 1)
+    return result
+
+func punycode_encode(array[int](cps)) -> str:
+    PunySegregated seg = puny_segregate(cps)
+    array[int] deltas = puny_insertion_unsort(cps, seg.extended)
+    str extended = puny_generate_integers(seg.base.size(), deltas)
+    str base = ""
+    for c in seg.base:
+        base.push_back(c)
+    if seg.base.size() > 0:
+        return base + "-" + extended
+    return extended
+
+class PunyDecoded():
+    Public bool ok = true
+    Public array[int] cps
+    Public str error = ""
+
+` [next position, value]; value -1 means a decode error.
+func puny_decode_generalized_number(str(extended), int(extpos), int(bias)) -> array[int]:
+    int result = 0
+    int w = 1
+    int j = 0
+    while true:
+        if extpos >= extended.size():
+            array[int] bad = [extpos + 1, -1]
+            return bad
+        int ch = extended[extpos] & 255
+        extpos = extpos + 1
+        int digit = 0
+        if ch >= 65 and ch <= 90:
+            digit = ch - 65
+        else if ch >= 48 and ch <= 57:
+            digit = ch - 22
+        else:
+            array[int] bad2 = [extpos, -1]
+            return bad2
+        int t = puny_T(j, bias)
+        result = result + digit * w
+        if digit < t:
+            array[int] good = [extpos, result]
+            return good
+        w = w * (36 - t)
+        j = j + 1
+    array[int] bad3 = [extpos, -1]
+    return bad3
+
+` 3.2 Insertion sort coding.
+func puny_insertion_sort(array[int](base_in), str(extended)) -> PunyDecoded:
+    PunyDecoded res
+    array[int] base = base_in
+    int ch = 128
+    int pos = -1
+    int bias = 72
+    int extpos = 0
+    while extpos < extended.size():
+        array[int] num = puny_decode_generalized_number(extended, extpos, bias)
+        int newpos = num[0]
+        int delta = num[1]
+        if delta < 0:
+            res.ok = false
+            res.error = "invalid punycode digit"
+            res.cps = base
+            return res
+        pos = pos + delta + 1
+        ch = ch + pos / (base.size() + 1)
+        if ch > 1114111:
+            res.ok = false
+            res.error = "invalid character"
+            ch = 63
+        pos = pos % (base.size() + 1)
+        array[int] nb
+        for (int i = 0; i < base.size(); i++):
+            if i == pos:
+                nb.push_back(ch)
+            nb.push_back(base[i])
+        if pos == base.size():
+            nb.push_back(ch)
+        base = nb
+        bias = puny_adapt(delta, extpos == 0, base.size())
+        extpos = newpos
+    res.cps = base
+    return res
+
+func puny_upper(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i] & 255
+        if c >= 97 and c <= 122:
+            c = c - 32
+        r.push_back(c)
+    return r
+
+func punycode_decode(str(text)) -> PunyDecoded:
+    int dash = -1
+    for (int i = 0; i < text.size(); i++):
+        if text.substr(i, 1) == "-":
+            dash = i
+    str base = ""
+    str extended = ""
+    if dash < 0:
+        extended = puny_upper(text)
+    else:
+        base = text.substr(0, dash)
+        extended = puny_upper(text.substr(dash + 1, text.size() - dash - 1))
+    array[int] cps
+    for (int i = 0; i < base.size(); i++):
+        cps.push_back(base[i] & 255)
+    return puny_insertion_sort(cps, extended)
+
+` High-level helpers over Ijr++ UTF-8 strings.
+func codecs_punycode_encode(str(text)) -> str:
+    return punycode_encode(codecs_utf8_codepoints(text))
+
+func codecs_punycode_decode(str(text)) -> CodecsResult:
+    PunyDecoded d = punycode_decode(text)
+    if not d.ok:
+        return codecs_err(d.error)
+    return codecs_ok(codecs_codepoints_utf8(d.cps))

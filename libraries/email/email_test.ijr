@@ -26,4 +26,12 @@ func main() -> int:
 
     array[str] only = email_addresses("A <a@x>, b@y, C <c@z>")
     if only.size() != 3 or only[1] != "b@y": return 14
+    array[str] hdr = ["Subject: hello", "X-Long: one", " two", "From: A <a@b.c>"]
+    if email_header_value(hdr, "subject") != "hello": return 15
+    if email_header_value(hdr, "X-LONG") != "one two": return 16
+    if email_header_value(hdr, "missing") != "": return 17
+    array[array[str]] items = email_header_items(hdr)
+    if items.size() != 3: return 18
+    if items[0][0] != "Subject": return 19
+    if email_parse_header("no colon").size() != 0: return 20
     return 0

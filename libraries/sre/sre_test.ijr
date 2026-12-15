@@ -1,0 +1,103 @@
+import ijr::sre
+
+func main() -> int:
+    SrePattern p = sre_parse("a(b|c)*\\d")
+    if not p.ok: return 1
+    SreNode root = p.node(p.root)
+    if root.op != Sre::SEQ: return 2
+    if root.children.size() != 3: return 3
+    if p.node(root.children[0]).op != Sre::LITERAL: return 4
+    if p.node(root.children[0]).arg != 97: return 5
+    if p.node(root.children[1]).op != Sre::MAX_REPEAT: return 6
+    if p.node(root.children[1]).arg != 0: return 7
+    if p.node(root.children[1]).arg2 != Sre::MAXREPEAT: return 8
+    int sub = p.node(root.children[1]).children[0]
+    if p.node(sub).op != Sre::SUBPATTERN: return 9
+    if p.node(sub).arg != 1: return 10
+    int br = p.node(sub).children[0]
+    if p.node(br).op != Sre::BRANCH: return 11
+    if p.node(br).children.size() != 2: return 12
+    if p.node(root.children[2]).op != Sre::CATEGORY: return 13
+    if p.node(root.children[2]).arg != Sre::CATEGORY_DIGIT: return 14
+
+    SrePattern cls = sre_parse("[a-z0-9_]+")
+    if not cls.ok: return 15
+    SreNode croot = cls.node(cls.root)
+    if croot.children.size() != 1: return 16
+    SreNode rep = cls.node(croot.children[0])
+    if rep.op != Sre::MAX_REPEAT or rep.arg != 1: return 17
+    SreNode inode = cls.node(rep.children[0])
+    if inode.op != Sre::IN: return 18
+    if inode.arg != 0: return 19
+    if inode.children.size() != 3: return 20
+    if cls.node(inode.children[0]).op != Sre::RANGE: return 21
+    if cls.node(inode.children[0]).arg != 97: return 22
+    if cls.node(inode.children[0]).arg2 != 122: return 23
+
+    SrePattern neg = sre_parse("[^abc]")
+    SreNode nroot = neg.node(neg.root)
+    SreNode nin = neg.node(nroot.children[0])
+    if nin.arg != 1: return 24
+
+    SrePattern named = sre_parse("(?P<name>x)")
+    if not named.ok: return 25
+    if named.group_names.size() != 1 or named.group_names[0] != "name": return 26
+    SreNode nroot2 = named.node(named.root)
+    if named.node(nroot2.children[0]).op != Sre::SUBPATTERN: return 27
+    if named.node(nroot2.children[0]).arg != 1: return 28
+
+    SrePattern lazy = sre_parse("a{2,4}?")
+    SreNode lroot = lazy.node(lazy.root)
+    SreNode lrep = lazy.node(lroot.children[0])
+    if lrep.op != Sre::MIN_REPEAT: return 29
+    if lrep.arg != 2 or lrep.arg2 != 4: return 30
+
+    SrePattern anchors = sre_parse("^a$\\A\\Z\\b\\B")
+    SreNode aroot = anchors.node(anchors.root)
+    if aroot.children.size() != 7: return 31
+    if anchors.node(aroot.children[0]).arg != Sre::AT_BEGINNING: return 32
+    if anchors.node(aroot.children[2]).arg != Sre::AT_END: return 33
+    if anchors.node(aroot.children[3]).arg != Sre::AT_BEGINNING_STRING: return 34
+    if anchors.node(aroot.children[4]).arg != Sre::AT_END_STRING: return 35
+    if anchors.node(aroot.children[5]).arg != Sre::AT_BOUNDARY: return 36
+    if anchors.node(aroot.children[6]).arg != Sre::AT_NON_BOUNDARY: return 37
+
+    SrePattern nc = sre_parse("(?:ab)")
+    SreNode ncroot = nc.node(nc.root)
+    if nc.node(ncroot.children[0]).op != Sre::SUBPATTERN: return 38
+    if nc.node(ncroot.children[0]).arg != 0: return 39
+
+    SrePattern alt = sre_parse("a|b")
+    SreNode altroot = alt.node(alt.root)
+    if altroot.op != Sre::BRANCH or altroot.children.size() != 2: return 40
+
+    if sre_parse("(").ok: return 41
+    if sre_parse("a)").ok: return 42
+    if sre_parse("[abc").ok: return 43
+    if sre_parse("*a").ok: return 44
+
+    SrePattern hex = sre_parse("\\x41")
+    if hex.node(hex.root).children[0] < 0: return 45
+    SreNode hroot = hex.node(hex.root)
+    if hex.node(hroot.children[0]).op != Sre::LITERAL: return 46
+    if hex.node(hroot.children[0]).arg != 65: return 47
+
+    SrePattern back = sre_parse("(a)\\1")
+    SreNode broot = back.node(back.root)
+    if back.node(broot.children[1]).op != Sre::GROUPREF: return 48
+    if back.node(broot.children[1]).arg != 1: return 49
+
+    SrePattern look = sre_parse("(?=a)(?!b)")
+    SreNode lkroot = look.node(look.root)
+    if look.node(lkroot.children[0]).op != Sre::ASSERT: return 50
+    if look.node(lkroot.children[1]).op != Sre::ASSERT_NOT: return 51
+
+    SrePattern nl = sre_parse("\\n")
+    SreNode nlroot = nl.node(nl.root)
+    if nl.node(nlroot.children[0]).arg != 10: return 52
+
+    if sre_opname(Sre::BRANCH) != "BRANCH": return 53
+    if sre_category_name(Sre::CATEGORY_WORD) != "CATEGORY_WORD": return 54
+    if sre_anchor_name(Sre::AT_END) != "AT_END": return 55
+    printl("sre ok")
+    return 0

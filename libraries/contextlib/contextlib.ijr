@@ -1,0 +1,106 @@
+` ijr::contextlib - the callback/context stack from Python 3.14's contextlib
+` (ExitStack-like), without the exception and generator machinery: Ijr++ has
+` no `with` protocol and no generators, so enter/exit are explicit methods and
+` exit callbacks run LIFO.  contextmanager, suppress, redirect_stdout and the
+` async helpers are not ported.
+` Names carry a Contextlib prefix because imported modules share a namespace.
+
+` A closable resource (the `closing` helper's target).
+class ContextlibCloser():
+    Public str name = ""
+    Public bool closed = false
+
+    Public func close(child: self) -> nothing:
+        self.closed = true
+
+` A context with a string enter value.
+class ContextlibContext():
+    Public str name = ""
+    Public str value = ""
+    Public bool entered = false
+    Public bool exited = false
+
+    Public func enter(child: self) -> str:
+        self.entered = true
+        return self.value
+
+    Public func exit(child: self) -> nothing:
+        self.exited = true
+
+class ContextlibEntry():
+    Public int kind = 0   ` 0 = callback, 1 = closer, 2 = context
+    Public int index = 0
+
+class ContextlibExitStack():
+    Public array[ContextlibEntry] entries
+    Public array[func() -> nothing] callbacks
+    Public array[str] callback_names
+    Public array[ContextlibCloser] closers
+    Public array[ContextlibContext] contexts
+
+    Public func count(child: self) -> int:
+        return self.entries.size()
+
+    ` Register a callback, run on close.
+    Public func callback(child: self, func() -> nothing(cb), str(name = "")) -> nothing:
+        self.callbacks.push_back(cb)
+        self.callback_names.push_back(name)
+        ContextlibEntry e
+        e.kind = 0
+        e.index = self.callbacks.size() - 1
+        self.entries.push_back(e)
+
+    ` Register a closer, closed on close.
+    Public func push(child: self, ContextlibCloser(c)) -> nothing:
+        self.closers.push_back(c)
+        ContextlibEntry e
+        e.kind = 1
+        e.index = self.closers.size() - 1
+        self.entries.push_back(e)
+
+    ` Enter a context and return its value; it is exited on close.
+    Public func enter_context(child: self, ContextlibContext(c)) -> str:
+        str v = c.enter()
+        self.contexts.push_back(c)
+        ContextlibEntry e
+        e.kind = 2
+        e.index = self.contexts.size() - 1
+        self.entries.push_back(e)
+        return v
+
+    ` Detach everything into a new stack (the original becomes empty).
+    Public func pop_all(child: self) -> ContextlibExitStack:
+        ContextlibExitStack fresh
+        fresh.entries = self.entries
+        fresh.callbacks = self.callbacks
+        fresh.callback_names = self.callback_names
+        fresh.closers = self.closers
+        fresh.contexts = self.contexts
+        self.entries.resize(0)
+        self.callbacks.resize(0)
+        self.callback_names.resize(0)
+        self.closers.resize(0)
+        self.contexts.resize(0)
+        return fresh
+
+    ` Run every exit in reverse registration order.
+    Public func close(child: self) -> nothing:
+        for (int i = self.entries.size() - 1; i >= 0; i--):
+            ContextlibEntry e = self.entries[i]
+            if e.kind == 0:
+                self.callbacks[e.index]()
+            else if e.kind == 1:
+                ContextlibCloser c = self.closers[e.index]
+                c.close()
+                self.closers[e.index] = c
+            else:
+                ContextlibContext c = self.contexts[e.index]
+                c.exit()
+                self.contexts[e.index] = c
+        self.entries.resize(0)
+
+` contextlib.nullcontext for a string value.
+func contextlib_nullcontext(str(value)) -> ContextlibContext:
+    ContextlibContext c
+    c.value = value
+    return c

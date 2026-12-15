@@ -36,5 +36,18 @@ func main() -> int:
     if not r.ok or r.text != eacute: return 23
     r = codecs_decode(eacute, "latin-1")
     if not r.ok or r.text.size() != 2: return 24
+    array[int] cps = codecs_utf8_codepoints(codecs_bytes([98, 195, 188, 99, 104, 101, 114]))
+    if cps.size() != 6 or cps[1] != 252: return 26
+    str bucher = codecs_codepoints_utf8(cps)
+    if bucher != codecs_bytes([98, 195, 188, 99, 104, 101, 114]): return 27
+    str pe = codecs_punycode_encode(bucher)
+    if pe != "bcher-kva": return 28
+    CodecsResult pd = codecs_punycode_decode(pe)
+    if not pd.ok: return 29
+    if pd.text != bucher: return 30
+    if codecs_punycode_encode("abc") != "abc-": return 31
+    CodecsResult pd2 = codecs_punycode_decode("maana-pta")
+    if not pd2.ok: return 32
+    if pd2.text != codecs_codepoints_utf8([109, 97, 241, 97, 110, 97]): return 33
     printl("codecs ok")
     return 0

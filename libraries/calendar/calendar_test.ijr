@@ -16,5 +16,16 @@ func main() -> int:
     if month_abbr(12) != "Dec": return 12
     str grid = month(2026, 12)
     if grid.find("December 2026") == -1: return 13
+    array[array[int]] weeks = calendar_monthcalendar(2026, 12)
+    if weeks.size() != 5: return 14
+    if weeks[0][0] != 0: return 15
+    if weeks[0][1] != 1: return 16
+    if weeks[0][6] != 6: return 17
+    str fm = calendar_formatmonth(2026, 12, 2, 1)
+    if fm.find("December 2026") == -1: return 18
+    if fm.find("Mo Tu We Th Fr Sa Su") == -1: return 19
+    if calendar_formatday(0, 2) != "  ": return 20
+    if calendar_formatday(7, 2) != " 7": return 21
+    if calendar_center("x", 3) != " x ": return 22
     printl("calendar ok")
     return 0

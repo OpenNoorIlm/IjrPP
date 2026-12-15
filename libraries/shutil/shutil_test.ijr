@@ -1,0 +1,31 @@
+import ijr::shutil
+
+func main() -> int:
+    array[ShutilArchiveFormat] af = shutil_get_archive_formats()
+    if af.size() < 5: return 1
+    for (int i = 1; i < af.size(); i++):
+        if af[i - 1].name > af[i].name: return 2
+    if shutil_find_archive("zip") < 0: return 3
+    array[array[str]] extra = [["compress", "gzip"]]
+    ShutilResult r = shutil_register_archive_format("custom", extra, "custom archive")
+    if not r.ok: return 4
+    if shutil_find_archive("custom") < 0: return 5
+    if not shutil_unregister_archive_format("custom"): return 6
+    if shutil_find_archive("custom") >= 0: return 7
+    if shutil_unregister_archive_format("custom"): return 8
+    array[array[str]] bad = [["only"]]
+    r = shutil_register_archive_format("bad", bad, "bad")
+    if r.ok: return 9
+    array[array[str]] noargs
+    if not shutil_register_unpack_format("foo", [".foo"], noargs, "foo format").ok: return 10
+    if shutil_extension_owner(".foo") != "foo": return 11
+    r = shutil_register_unpack_format("foo2", [".foo"], noargs, "again")
+    if r.ok: return 12
+    if not shutil_unregister_unpack_format("foo"): return 13
+    if shutil_extension_owner(".foo") != "": return 14
+    array[ShutilUnpackFormat] uf = shutil_get_unpack_formats()
+    if uf.size() < 5: return 15
+    for (int i = 1; i < uf.size(); i++):
+        if uf[i - 1].name > uf[i].name: return 16
+    printl("shutil ok")
+    return 0

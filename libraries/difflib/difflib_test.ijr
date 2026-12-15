@@ -77,4 +77,24 @@ func main() -> int:
     array[str] lines = difflib_splitlines("a\nb\r\nc")
     if lines.size() != 3 or lines[1] != "b": return 24
     if difflib_joinlines(["x", "y"]) != "x\ny": return 25
+    array[str] xa = ["a", "b", "c", "d", "e", "f", "g"]
+    array[str] xb = ["a", "b", "C", "d", "e", "f", "G"]
+    array[str] xd = difflib_context_diff(xa, xb, "old", "new", 1)
+    if xd.size() < 8: return 26
+    if xd[0] != "*** old": return 27
+    if xd[1] != "--- new": return 28
+    if xd[3] != "*** 2,4 ****": return 29
+    if xd[7] != "--- 2,4 ----": return 30
+    if xd[5] != "! c": return 31
+    DifflibSeqMatcher xsm
+    xsm.set_seqs(xa, xb)
+    array[array[DifflibOp]] xgs = difflib_get_grouped_opcodes(xsm, 1)
+    if xgs.size() < 2: return 32
+    array[str] nd2 = difflib_ndiff(["a", "b"], ["a", "c"])
+    array[str] rr1 = difflib_restore(nd2, 1)
+    if rr1.size() != 2 or rr1[0] != "a" or rr1[1] != "b": return 33
+    array[str] rr2 = difflib_restore(nd2, 2)
+    if rr2.size() != 2 or rr2[1] != "c": return 34
+    if difflib_restore(nd2, 0).size() != 0: return 35
+
     return 0
