@@ -20,6 +20,11 @@
 `   Responses can be chunked: mark one with web_chunked(resp) and the server
 `   frames the body with Transfer-Encoding: chunked (web_chunk / web_chunk_end
 `   are the raw writer pieces).
+`   App conveniences: web_parse_cookies / web_cookie read Cookie headers and
+`   web_set_cookie(_opts) writes Set-Cookie with attributes; web_session*
+`   carries name/value pairs in one HMAC-SHA1 signed cookie; web_multipart_*
+`   parses multipart/form-data (including file uploads); web_render expands
+`   {{name}} (escaped), {{{name}}} (raw) and {% for x in list %} templates.
 `   WebSocket (RFC 6455): web_ws_route(router, path, handler) registers an
 `   upgrade route; the server answers the handshake (Sec-WebSocket-Accept =
 `   base64(SHA-1(key + GUID)), computed locally) and calls
@@ -125,9 +130,8 @@
 `     Sec-WebSocket-Protocol, and there is no client-side helper.
 `   - TLS policy extras (SNI certificate selection, cipher/OCSP config):
 `     OpenSSL defaults plus a single certificate and an optional client CA.
-`   - higher-level framework pieces (cookies, sessions, templates,
-`     multipart forms, static files): web_app.ijr shows static files built
-`     on the API.
+`   - static-file serving: web_app.ijr shows it built on the API (cookies,
+`     sessions, multipart forms and templates are provided by the library).
 
 ` The C headers are `include`d rather than `import c::... <h>`: a library's
 ` C imports are not re-emitted when another program imports it, while
@@ -1478,6 +1482,505 @@ func web_ws_serve(ref Router(router), int(fd), HttpRequest(req), ref str(pending
     if ws.open:
         web_ws_close(&ws, 1000)
     return true
+
+` ---- application conveniences: cookies, sessions, multipart, templates ----
+
+` One cookie pair: parsed from a Cookie request header or the value of a
+` Set-Cookie header.
+class Cookie():
+    Public str name = ""
+    Public str value = ""
+
+` Attributes for a Set-Cookie header. max_age < 0 and empty expires are
+` omitted; same_site "" omits the attribute.
+class CookieOptions():
+    Public str path = "/"
+    Public str domain = ""
+    Public int max_age = -1
+    Public str expires = ""
+    Public bool secure = false
+    Public bool http_only = true
+    Public str same_site = "Lax"
+
+` Parse every Cookie request header ("a=1; b=2") into name/value pairs.
+` Surrounding quotes are stripped from the value.
+func web_parse_cookies(HttpRequest(req)) -> array[Cookie]:
+    array[Cookie] jar
+    for (int h = 0; h < req.header_names.size(); h++):
+        if web_lower(req.header_names[h]) != "cookie": continue
+        array[str] pieces = web_split(req.header_values[h], ";")
+        for (int i = 0; i < pieces.size(); i++):
+            str p = web_trim(pieces[i])
+            if p.size() == 0: continue
+            Cookie ck
+            int eq = web_find(p, "=")
+            if eq < 0:
+                ck.name = p
+            else:
+                ck.name = web_trim(p.substr(0, eq))
+                ck.value = web_trim(p.substr(eq + 1, p.size() - eq - 1))
+            if ck.value.size() >= 2 and ck.value.substr(0, 1) == "\"" and ck.value.substr(ck.value.size() - 1, 1) == "\"":
+                ck.value = ck.value.substr(1, ck.value.size() - 2)
+            if ck.name.size() > 0: jar.push_back(ck)
+    return jar
+
+` Value of the first cookie called name, or "".
+func web_cookie(HttpRequest(req), str(name)) -> str:
+    array[Cookie] jars = web_parse_cookies(req)
+    for (int i = 0; i < jars.size(); i++):
+        if jars[i].name == name: return jars[i].value
+    return ""
+
+` Append a header: Set-Cookie may repeat where web_header_set would replace.
+func web_header_add(ref HttpResponse(r), str(name), str(value)) -> nothing:
+    r.header_names.push_back(name)
+    r.header_values.push_back(value)
+
+` Percent-encode a cookie value (spaces, ';', ',', '=' and friends).
+func web_cookie_encode(str(s)) -> str:
+    return web_url_encode(s)
+
+` Decode a percent-encoded cookie value ('+' stays a plus).
+func web_cookie_decode(str(s)) -> str:
+    return web_url_decode(s)
+
+` Serialize one Set-Cookie value with attributes.
+func web_cookie_header(str(name), str(value), CookieOptions(opts)) -> str:
+    str h = name + "=" + value
+    if opts.path.size() > 0: h = h + "; Path=" + opts.path
+    if opts.domain.size() > 0: h = h + "; Domain=" + opts.domain
+    if opts.max_age >= 0: h = h + "; Max-Age=" + str(opts.max_age)
+    if opts.expires.size() > 0: h = h + "; Expires=" + opts.expires
+    if opts.secure: h = h + "; Secure"
+    if opts.http_only: h = h + "; HttpOnly"
+    if opts.same_site.size() > 0: h = h + "; SameSite=" + opts.same_site
+    return h
+
+` Add a Set-Cookie header with defaults (Path=/, HttpOnly, SameSite=Lax).
+func web_set_cookie(ref HttpResponse(r), str(name), str(value)) -> nothing:
+    CookieOptions opts
+    web_header_add(r, "Set-Cookie", web_cookie_header(name, value, opts))
+
+` Add a Set-Cookie header with explicit options.
+func web_set_cookie_opts(ref HttpResponse(r), str(name), str(value), CookieOptions(opts)) -> nothing:
+    web_header_add(r, "Set-Cookie", web_cookie_header(name, value, opts))
+
+` Expire a cookie (Max-Age=0 plus a past Expires for old clients).
+func web_delete_cookie(ref HttpResponse(r), str(name)) -> nothing:
+    CookieOptions opts
+    opts.max_age = 0
+    opts.expires = "Thu, 01 Jan 1970 00:00:00 GMT"
+    web_header_add(r, "Set-Cookie", web_cookie_header(name, "", opts))
+
+` A signed-cookie session: name/value pairs carried in one cookie whose
+` HMAC-SHA1 signature makes it tamper evident (stateless, no server store).
+` present: the cookie was sent; valid: its signature verified.
+class Session():
+    Public bool present = false
+    Public bool valid = false
+    Public str cookie_name = "session"
+    Public array[str] names
+    Public array[str] values
+
+` Constant-time string comparison (equal length, OR of the byte deltas).
+func web_constant_eq(str(a), str(b)) -> bool:
+    if a.size() != b.size(): return false
+    int diff = 0
+    for (int i = 0; i < a.size(); i++):
+        diff = diff | (web_byte_at(a, i) ^ web_byte_at(b, i))
+    return diff == 0
+
+` XOR every byte of s with b (the HMAC key padding).
+func web_xor_byte(str(s), int(b)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        r = r + web_byte_str(web_byte_at(s, i) ^ b)
+    return r
+
+` HMAC-SHA1(secret, msg) as 20 raw bytes (RFC 2104, block size 64).
+func web_hmac_sha1(str(secret), str(msg)) -> str:
+    str key = secret
+    if key.size() > 64: key = web_sha1(key)
+    while key.size() < 64: key = key + web_byte_str(0)
+    str inner = web_xor_byte(key, 54) + msg
+    str outer = web_xor_byte(key, 92) + web_sha1(inner)
+    return web_sha1(outer)
+
+` URL-safe base64 without padding (cookie-safe).
+func web_base64url(str(raw)) -> str:
+    str b = web_base64_encode(raw)
+    b = web_replace(b, "+", "-")
+    b = web_replace(b, "/", "_")
+    while b.size() > 0 and b.substr(b.size() - 1, 1) == "=":
+        b = b.substr(0, b.size() - 1)
+    return b
+
+` Session cookie value: base64url(HMAC) "." url-encoded payload.
+func web_session_value(Session(sess), str(secret)) -> str:
+    str payload = ""
+    for (int i = 0; i < sess.names.size(); i++):
+        if i > 0: payload = payload + "&"
+        payload = payload + web_url_encode(sess.names[i]) + "=" + web_url_encode(sess.values[i])
+    return web_base64url(web_hmac_sha1(secret, payload)) + "." + payload
+
+` Read and verify a session cookie (name defaults to "session").
+func web_session(HttpRequest(req), str(secret), str(cookie_name = "session")) -> Session:
+    Session sess
+    sess.cookie_name = cookie_name
+    str raw = web_cookie(req, cookie_name)
+    if raw.size() == 0: return sess
+    sess.present = true
+    int dot = web_find(raw, ".")
+    if dot <= 0: return sess
+    str sig = raw.substr(0, dot)
+    str payload = raw.substr(dot + 1, raw.size() - dot - 1)
+    if not web_constant_eq(sig, web_base64url(web_hmac_sha1(secret, payload))): return sess
+    sess.valid = true
+    array[str] pairs = web_split(payload, "&")
+    for (int i = 0; i < pairs.size(); i++):
+        if pairs[i].size() == 0: continue
+        int eq = web_find(pairs[i], "=")
+        if eq < 0:
+            sess.names.push_back(web_url_decode(pairs[i]))
+            sess.values.push_back("")
+        else:
+            sess.names.push_back(web_url_decode(pairs[i].substr(0, eq)))
+            sess.values.push_back(web_url_decode(pairs[i].substr(eq + 1, pairs[i].size() - eq - 1)))
+    return sess
+
+` Session value for name, or "".
+func web_session_get(Session(sess), str(name)) -> str:
+    for (int i = 0; i < sess.names.size(); i++):
+        if sess.names[i] == name: return sess.values[i]
+    return ""
+
+` Set (replace or append) a session value.
+func web_session_set(ref Session(sess), str(name), str(value)) -> nothing:
+    for (int i = 0; i < sess.names.size(); i++):
+        if sess.names[i] == name:
+            sess.values[i] = value
+            return
+    sess.names.push_back(name)
+    sess.values.push_back(value)
+
+` Remove a session value.
+func web_session_remove(ref Session(sess), str(name)) -> nothing:
+    array[str] nn
+    array[str] nv
+    for (int i = 0; i < sess.names.size(); i++):
+        if sess.names[i] == name: continue
+        nn.push_back(sess.names[i])
+        nv.push_back(sess.values[i])
+    sess.names = nn
+    sess.values = nv
+
+` Drop every session value.
+func web_session_clear(ref Session(sess)) -> nothing:
+    array[str] empty
+    sess.names = empty
+    sess.values = empty
+
+` Add the signed session cookie to a response (default options; use
+` web_session_cookie_opts for Max-Age and friends).
+func web_session_cookie(ref HttpResponse(r), Session(sess), str(secret)) -> nothing:
+    CookieOptions opts
+    web_header_add(r, "Set-Cookie", web_cookie_header(sess.cookie_name, web_session_value(sess, secret), opts))
+
+` Add the signed session cookie with explicit options.
+func web_session_cookie_opts(ref HttpResponse(r), Session(sess), str(secret), CookieOptions(opts)) -> nothing:
+    web_header_add(r, "Set-Cookie", web_cookie_header(sess.cookie_name, web_session_value(sess, secret), opts))
+
+` One part of a multipart/form-data body: the form field name, the uploaded
+` file name (both from Content-Disposition), the part's Content-Type, its
+` headers and the raw data.
+class MultipartPart():
+    Public str name = ""
+    Public str filename = ""
+    Public str content_type = ""
+    Public str content = ""
+    Public array[str] header_names
+    Public array[str] header_values
+
+` A parameter of a header value ("form-data; name=\"x\"; filename=\"a.txt\"")
+` by case-insensitive name; supports quoted strings with backslash escapes.
+func web_header_param(str(value), str(param)) -> str:
+    str want = web_lower(param)
+    int i = 0
+    while i < value.size() and value.substr(i, 1) != ";": i = i + 1
+    while i < value.size():
+        i = i + 1
+        while i < value.size() and (value.substr(i, 1) == " " or value.substr(i, 1) == "\t"): i = i + 1
+        int ns = i
+        while i < value.size() and value.substr(i, 1) != "=" and value.substr(i, 1) != ";": i = i + 1
+        str name = web_lower(web_trim(value.substr(ns, i - ns)))
+        str v = ""
+        if i < value.size() and value.substr(i, 1) == "=":
+            i = i + 1
+            while i < value.size() and (value.substr(i, 1) == " " or value.substr(i, 1) == "\t"): i = i + 1
+            if i < value.size() and value.substr(i, 1) == "\"":
+                i = i + 1
+                while i < value.size():
+                    str ch = value.substr(i, 1)
+                    if ch == "\\" and i + 1 < value.size():
+                        v = v + value.substr(i + 1, 1)
+                        i = i + 2
+                    else if ch == "\"":
+                        i = i + 1
+                        break
+                    else:
+                        v = v + ch
+                        i = i + 1
+            else:
+                int vs = i
+                while i < value.size() and value.substr(i, 1) != ";": i = i + 1
+                v = web_trim(value.substr(vs, i - vs))
+        if name == want: return v
+        while i < value.size() and value.substr(i, 1) != ";": i = i + 1
+    return ""
+
+` The boundary of a multipart/form-data request, or "" when it is not one.
+func web_multipart_boundary(HttpRequest(req)) -> str:
+    str ct = web_header(req, "Content-Type")
+    if web_find(web_lower(ct), "multipart/form-data") < 0: return ""
+    return web_header_param(ct, "boundary")
+
+` Parse a multipart body into parts. False on a malformed body (a missing
+` boundary or header separator, or an unterminated part); the final
+` "--boundary--" terminator is not required to be followed by anything.
+func web_multipart_parse(str(body), str(boundary), ref array[MultipartPart](parts)) -> bool:
+    if boundary.size() == 0 or boundary.size() > 200: return false
+    str delim = "--" + boundary
+    int pos = web_find(body, delim)
+    if pos < 0: return false
+    pos = pos + delim.size()
+    while true:
+        if pos + 2 <= body.size() and body.substr(pos, 2) == "--": return true
+        while pos < body.size() and (body.substr(pos, 1) == " " or body.substr(pos, 1) == "\t"): pos = pos + 1
+        if pos + 2 <= body.size() and body.substr(pos, 2) == "\r\n":
+            pos = pos + 2
+        else if pos < body.size() and body.substr(pos, 1) == "\n":
+            pos = pos + 1
+        else:
+            return false
+        int hdr_end = web_find_from(body, "\r\n\r\n", pos)
+        int hdr_len = 4
+        if hdr_end < 0:
+            hdr_end = web_find_from(body, "\n\n", pos)
+            hdr_len = 2
+        if hdr_end < 0: return false
+        MultipartPart part
+        array[str] lines = web_split(body.substr(pos, hdr_end - pos), "\n")
+        for (int i = 0; i < lines.size(); i++):
+            str line = web_trim(lines[i])
+            if line.size() == 0: continue
+            int c = web_find(line, ":")
+            if c < 0: continue
+            part.header_names.push_back(web_trim(line.substr(0, c)))
+            part.header_values.push_back(web_trim(line.substr(c + 1, line.size() - c - 1)))
+        str cd = ""
+        for (int i = 0; i < part.header_names.size(); i++):
+            str hn = web_lower(part.header_names[i])
+            if hn == "content-disposition":
+                cd = part.header_values[i]
+            else if hn == "content-type":
+                part.content_type = part.header_values[i]
+        part.name = web_header_param(cd, "name")
+        part.filename = web_header_param(cd, "filename")
+        int data_start = hdr_end + hdr_len
+        int next = web_find_from(body, "\r\n" + delim, data_start)
+        int skip = 2
+        if next < 0:
+            next = web_find_from(body, "\n" + delim, data_start)
+            skip = 1
+        if next < 0: return false
+        part.content = body.substr(data_start, next - data_start)
+        parts.push_back(part)
+        pos = next + skip + delim.size()
+
+` Parse a request's multipart/form-data body (empty on any other request).
+func web_multipart_parts(HttpRequest(req)) -> array[MultipartPart]:
+    array[MultipartPart] parts
+    str b = web_multipart_boundary(req)
+    if b.size() > 0: web_multipart_parse(req.body, b, parts)
+    return parts
+
+` First part with form name, or an empty part.
+func web_multipart_part(array[MultipartPart](parts), str(name)) -> MultipartPart:
+    for (int i = 0; i < parts.size(); i++):
+        if parts[i].name == name: return parts[i]
+    MultipartPart none
+    return none
+
+` First part with form name and a filename (a file upload), or an empty part.
+func web_multipart_file(array[MultipartPart](parts), str(name)) -> MultipartPart:
+    for (int i = 0; i < parts.size(); i++):
+        if parts[i].name == name and parts[i].filename.size() > 0: return parts[i]
+    MultipartPart none
+    return none
+
+` Template variables: scalar values plus named lists for {% for %} blocks.
+class TemplateContext():
+    Public array[str] names
+    Public array[str] values
+    Public array[str] list_names
+    Public array[array[str]] list_values
+
+` Bind a scalar template value (replace or append).
+func web_template_set(ref TemplateContext(ctx), str(name), str(value)) -> nothing:
+    for (int i = 0; i < ctx.names.size(); i++):
+        if ctx.names[i] == name:
+            ctx.values[i] = value
+            return
+    ctx.names.push_back(name)
+    ctx.values.push_back(value)
+
+` Bind a list for {% for x in name %}.
+func web_template_list(ref TemplateContext(ctx), str(name), array[str](items)) -> nothing:
+    for (int i = 0; i < ctx.list_names.size(); i++):
+        if ctx.list_names[i] == name:
+            ctx.list_values[i] = items
+            return
+    ctx.list_names.push_back(name)
+    ctx.list_values.push_back(items)
+
+` Scalar value of name ("" when unset); the latest binding wins.
+func web_template_get(TemplateContext(ctx), str(name)) -> str:
+    int i = ctx.names.size() - 1
+    while i >= 0:
+        if ctx.names[i] == name: return ctx.values[i]
+        i = i - 1
+    return ""
+
+` List named name (empty when unset).
+func web_template_items(TemplateContext(ctx), str(name)) -> array[str]:
+    int i = ctx.list_names.size() - 1
+    while i >= 0:
+        if ctx.list_names[i] == name: return ctx.list_values[i]
+        i = i - 1
+    array[str] none
+    return none
+
+` HTML-escape &, <, >, " and '.
+func web_html_escape(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        str ch = s.substr(i, 1)
+        if ch == "&":
+            r = r + "&amp;"
+        else if ch == "<":
+            r = r + "&lt;"
+        else if ch == ">":
+            r = r + "&gt;"
+        else if ch == "\"":
+            r = r + "&quot;"
+        else if ch == "'":
+            r = r + "&#39;"
+        else:
+            r = r + ch
+    return r
+
+` Index of the {% endfor %} matching a for block whose body starts at start,
+` or -1. Counts nested for blocks.
+func web_template_endfor(str(tpl), int(start)) -> int:
+    int depth = 1
+    int i = start
+    while i < tpl.size():
+        int o = web_find_from(tpl, "{%", i)
+        if o < 0: return -1
+        int e = web_find_from(tpl, "%}", o + 2)
+        if e < 0: return -1
+        str st = web_trim(tpl.substr(o + 2, e - o - 2))
+        if web_starts_with(st, "for "):
+            depth = depth + 1
+        else if st == "endfor":
+            depth = depth - 1
+            if depth == 0: return o
+        i = e + 2
+    return -1
+
+` A copy of ctx with name bound to item (the loop variable shadows).
+func web_template_child(TemplateContext(ctx), str(name), str(item)) -> TemplateContext:
+    TemplateContext child
+    for (int i = 0; i < ctx.names.size(); i++):
+        child.names.push_back(ctx.names[i])
+        child.values.push_back(ctx.values[i])
+    for (int i = 0; i < ctx.list_names.size(); i++):
+        child.list_names.push_back(ctx.list_names[i])
+        child.list_values.push_back(ctx.list_values[i])
+    child.names.push_back(name)
+    child.values.push_back(item)
+    return child
+
+` Render {{name}} (HTML-escaped), {{{name}}} (raw) and
+` {% for x in list %}...{% endfor %} (nesting allowed, depth-capped at 16).
+func web_render_scope(str(tpl), TemplateContext(ctx), int(depth)) -> str:
+    if depth > 16: return ""
+    str acc = ""
+    int i = 0
+    while i < tpl.size():
+        int va = web_find_from(tpl, "{{", i)
+        int sa = web_find_from(tpl, "{%", i)
+        if va < 0 and sa < 0:
+            acc = acc + tpl.substr(i, tpl.size() - i)
+            break
+        if sa < 0 or (va >= 0 and va < sa):
+            acc = acc + tpl.substr(i, va - i)
+            if va + 2 < tpl.size() and tpl.substr(va + 2, 1) == "{":
+                int e = web_find_from(tpl, "}}}", va + 3)
+                if e < 0:
+                    acc = acc + tpl.substr(va, tpl.size() - va)
+                    break
+                acc = acc + web_template_get(ctx, web_trim(tpl.substr(va + 3, e - va - 3)))
+                i = e + 3
+            else:
+                int e = web_find_from(tpl, "}}", va + 2)
+                if e < 0:
+                    acc = acc + tpl.substr(va, tpl.size() - va)
+                    break
+                acc = acc + web_html_escape(web_template_get(ctx, web_trim(tpl.substr(va + 2, e - va - 2))))
+                i = e + 2
+        else:
+            acc = acc + tpl.substr(i, sa - i)
+            int e = web_find_from(tpl, "%}", sa + 2)
+            if e < 0:
+                acc = acc + tpl.substr(sa, tpl.size() - sa)
+                break
+            str stmt = web_trim(tpl.substr(sa + 2, e - sa - 2))
+            array[str] w = web_split_ws(stmt)
+            if w.size() == 4 and w[0] == "for" and w[2] == "in":
+                int close = web_template_endfor(tpl, e + 2)
+                if close < 0:
+                    acc = acc + tpl.substr(sa, tpl.size() - sa)
+                    break
+                int ce = web_find_from(tpl, "%}", close + 2)
+                if ce < 0: return acc
+                str inner = tpl.substr(e + 2, close - (e + 2))
+                array[str] items = web_template_items(ctx, w[3])
+                for (int k = 0; k < items.size(); k++):
+                    TemplateContext child = web_template_child(ctx, w[1], items[k])
+                    acc = acc + web_render_scope(inner, child, depth + 1)
+                i = ce + 2
+            else:
+                ` unknown statement tag: drop it
+                i = e + 2
+    return acc
+
+` Render a template with a context.
+func web_render(str(tpl), TemplateContext(ctx)) -> str:
+    return web_render_scope(tpl, ctx, 0)
+
+` Render with parallel name/value arrays as the variables.
+func web_render_vars(str(tpl), array[str](names), array[str](values)) -> str:
+    TemplateContext ctx
+    for (int i = 0; i < names.size() and i < values.size(); i++):
+        web_template_set(ctx, names[i], values[i])
+    return web_render(tpl, ctx)
+
+` Render a loop template once per item with name bound in each pass.
+func web_render_list(str(tpl), str(name), array[str](items)) -> str:
+    TemplateContext ctx
+    web_template_list(ctx, name, items)
+    return web_render(tpl, ctx)
 
 ` ---- HTTP/2 framing (RFC 9113) ----
 

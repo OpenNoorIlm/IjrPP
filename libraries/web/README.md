@@ -171,6 +171,37 @@ they arrive, even in the middle of a fragmented message. permessage-deflate is
 not implemented: the handshake declines it (no `Sec-WebSocket-Extensions`
 reply), so clients fall back to plain frames.
 
+## Cookies, sessions, multipart and templates
+
+The app-facing helpers build on the same request/response types:
+
+```ijr
+func Upload(HttpRequest(req)) -> HttpResponse:
+    array[MultipartPart] parts = web_multipart_parts(req)
+    MultipartPart file = web_multipart_file(parts, "file")
+    Session sess = web_session(req, "change-me")   ` signed cookie
+    web_session_set(sess, "last", file.filename)
+    HttpResponse r = web_text("got " + str(file.content.size()) + " bytes")
+    web_set_cookie(r, "theme", "dark")
+    web_session_cookie(r, sess, "change-me")
+    return r
+```
+
+- Cookies: `web_cookie(req, "name")` reads a Cookie header (or
+  `web_parse_cookies` for all of them); `web_set_cookie` /
+  `web_set_cookie_opts` append Set-Cookie headers with Path, Domain,
+  Max-Age, Expires, Secure, HttpOnly and SameSite attributes.
+- Sessions: a stateless signed cookie - the name/value pairs plus an
+  HMAC-SHA1 signature. Keep the secret server side; changing it invalidates
+  every existing session. `web_session(req, secret)` verifies and decodes,
+  `web_session_cookie` writes it back.
+- Multipart: `web_multipart_parts(req)` returns each part's form `name`,
+  `filename`, `content_type`, headers and raw `content`; the parser is
+  bounds-checked and fuzzed.
+- Templates: `web_render(tpl, ctx)` substitutes `{{name}}` (HTML-escaped)
+  and `{{{name}}}` (raw), and expands `{% for x in list %}...{% endfor %}`
+  (nesting allowed) over lists bound with `web_template_list`.
+
 ## The showcase app
 
 `libraries/web/web_app.ijr` is a runnable tour of the whole API:
@@ -213,6 +244,13 @@ one-line description from `web.ijr`.
   `FLAG_END_HEADERS`, `ERR_REFUSED_STREAM`).
 - `Http2Conn`, `Http2Stream`, `HpackContext` - HTTP/2 connection, stream and
   HPACK dynamic-table state.
+- `Cookie`, `CookieOptions` - one cookie pair and the Set-Cookie attributes.
+- `Session` - signed-cookie session state: `present`, `valid`, `cookie_name`,
+  `names`/`values`.
+- `MultipartPart` - one multipart part: `name`, `filename`, `content_type`,
+  `content`, `header_names`/`header_values`.
+- `TemplateContext` - template variables: `names`/`values` and
+  `list_names`/`list_values`.
 - `Route`, `WsRoute`, `AlpnSlot` - router and ALPN bookkeeping.
 
 ### Strings, bytes and encodings
@@ -278,6 +316,47 @@ one-line description from `web.ijr`.
 - `web_format_head` - Serialize a HEAD response: the same headers as GET (real Content-Length) but no body.
 - `web_send` - Write all of payload to the connection (TLS via SSL_write when ssl is set); returns the byte count.
 - `web_recv_str` - Read up to n bytes from the connection (TLS via SSL_read when ssl is set); "" on EOF/error/timeout.
+
+### Cookies, sessions, multipart, templates
+
+- `web_parse_cookies` - Parse every Cookie request header ("a=1; b=2") into name/value pairs; surrounding quotes are stripped.
+- `web_cookie` - Value of the first cookie called name, or "".
+- `web_header_add` - Append a header: Set-Cookie may repeat where web_header_set would replace.
+- `web_cookie_encode` - Percent-encode a cookie value (spaces, ';', ',', '=' and friends).
+- `web_cookie_decode` - Decode a percent-encoded cookie value ('+' stays a plus).
+- `web_cookie_header` - Serialize one Set-Cookie value with attributes.
+- `web_set_cookie` - Add a Set-Cookie header with defaults (Path=/, HttpOnly, SameSite=Lax).
+- `web_set_cookie_opts` - Add a Set-Cookie header with explicit options.
+- `web_delete_cookie` - Expire a cookie (Max-Age=0 plus a past Expires for old clients).
+- `web_constant_eq` - Constant-time string comparison (equal length, OR of the byte deltas).
+- `web_xor_byte` - XOR every byte of s with b (the HMAC key padding).
+- `web_hmac_sha1` - HMAC-SHA1(secret, msg) as 20 raw bytes (RFC 2104, block size 64).
+- `web_base64url` - URL-safe base64 without padding (cookie-safe).
+- `web_session_value` - Session cookie value: base64url(HMAC) "." url-encoded payload.
+- `web_session` - Read and verify a session cookie (name defaults to "session").
+- `web_session_get` - Session value for name, or "".
+- `web_session_set` - Set (replace or append) a session value.
+- `web_session_remove` - Remove a session value.
+- `web_session_clear` - Drop every session value.
+- `web_session_cookie` - Add the signed session cookie to a response (default options).
+- `web_session_cookie_opts` - Add the signed session cookie with explicit options.
+- `web_header_param` - A parameter of a header value ("form-data; name=\"x\"") by case-insensitive name; quoted strings with backslash escapes.
+- `web_multipart_boundary` - The boundary of a multipart/form-data request, or "" when it is not one.
+- `web_multipart_parse` - Parse a multipart body into parts; false on a malformed body.
+- `web_multipart_parts` - Parse a request's multipart/form-data body (empty on any other request).
+- `web_multipart_part` - First part with form name, or an empty part.
+- `web_multipart_file` - First part with form name and a filename (a file upload), or an empty part.
+- `web_template_set` - Bind a scalar template value (replace or append).
+- `web_template_list` - Bind a list for {% for x in name %}.
+- `web_template_get` - Scalar value of name ("" when unset); the latest binding wins.
+- `web_template_items` - List named name (empty when unset).
+- `web_html_escape` - HTML-escape &, <, >, " and '.
+- `web_template_endfor` - Index of the {% endfor %} matching a for block, or -1; counts nested for blocks.
+- `web_template_child` - A copy of ctx with name bound to item (the loop variable shadows).
+- `web_render_scope` - Render {{name}} (escaped), {{{name}}} (raw) and {% for %} blocks (depth-capped at 16).
+- `web_render` - Render a template with a context.
+- `web_render_vars` - Render with parallel name/value arrays as the variables.
+- `web_render_list` - Render a loop template once per item with name bound in each pass.
 
 ### Routing
 

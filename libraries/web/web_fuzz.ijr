@@ -155,6 +155,24 @@ func fz_check_ws(str(s)) -> nothing:
         if f.opcode > 15: fz_fail("ws opcode out of range", s)
         if f.payload.size() > s.size(): fz_fail("ws payload larger than input", s)
 
+` Parsing a multipart body must never read past the input: every part's
+` data and metadata is bounded by the body that produced it.
+func fz_check_multipart(str(s), str(boundary)) -> nothing:
+    Fuzz::calls = Fuzz::calls + 1
+    array[MultipartPart] parts
+    bool ok = web_multipart_parse(s, boundary, parts)
+    int total = 0
+    for (int i = 0; i < parts.size(); i++):
+        if parts[i].header_names.size() != parts[i].header_values.size(): fz_fail("multipart header arrays", s)
+        if parts[i].content.size() > s.size(): fz_fail("multipart content larger than input", s)
+        if parts[i].name.size() > s.size() + 1: fz_fail("multipart name larger than input", s)
+        if parts[i].filename.size() > s.size() + 1: fz_fail("multipart filename larger than input", s)
+        total = total + parts[i].content.size()
+    if total > s.size(): fz_fail("multipart content total larger than input", s)
+    if not ok and parts.size() > 0:
+        ` a failed parse may keep what it read, but never more parts than delimiters
+        if parts.size() > s.size() + 1: fz_fail("multipart too many parts", s)
+
 func fz_check_chunked(str(s)) -> nothing:
     Fuzz::calls = Fuzz::calls + 1
     str d = web_dechunk(s)
@@ -283,6 +301,12 @@ func fz_run(int(rounds)) -> nothing:
     ` 64-bit length with a nonzero high word / the top bit set: must be rejected
     ws_seeds.push_back(web_byte_str(0x81) + web_byte_str(127) + fz_repeat(web_byte_str(255), 8))
     ws_seeds.push_back(web_byte_str(0x81) + web_byte_str(127) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + web_byte_str(0) + fz_repeat(web_byte_str(255), 4))
+    array[str] mp_seeds
+    mp_seeds.push_back("--XyZ\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhello\r\n--XyZ--\r\n")
+    mp_seeds.push_back("--XyZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n" + fz_repeat("q", 300) + "\r\n--XyZ\r\nContent-Disposition: form-data; name=\"g\"\r\n\r\n\r\n--XyZ--")
+    mp_seeds.push_back("--XyZ--")
+    mp_seeds.push_back("preamble\r\n--XyZ\r\n\r\nbody\r\n--XyZ--\r\nepilogue")
+    mp_seeds.push_back("--XyZ\nContent-Disposition: form-data; name=\"x\"\n\n\n--XyZ--\n")
     array[str] ck_seeds
     ck_seeds.push_back("4\r\nwiki\r\n5\r\npedia\r\n0\r\n\r\n")
     ck_seeds.push_back("0\r\n\r\n")
@@ -326,6 +350,9 @@ func fz_run(int(rounds)) -> nothing:
         fz_check_hpack(fz_mutate(hp_seeds[fz_range(hp_seeds.size())]))
         fz_check_ws(fz_mutate(ws_seeds[fz_range(ws_seeds.size())]))
         fz_check_chunked(fz_mutate(ck_seeds[fz_range(ck_seeds.size())]))
+        str mb = "XyZ"
+        if fz_range(3) == 0: mb = fz_mutate(mb)
+        fz_check_multipart(fz_mutate(mp_seeds[fz_range(mp_seeds.size())]), mb)
         fz_h2_conn(fz_mutate(h2c_seeds[fz_range(h2c_seeds.size())]))
         fz_ws_conn(fz_mutate(ws_seeds[fz_range(ws_seeds.size())]))
         fz_read_request(fz_mutate(rr_seeds[fz_range(rr_seeds.size())]))

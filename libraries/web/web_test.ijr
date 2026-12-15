@@ -1323,6 +1323,111 @@ func main() -> int:
     if not web_hpack_fields_ctx(e2, dectx, xn, xv): return 208
     if not web_contains_str(xv, "text/plain; charset=utf-8"): return 209
 
+    ` ---- cookies ----
+    HttpRequest ckr = web_parse_request("GET / HTTP/1.1\r\nCookie: a=1; b=\"two words\"; c=\r\nCookie: d=4\r\n\r\n")
+    if web_cookie(ckr, "a") != "1": return 370
+    if web_cookie(ckr, "b") != "two words": return 371
+    if web_cookie(ckr, "d") != "4": return 372
+    if web_cookie(ckr, "zz") != "": return 373
+    array[Cookie] jar = web_parse_cookies(ckr)
+    if jar.size() != 4: return 374
+    HttpResponse ckrsp
+    web_set_cookie(ckrsp, "a", "1")
+    CookieOptions co
+    co.path = "/app"
+    co.max_age = 60
+    co.secure = true
+    co.same_site = "Strict"
+    web_set_cookie_opts(ckrsp, "b", "2", co)
+    web_delete_cookie(ckrsp, "c")
+    if ckrsp.header_names.size() != 3: return 375
+    if ckrsp.header_values[0] != "a=1; Path=/; HttpOnly; SameSite=Lax": return 376
+    if ckrsp.header_values[1] != "b=2; Path=/app; Max-Age=60; Secure; HttpOnly; SameSite=Strict": return 377
+    if web_find(ckrsp.header_values[2], "Max-Age=0") < 0: return 378
+    if web_cookie_encode("a b;c") != "a%20b%3Bc": return 379
+    if web_cookie_decode("a%20b%3Bc") != "a b;c": return 380
+
+    ` ---- signed-cookie sessions ----
+    Session sbad = web_session(web_parse_request("GET / HTTP/1.1\r\nCookie: session=zzz.abc\r\n\r\n"), "secret")
+    if not sbad.present or sbad.valid: return 381
+    Session snew
+    web_session_set(snew, "user", "alice")
+    web_session_set(snew, "role", "admin")
+    web_session_set(snew, "user", "bob")
+    str sv = web_session_value(snew, "s3cret")
+    if web_find(sv, ".") < 0: return 382
+    HttpRequest sreq = web_parse_request("GET / HTTP/1.1\r\nCookie: session=" + sv + "\r\n\r\n")
+    Session back = web_session(sreq, "s3cret")
+    if not back.present or not back.valid: return 383
+    if web_session_get(back, "user") != "bob": return 384
+    if web_session_get(back, "role") != "admin": return 385
+    if back.names.size() != 2: return 386
+    Session tamper = web_session(web_parse_request("GET / HTTP/1.1\r\nCookie: session=" + sv + "x\r\n\r\n"), "s3cret")
+    if tamper.valid: return 387
+    Session wrongkey = web_session(sreq, "other")
+    if wrongkey.valid: return 388
+    web_session_remove(back, "role")
+    if back.names.size() != 1 or web_session_get(back, "role") != "": return 389
+    web_session_clear(back)
+    if back.names.size() != 0: return 390
+    HttpResponse srsp
+    web_session_cookie(srsp, snew, "s3cret")
+    if web_find(srsp.header_values[0], "session=") != 0: return 391
+    if web_find(srsp.header_values[0], "HttpOnly") < 0: return 392
+
+    ` ---- multipart/form-data ----
+    str mbody = "--XyZ\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n--XyZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nabc\r\n--XyZ--\r\n"
+    array[MultipartPart] mparts
+    if not web_multipart_parse(mbody, "XyZ", mparts): return 393
+    if mparts.size() != 2: return 394
+    if mparts[0].name != "title" or mparts[0].content != "hello": return 395
+    if mparts[1].filename != "a.txt" or mparts[1].content_type != "text/plain": return 396
+    if mparts[1].content != "abc": return 397
+    if web_multipart_part(mparts, "file").filename != "a.txt": return 398
+    if web_multipart_file(mparts, "file").content != "abc": return 399
+    if web_multipart_part(mparts, "none").name != "": return 400
+    HttpRequest mreq = web_parse_request("POST /up HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=\"XyZ\"\r\nContent-Length: " + str(mbody.size()) + "\r\n\r\n" + mbody)
+    if web_multipart_boundary(mreq) != "XyZ": return 401
+    array[MultipartPart] rparts = web_multipart_parts(mreq)
+    if rparts.size() != 2: return 402
+    array[MultipartPart] bparts
+    if web_multipart_parse("garbage", "XyZ", bparts): return 403
+    if web_multipart_parse(mbody, "", bparts): return 404
+    if web_multipart_parse("--XyZ\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\nno end", "XyZ", bparts): return 405
+    array[MultipartPart] lparts
+    if not web_multipart_parse("--b\nContent-Disposition: form-data; name=\"x\"\n\n\n--b--\n", "b", lparts): return 406
+    if lparts.size() != 1 or lparts[0].content != "": return 407
+
+    ` ---- templates ----
+    if web_html_escape("<a & 'b'>") != "&lt;a &amp; &#39;b&#39;&gt;": return 408
+    array[str] tn = ["name"]
+    array[str] tv = ["Ada"]
+    array[str] txn = ["x"]
+    array[str] txv = ["<b>"]
+    array[str] ten
+    array[str] tev
+    if web_render_vars("Hi {{name}}!", tn, tv) != "Hi Ada!": return 409
+    if web_render_vars("{{x}}|{{{x}}}", txn, txv) != "&lt;b&gt;|<b>": return 410
+    if web_render_vars("{{missing}}", ten, tev) != "": return 411
+    TemplateContext tctx
+    array[str] abc = ["a", "b", "c"]
+    web_template_list(tctx, "items", abc)
+    if web_render("{% for x in items %}[{{x}}]{% endfor %}", tctx) != "[a][b][c]": return 412
+    TemplateContext nctx
+    array[str] rows = ["1", "2"]
+    array[str] cols = ["a", "b"]
+    web_template_list(nctx, "rows", rows)
+    web_template_list(nctx, "cols", cols)
+    str nestedt = "{% for r in rows %}{% for c in cols %}{{r}}{{c}},{% endfor %}{% endfor %}"
+    if web_render(nestedt, nctx) != "1a,1b,2a,2b,": return 413
+    if web_render("{% for x in none %}{{x}}{% endfor %}!", nctx) != "!": return 414
+    if web_render("a {{ b", nctx) != "a {{ b": return 415
+    TemplateContext shctx
+    array[str] one = ["i"]
+    web_template_set(shctx, "x", "outer")
+    web_template_list(shctx, "xs", one)
+    if web_render("{{x}}{% for x in xs %}{{x}}{% endfor %}{{x}}", shctx) != "outeriouter": return 416
+
     ` ---- weighted round robin over the priority tree ----
     Http2Conn wpc
     Http2Stream wpa
