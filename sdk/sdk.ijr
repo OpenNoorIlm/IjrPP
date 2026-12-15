@@ -1855,6 +1855,71 @@ class Device64():
         for (int i = 0; i < a.size(); i++):
             c.set(i, sdk_sigmoid64(a.get(i)))
 
+    ` The f64 twins of the comparison / select / log-softmax / gather kernels.
+    Public func cmp(child: self, Tensor64(a), Tensor64(b), int(kind), ref Tensor64(c)) -> nothing:
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            double x = a.get(i)
+            double y = b.get(i)
+            bool r = false
+            if kind == 0:
+                r = x < y
+            else if kind == 1:
+                r = x <= y
+            else if kind == 2:
+                r = x > y
+            else if kind == 3:
+                r = x >= y
+            else if kind == 4:
+                r = x == y
+            else:
+                r = x != y
+            c.set(i, r ? 1.0 : 0.0)
+
+    Public func select(child: self, Tensor64(cond), Tensor64(a), Tensor64(b), ref Tensor64(c)) -> nothing:
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            if cond.get(i) != 0.0:
+                c.set(i, a.get(i))
+            else:
+                c.set(i, b.get(i))
+
+    Public func logSoftmax(child: self, Tensor64(a), ref Tensor64(c), int(rows), int(cols)) -> nothing:
+        c.resize(a.size())
+        for (int r = 0; r < rows; r++):
+            int base = r * cols
+            double m = a.get(base)
+            for (int j = 1; j < cols; j++):
+                double v = a.get(base + j)
+                if v > m:
+                    m = v
+            double s = 0.0
+            for (int j = 0; j < cols; j++):
+                s += sdk_exp64(a.get(base + j) - m)
+            double ls = sdk_log64(s) + m
+            for (int j = 0; j < cols; j++):
+                c.set(base + j, a.get(base + j) - ls)
+
+    Public func logSoftmaxBackward(child: self, Tensor64(g), Tensor64(y), ref Tensor64(dx), int(rows), int(cols)) -> nothing:
+        dx.resize(g.size())
+        for (int r = 0; r < rows; r++):
+            int base = r * cols
+            double s = 0.0
+            for (int j = 0; j < cols; j++):
+                s += g.get(base + j)
+            for (int j = 0; j < cols; j++):
+                dx.set(base + j, g.get(base + j) - sdk_exp64(y.get(base + j)) * s)
+
+    Public func gather1(child: self, Tensor64(src), long long*(idx), ref Tensor64(dst), int(rows), int(cols)) -> nothing:
+        dst.resize(rows)
+        for (int i = 0; i < rows; i++):
+            dst.set(i, src.get(i * cols + idx[i]))
+
+    Public func gatherVec(child: self, Tensor64(src), long long*(idx), ref Tensor64(dst), int(n)) -> nothing:
+        dst.resize(n)
+        for (int i = 0; i < n; i++):
+            dst.set(i, src.get(idx[i]))
+
     Public func floor(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
             if self.gpuFloor != null:

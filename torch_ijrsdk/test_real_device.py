@@ -715,12 +715,72 @@ def test_loss_ops():
           torch.ops.aten.threshold_backward(g.to("ijrsdk"), sd.detach(), 0.0)
           .cpu(), torch.ops.aten.threshold_backward(g, sc.detach(), 0.0))
 
+    # ---- f64 and half losses are native too (f64 ABI 7; half computes f32)
+    for dt, tol in ((torch.float64, 1e-12), (torch.float16, 5e-3)):
+        a = torch.randn(3, 4).to(dt)
+        b = torch.randn(3, 4).to(dt)
+        ad, bd = a.to("ijrsdk"), b.to("ijrsdk")
+        got, routes = routing(lambda: ad < bd)
+        check("%s comparison routed cmp, got %r" % (dt, routes),
+              "cmp" in routes)
+        check("%s comparison value" % dt, torch.equal(got.cpu(), a < b))
+
+        lp = torch.log_softmax(torch.randn(6, 4).to(dt), 1)
+        lpd = lp.to("ijrsdk").requires_grad_(True)
+        lpc = lp.clone().requires_grad_(True)
+        got, routes = routing(lambda: torch.log_softmax(lpd, 1))
+        check("%s log_softmax routed, got %r" % (dt, routes),
+              "log_softmax" in routes)
+        close("%s log_softmax" % dt, got.cpu().float(),
+              torch.log_softmax(lpc, 1).float(), tol)
+
+        t = torch.tensor([0, 2, 1, 3, 2, 0])
+        got, routes = routing(
+            lambda: torch.nn.functional.nll_loss(lpd, t.to("ijrsdk")))
+        check("%s nll routed gather, got %r" % (dt, routes),
+              "gather" in routes)
+        close("%s nll" % dt, got.cpu().float(),
+              torch.nn.functional.nll_loss(lpc, t).float(), tol)
+
+    # ---- nll_loss_nd: the composite over the native 2-D/4-D kernels
+    src = torch.log_softmax(torch.randn(3, 4, 5), 1)
+    target = torch.randint(0, 4, (3, 5))
+    got, routes = routing(
+        lambda: torch.nn.functional.nll_loss(src.to("ijrsdk"),
+                                             target.to("ijrsdk")))
+    check("nll_loss_nd routed gather, got %r" % (routes,), "gather" in routes)
+    close("nll_loss_nd", got.cpu(),
+          torch.nn.functional.nll_loss(src, target))
+
+    # ---- div_ with a rounding mode (the rounding is the cpu kernel)
+    q = torch.randn(3, 4).abs() + 0.1
+    qd, qc = q.clone().to("ijrsdk"), q.clone()
+    qd.div_(2.0, rounding_mode="trunc")
+    qc.div_(2.0, rounding_mode="trunc")
+    close("div_ scalar trunc", qd.cpu(), qc)
+    qd, qc = q.clone().to("ijrsdk"), q.clone()
+    den = torch.full((3, 4), 3.0)
+    qd.div_(den.to("ijrsdk"), rounding_mode="floor")
+    qc.div_(den, rounding_mode="floor")
+    close("div_ tensor floor", qd.cpu(), qc)
+
+    # ---- threshold_backward.grad_input
+    gi = torch.empty(4, 5, device="ijrsdk")
+    ret = torch.ops.aten.threshold_backward.grad_input(
+        g.to("ijrsdk"), sd.detach(), 0.0, grad_input=gi)
+    check("threshold_backward.grad_input returns its out tensor",
+          ret.data_ptr() == gi.data_ptr())
+    close("threshold_backward.grad_input", gi.cpu(),
+          torch.ops.aten.threshold_backward(g, sc.detach(), 0.0))
+
     # every one of these is a real PrivateUse1 kernel now
     for name in ("lt.Tensor", "le.Tensor", "gt.Tensor", "ge.Tensor",
                  "eq.Tensor", "ne.Tensor", "where.self", "_log_softmax",
                  "_log_softmax_backward_data", "nll_loss_forward",
                  "nll_loss_backward", "nll_loss2d_forward",
-                 "nll_loss2d_backward", "threshold_backward"):
+                 "nll_loss2d_backward", "threshold_backward",
+                 "threshold_backward.grad_input", "div_.Tensor_mode",
+                 "div_.Scalar_mode"):
         check("%s has a PrivateUse1 kernel" % name,
               torch._C._dispatch_has_kernel_for_dispatch_key(
                   "aten::" + name, torch._C.DispatchKey.PrivateUse1))
@@ -777,6 +837,17 @@ def test_inplace_ops():
     # an in-place op with a broadcast operand
     check("add_ broadcast route",
           "add_" in run("add_ broadcast", lambda t, u: t.add_(u), row))
+
+    # half computes in f32 and converts the result back
+    h = torch.randn(3, 4, dtype=torch.float16)
+    hother = torch.randn(3, 4, dtype=torch.float16)
+    hd, hc = h.clone().to("ijrsdk"), h.clone()
+    got, routes = routing(lambda: hd.add_(hother.to("ijrsdk")))
+    check("half add_ routed, got %r" % (routes,), "add_" in routes)
+    close("half add_", got.cpu().float(), hc.add_(hother).float(), 5e-3)
+    got, routes = routing(lambda: hd.mul_(1.5))
+    check("half mul_ routed, got %r" % (routes,), "mul_" in routes)
+    close("half mul_", got.cpu().float(), hc.mul_(1.5).float(), 5e-3)
 
     # an Adam step (the optimizer Adam actually uses these through) matches
     torch.manual_seed(0)

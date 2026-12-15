@@ -24,8 +24,8 @@ backend would be.
 | f64 | **complete, CPU kernels only** | correct everywhere; the AMD backend has no f64 kernels yet |
 | nn layers and demos | **complete** | `nn.Linear`/`MLP`, train/adam demos, attention demo checked against aten |
 | real training | **complete** | a full MLP + `CrossEntropyLoss` + Adam run on the device matches cpu at every step (gradients, loss curve, final parameters, 100% accuracy) - `test_training` |
-| training-loss kernels | **complete for f32** | `_log_softmax`(+backward, any dimension), comparisons, where/select, gather and `nll_loss`/`nll_loss2d` forward/backward with or without a `weight` tensor are native (`test_loss_ops`); f64 and half losses still take the fallback |
-| optimizer kernels | **complete for Adam** | `threshold_backward` and the in-place `add_`/`mul_`/`div_`/`addcmul_`/`addcdiv_`/`lerp_` are native, so an Adam step is all device kernels (`test_inplace_ops`, `test_training`) |
+| training-loss kernels | **complete** | `_log_softmax`(+backward, any dimension), comparisons, where/select, gather and `nll_loss`/`nll_loss2d`/`nll_loss_nd` forward/backward with or without a `weight` tensor are native for f32, f64 and half (`test_loss_ops`) |
+| optimizer kernels | **complete for Adam** | `threshold_backward` (+`grad_input`) and the in-place `add_`/`mul_`/`div_`/`addcmul_`/`addcdiv_`/`lerp_` are native (f32/f64 direct, half converts back), so an Adam step is all device kernels (`test_inplace_ops`, `test_training`) |
 | matmul speed | **out of scope** | kernel-bound in the SDK (16.7M inner iterations at 256x256); borrowing its inputs measured no gain |
 
 Out of scope here because they are SDK-side or hardware-side: matmul kernel
@@ -36,7 +36,7 @@ compute envelope.
 
 | file | what it is |
 | --- | --- |
-| `csrc/ijr_device.cpp` | PyTorch C++ extension: `c10::Allocator`, `DeviceGuardImplInterface`, `PrivateUse1HooksInterface`, `GeneratorImpl`, the glue kernels (`empty.memory_format`, `empty_strided`, `as_strided`, `_copy_from`, `resize_`) and the compute kernels (add, sub, mul, div, mul.Scalar, relu, sqrt, exp, neg, log, abs, tanh, sigmoid, maximum, minimum, clamp, sum, _softmax, dot, mm, mv, lt/le/gt/ge/eq/ne, where, _log_softmax, _log_softmax_backward_data, nll_loss_forward, nll_loss_backward, nll_loss2d_forward, nll_loss2d_backward, threshold_backward, add_/mul_/div_, addcmul_, addcdiv_, lerp_) |
+| `csrc/ijr_device.cpp` | PyTorch C++ extension: `c10::Allocator`, `DeviceGuardImplInterface`, `PrivateUse1HooksInterface`, `GeneratorImpl`, the glue kernels (`empty.memory_format`, `empty_strided`, `as_strided`, `_copy_from`, `resize_`) and the compute kernels (add, sub, mul, div, mul.Scalar, relu, sqrt, exp, neg, log, abs, tanh, sigmoid, maximum, minimum, clamp, sum, _softmax, dot, mm, mv, lt/le/gt/ge/eq/ne, where, _log_softmax, _log_softmax_backward_data, nll_loss_forward, nll_loss_backward, nll_loss2d_forward, nll_loss2d_backward, threshold_backward (+grad_input), add_/mul_/div_ (+div_ rounding modes), addcmul_, addcdiv_, lerp_) |
 | `real_device.py` | loads the extension (`torch.utils.cpp_extension.load`), renames PrivateUse1 to `ijrsdk`, registers `torch.ijrsdk`, registers the IjrSDK-backed aten kernels and a generic fallback |
 | `test_real_device.py` | the test (`make torch-real-device-test`) |
 | `bench_real_device.py` | device vs cpu timings (`python -m torch_ijrsdk.bench_real_device`) |
@@ -87,8 +87,8 @@ compute envelope.
   (forward and backward) runs on the device instead of the fallback.  They
   are backed by IjrSDK entries - `ijrsdk_cmp`, `ijrsdk_select`,
   `ijrsdk_log_softmax`, `ijrsdk_log_softmax_backward`, `ijrsdk_gather1` and
-  `ijrsdk_gather_vec` (ABI 6, in `bridge.ijr`), implemented as `Device`
-  kernels in `sdk/sdk.ijr`.  `log_softmax` is the stable
+  `ijrsdk_gather_vec` and their f64 twins (ABI 7, in `bridge.ijr`),
+  implemented as `Device`/`Device64` kernels in `sdk/sdk.ijr`.  `log_softmax` is the stable
   `x - max - log(sum(exp(x - max)))`; for any dimension the tensor is moved
   so that `dim` is last, the rows x cols kernel runs, and the shape is moved
   back (the move is a view or a copy, the compute is the kernel).
@@ -220,12 +220,15 @@ ok  test_training        # a full MLP + CrossEntropyLoss + Adam run on the
                          #   losses, final parameters, 100% accuracy), with
                          #   gradient clipping through the native clamp kernel
 ok  test_loss_ops        # comparisons, where/select, log_softmax (fwd+bwd, any
-                         #   dim) and nll_loss/nll_loss2d (all reductions,
-                         #   ignore_index, weight), values and grads against
-                         #   cpu and the native route counters
-ok  test_inplace_ops     # add_/mul_/div_ (tensor and scalar), addcmul_,
-                         #   addcdiv_, lerp_ (tensor and scalar), broadcasting;
-                         #   an Adam step matches cpu and routes in place
+                         #   dim, f32/f64/half) and nll_loss/nll_loss2d/
+                         #   nll_loss_nd (all reductions, ignore_index,
+                         #   weight), values and grads against cpu and the
+                         #   native route counters; div_ rounding modes and
+                         #   threshold_backward.grad_input
+ok  test_inplace_ops     # add_/mul_/div_ (tensor and scalar, half too),
+                         #   addcmul_, addcdiv_, lerp_ (tensor and scalar),
+                         #   broadcasting; an Adam step matches cpu and
+                         #   routes in place
 ok  test_aten_coverage   # every op the extension exports is mapped to an aten
                          #   kernel that has a PrivateUse1 implementation
 ok  test_gpu_backend     # IjrSDK gpu backend: matmul/elementwise/softmax values
@@ -253,9 +256,19 @@ kernel instead of the fallback:
 
 Accuracy against the cpu run: loss 1.624794 -> 0.006414 on both (max loss
 diff 2.4e-07), final parameters max diff 2.1e-07, 100% accuracy on both.
-`log_softmax` (any dimension) is within 4.8e-07 forward and 3.3e-07 backward;
-`nll_loss` with a weight tensor and `nll_loss2d` are bit-exact for `none` and
-`mean` forward/gradients (forward within 3.8e-06 for `sum`).
+
+The loss kernels, against the cpu result:
+
+| check | f32 | f64 | half |
+| --- | --- | --- | --- |
+| `log_softmax` (any dim) | 4.8e-07 | 0 | 0 - 2.0e-03 |
+| `log_softmax` backward | 3.3e-07 | 0 | - |
+| `nll_loss` / `nll_loss2d`, all reductions, +/- weight | 0 | 0 | 0 (weighted mean grad 6.1e-05) |
+| `nll_loss_nd` (3-D) | 1.2e-07 | - | - |
+
+Half computes in f32 and converts back, so its error is half's own rounding.
+The `div_` rounding-mode kernels and `threshold_backward.grad_input` match cpu
+too (the rounding itself uses the cpu kernel).
 
 Beyond the test: `nn.Linear` forward/backward, SGD and Adam updates match the
 CPU bit for bit (same seed), `max`/`min`/`sort`, `cat`, `view`/`reshape`/

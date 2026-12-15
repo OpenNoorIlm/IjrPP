@@ -619,6 +619,51 @@ $export func ijrsdk_gather_vec(float*(src), long long*(idx), float*(dst), int(n)
     Device::cpu().gatherVec(Tensor::borrow(src, src_n), idx, td, n)
     return 0
 
+` The f64 twins of the loss pieces (double buffers, same status codes).
+$export func ijrsdk_cmp_f64(int(kind), double*(a), double*(b), double*(c), int(n)) -> int:
+    if n < 0 or kind < 0 or kind > 5: return 1
+    if n > 0 and (a == null or b == null or c == null): return 1
+    Tensor64 tc = Tensor64::borrow(c, n)
+    Device64::open().cmp(Tensor64::borrow(a, n), Tensor64::borrow(b, n), kind, tc)
+    return 0
+
+$export func ijrsdk_select_f64(double*(cond), double*(a), double*(b), double*(c), int(n)) -> int:
+    if n < 0: return 1
+    if n > 0 and (cond == null or a == null or b == null or c == null): return 1
+    Tensor64 tc = Tensor64::borrow(c, n)
+    Device64::open().select(Tensor64::borrow(cond, n), Tensor64::borrow(a, n), Tensor64::borrow(b, n), tc)
+    return 0
+
+$export func ijrsdk_log_softmax_f64(double*(a), double*(c), int(rows), int(cols)) -> int:
+    if rows < 0 or cols < 0: return 1
+    int n = rows * cols
+    if n > 0 and (a == null or c == null): return 1
+    Tensor64 tc = Tensor64::borrow(c, n)
+    Device64::open().logSoftmax(Tensor64::borrow(a, n), tc, rows, cols)
+    return 0
+
+$export func ijrsdk_log_softmax_backward_f64(double*(g), double*(y), double*(dx), int(rows), int(cols)) -> int:
+    if rows < 0 or cols < 0: return 1
+    int n = rows * cols
+    if n > 0 and (g == null or y == null or dx == null): return 1
+    Tensor64 td = Tensor64::borrow(dx, n)
+    Device64::open().logSoftmaxBackward(Tensor64::borrow(g, n), Tensor64::borrow(y, n), td, rows, cols)
+    return 0
+
+$export func ijrsdk_gather1_f64(double*(src), long long*(idx), double*(dst), int(rows), int(cols)) -> int:
+    if rows < 0 or cols < 0: return 1
+    if rows > 0 and (src == null or idx == null or dst == null): return 1
+    Tensor64 td = Tensor64::borrow(dst, rows)
+    Device64::open().gather1(Tensor64::borrow(src, rows * cols), idx, td, rows, cols)
+    return 0
+
+$export func ijrsdk_gather_vec_f64(double*(src), long long*(idx), double*(dst), int(n), int(src_n)) -> int:
+    if n < 0 or src_n < 0: return 1
+    if n > 0 and (src == null or idx == null or dst == null): return 1
+    Tensor64 td = Tensor64::borrow(dst, n)
+    Device64::open().gatherVec(Tensor64::borrow(src, src_n), idx, td, n)
+    return 0
+
 ` ABI version: bump when the exported signatures change.
 ` 2 added the *_f64 entry points (double buffers) next to the f32 ones.
 ` 3 added the remaining *_f64 entry points (neg, log, relu, softmax, scale,
@@ -626,5 +671,6 @@ $export func ijrsdk_gather_vec(float*(src), long long*(idx), float*(dst), int(n)
 ` 4 added abs, max and min in f64.
 ` 5 added cmp, select, log_softmax, log_softmax_backward and gather1.
 ` 6 added gather_vec.
+` 7 added the f64 twins of cmp, select, log_softmax, its backward and gather.
 $export func ijrsdk_abi_version() -> int:
-    return 6
+    return 7
