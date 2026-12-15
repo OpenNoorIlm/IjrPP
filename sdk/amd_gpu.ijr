@@ -589,6 +589,9 @@ func GpuMap(str(kind), $const array[float](inA), $const array[float](inB), $cons
         return Fail()
     for (int i = shader.size(); i < 64; i++):
         shader.push_back(-1082064896)
+    if shader.size() * 4 > GpuState::size:
+        printl("shader (", shader.size(), " dwords) does not fit the session buffers")
+        return Fail()
     memcpy(GpuState::shMap, &shader[0], shader.size() * 4)
 
     ` ---- the IB ----
@@ -603,6 +606,7 @@ func GpuMap(str(kind), $const array[float](inA), $const array[float](inB), $cons
         ` LDS_SIZE is in units of 128 dwords
         rsrc2 = ((IsaLds_reverse() + 127) / 128) * 32768
     int rsrc1 = 2097217
+    if kind == "matmul": rsrc1 = 2097226   ` 44 VGPRs: the k16 matmul uses v0..v41
     if IsF64ReduceKind(kind) or kind == "matmul64": rsrc1 = 2097218   ` 12 VGPRs: the f64 kernels use v0..v10
     if kind == "softmax64" or kind == "exp64" or kind == "tanh64" or kind == "sigmoid64": rsrc1 = 2097475   ` 16 VGPRs + 48 SGPRs: the software exp64
     if kind == "mean64": rsrc1 = 2097282   ` 12 VGPRs + 16 SGPRs: the mean keeps n in s7
@@ -728,7 +732,7 @@ func GpuMap(str(kind), $const array[float](inA), $const array[float](inB), $cons
         memcpy(&bolist, &blin, sizeof(blin))
         ioctl(GpuState::fd, DRM_IOCTL_AMDGPU_BO_LIST, &bolist)
     if status != 0 or seq == 0:
-        printl("dispatch did not complete")
+        printl("dispatch did not complete: status ", status, " fence ", seq)
         return Fail()
     array[float] cvec
     int nout = count
