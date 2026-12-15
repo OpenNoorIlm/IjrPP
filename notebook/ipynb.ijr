@@ -311,15 +311,31 @@ func IpynbCellExec(JsonValue(cell), bool(v3)) -> int:
 func IsImageMime(str(mime)) -> bool:
     return mime == "image/png" or mime == "image/jpeg" or mime == "image/svg+xml"
 
+` Mimes we know how to display (images are checked separately).
+func KnownTextMime(str(mime)) -> bool:
+    array[str] mimes = ["text/html", "text/markdown", "text/latex", "application/json", "text/csv", "application/javascript", "text/x-python"]
+    for m in mimes:
+        if m == mime:
+            return true
+    return false
+
 ` The first supported mime in a Jupyter data/metadata object, or "".
-` Display priority: images, then html, markdown, latex, json, csv, javascript
-` and plain text.
+` Display priority: images, then the known text mimes, plain text, and
+` finally any other textual mime (application/vnd.*, ...) as monospace text.
 func JsonRichMime(JsonValue(holder)) -> str:
     if holder.kind != 6:
         return ""
-    array[str] mimes = ["image/png", "image/jpeg", "image/svg+xml", "text/html", "text/markdown", "text/latex", "application/json", "text/csv", "application/javascript", "text/plain"]
+    array[str] mimes = ["image/png", "image/jpeg", "image/svg+xml", "text/html", "text/markdown", "text/latex", "application/json", "text/csv", "application/javascript", "text/x-python", "text/plain"]
     for m in mimes:
         if MimePayloadText(m, json_get(holder, m)) != "":
+            return m
+    ` No known mime: keep any other non-image textual payload instead of
+    ` dropping the output.
+    for (int i = 0; i < holder.keys.size(); i++):
+        str m = holder.keys[i]
+        if m.find("image/") == 0:
+            continue
+        if MimePayloadText(m, holder.items[i]) != "":
             return m
     return ""
 
@@ -504,8 +520,11 @@ $QML func NotebookToIpynb(str(text)) -> str:
                             typed = true
                     if not typed:
                         json_put(payload, b.mime, json_string(b.payload))
-                    ` Jupyter clients show text/plain when they know no better
-                    json_put(payload, "text/plain", json_string(b.payload))
+                    ` Jupyter clients show text/plain when they know no
+                    ` better. Unknown mimes keep only their own payload so
+                    ` they survive the import priority on the way back.
+                    if KnownTextMime(b.mime):
+                        json_put(payload, "text/plain", json_string(b.payload))
                     json_put(richOut, "data", payload)
                     json_put(richOut, "metadata", json_object())
                     outputs.push_back(richOut)

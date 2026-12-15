@@ -90,6 +90,10 @@ $QML func CellStreamCount() -> int:
 $QML func InterruptKernel() -> str:
     return Kernel::Interrupt()
 
+` Kill the kernel when SIGINT was not enough (blocked in native code).
+$QML func ForceStopKernel() -> str:
+    return Kernel::ForceStop()
+
 ` ---------------- executed-cell history ----------------
 ` Entries are newest first: index 0 is the most recently run cell.
 

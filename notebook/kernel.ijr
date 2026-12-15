@@ -271,6 +271,18 @@ class Kernel():
             return "[?] cannot interrupt the kernel"
         return "[kernel] interrupt sent"
 
+    ` Last resort when SIGINT is not observed (a cell blocked in native code):
+    ` kill the kernel process. The pending request ends as an error and the
+    ` next run starts a fresh kernel (the session's declarations are lost).
+    Public static func ForceStop() -> str:
+        if Kernel::pid <= 0 and Kernel::pipe == nullptr:
+            return "[?] no kernel to stop"
+        Kernel::pendingDone = true
+        Kernel::pendingResult = "[?] kernel did not stop - killed (declarations lost; the next run starts a new kernel)"
+        Kernel::wedged = true
+        Kernel::Finish()
+        return Kernel::pendingResult
+
     ` Kill the session and start an empty one (Jupyter's "restart kernel").
     Public static func Restart() -> str:
         Kernel::history.clear()

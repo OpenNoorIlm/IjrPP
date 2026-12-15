@@ -167,9 +167,12 @@ Window {
     property bool cellRunning: false
     property var runQueue: []
     property int advanceAfter: -1
-    // The running cell's output: one buffer, shown live, replaced by the
-    // final RESULT. Only one cell runs at a time, so this is its buffer.
-    property string streamText: ""
+    // The running cell's output, kept as a list of chunks (appending a chunk
+    // must not copy the whole text) and joined only for display. Only one
+    // cell runs at a time, so this is its buffer. streamVersion is bumped on
+    // every push so the display binding re-evaluates.
+    property var streamChunks: []
+    property int streamVersion: 0
 
     function rangeCells(from, to) {
         var r = []
@@ -184,7 +187,8 @@ Window {
         focusedCell = i
         runningCell = i
         cellRunning = true
-        streamText = ""
+        streamChunks = []
+        streamVersion = 0
         cells.setProperty(i, "blocks", "")
         // The tag lets the history entry find this cell again.
         ijr.BeginCellAt(cell.code, cell.kind, i)
@@ -197,14 +201,20 @@ Window {
         if (!cellRunning) return
         var i = runningCell
         var chunk = ijr.PollCell()
-        if (chunk.length > 0) streamText = streamText + chunk
+        // O(1) append; the display joins the chunks when the version changes.
+        if (chunk.length > 0) {
+            streamChunks.push(chunk)
+            streamVersion = streamVersion + 1
+        }
         if (ijr.CellBusy()) return
         cellPoll.stop()
+        stopWatch.stop()
         var out = ijr.CellResult()
         cells.setProperty(i, "blocks", out.length > 0 ? JSON.stringify([{ "t": "text", "s": out }]) : "")
         var m = /^\[(\d+)\]/.exec(out)
         if (m) cells.setProperty(i, "exec", parseInt(m[1]))
-        streamText = ""
+        streamChunks = []
+        streamVersion = 0
         finishCell(i)
     }
 
@@ -259,11 +269,13 @@ Window {
     // Abandon a running cell / queue (restart, clear, open).
     function stopRunning() {
         cellPoll.stop()
+        stopWatch.stop()
         cellRunning = false
         runningCell = -1
         runQueue = []
         advanceAfter = -1
-        streamText = ""
+        streamChunks = []
+        streamVersion = 0
     }
 
     function checkCell(i) {
@@ -429,6 +441,16 @@ Window {
         onTriggered: root.pollCell()
     }
 
+    // SIGINT only stops interpreted statements. If the cell is stuck in a
+    // native call, kill the kernel after a grace period.
+    Timer {
+        id: stopWatch
+        interval: 2500
+        onTriggered: {
+            if (root.cellRunning) status.text = ijr.ForceStopKernel()
+        }
+    }
+
     Timer {
         id: shotTimer
         interval: 400
@@ -542,7 +564,11 @@ Window {
             ActionButton { text: "＋ Cell"; onClicked: root.addCell("") }
             ActionButton { text: "Clear"; onClicked: { root.stopRunning(); cells.clear(); root.addCell(""); ijr.ClearHistory(); root.refreshHistory() } }
             ActionButton { text: "⟲ Restart"; onClicked: { root.stopRunning(); status.text = ijr.RestartKernel(); root.refreshHistory() } }
-            ActionButton { text: "■ Stop"; visible: root.cellRunning; onClicked: status.text = ijr.InterruptKernel() }
+            ActionButton {
+                text: "■ Stop"
+                visible: root.cellRunning
+                onClicked: { status.text = ijr.InterruptKernel(); stopWatch.restart() }
+            }
             ActionButton { text: "▶ Run all"; primary: true; onClicked: root.runAll() }
         }
 
@@ -798,7 +824,7 @@ Window {
                         // Live output of the running cell (the final RESULT
                         // replaces it, so nothing is shown twice).
                         Rectangle {
-                            visible: root.runningCell === index && root.streamText.length > 0
+                            visible: root.runningCell === index && root.streamVersion > 0
                             width: parent.width
                             height: streamTextItem.implicitHeight + 16
                             radius: 6
@@ -809,7 +835,9 @@ Window {
                                 id: streamTextItem
                                 anchors.fill: parent
                                 anchors.margins: 8
-                                text: ijr.AnsiHtml(root.streamText)
+                                // streamVersion is a dependency: pushing a
+                                // chunk does not notify on its own.
+                                text: { root.streamVersion; return ijr.AnsiHtml(root.streamChunks.join("")) }
                                 textFormat: Text.RichText
                                 color: "#cfe9da"
                                 font.family: "monospace"
