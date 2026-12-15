@@ -84,4 +84,17 @@ func main() -> int:
     ` f-string interpolation
     str fs = f"n={seven} f={0.5} b={true}"
     if fs != "n=7 f=0.5 b=true": return 14
+    ` guarded integer division / modulo (idiv/imod and the compound forms)
+    int z = 0
+    int dz = 7 / z else -1
+    if dz != -1: return 15
+    int mz = 7 % z else -2
+    if mz != -2: return 16
+    int cq = 9
+    cq /= 2
+    if cq != 4: return 17
+    int cm = 9
+    cm %= 4
+    if cm != 1: return 18
+    if 7 / 2 != 3 or 7 % 2 != 1: return 19
     return 0

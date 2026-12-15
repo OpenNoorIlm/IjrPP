@@ -91,6 +91,12 @@ The runtime surface:
 - helpers in `namespace ijr`: `print`, `printl`, `barrier` (global), the
   `input_*` readers, `error`/`set_error` (see `docs/runtime.md`), `to_str`,
   `fmt` (f-string interpolation, like printing), `bits`/`bitlen`/`mag`, `cmp`,
+  `idiv`/`imod` (integer `/` and `%`: a zero divisor throws
+  `std::runtime_error("division by zero")` / `("modulo by zero")`, which an
+  `else` arm catches - the interpreter's behaviour; integral operands only,
+  so float division stays IEEE and user overloads are untouched) and
+  `idiv_assign`/`imod_assign` (the `/=`, `%=` forms: the target is evaluated
+  once and taken by reference),
   `await_value` (the value of an else-guarded expression; the await runtime
   adds a `Task<T>` overload that drives the task inside the guarded region),
   `await_or` (co_await on anything: a handle stays awaitable, any other value
@@ -128,6 +134,10 @@ bits
 cmp
 error
 fmt
+idiv
+idiv_assign
+imod
+imod_assign
 input_float
 input_int
 input_str

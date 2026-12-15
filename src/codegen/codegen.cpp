@@ -204,7 +204,7 @@ std::string CodeGen::emit(Program& prog) {
     for (auto& f : prog.free_funcs)
         if (!f->template_params.empty()) template_funcs_.insert(f->name);
     // Preamble: forward declarations so fragments compile standalone.
-    out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n#include <cmath>\n#include <functional>\n#include <sstream>\n#include <type_traits>\n";
+    out << "#include <string>\n#include <iostream>\n#include <cstdint>\n#include <cstdio>\n#include <stdexcept>\n#include <vector>\n#include <array>\n#include <cmath>\n#include <functional>\n#include <sstream>\n#include <type_traits>\n#include <limits>\n";
     // where-constraints are enforced with std::is_base_of_v / std::is_same_v.
     bool has_constraints = false;
     for (auto& f : prog.free_funcs) if (!f->constraints.empty()) has_constraints = true;
@@ -310,6 +310,32 @@ inline double input_float(const std::string& prompt = "") {
     // overload that drives the task here, inside the guarded region, so its
     // exception is caught by the else arm.
     out << "template<class T> inline T await_value(T v) { return v; }\n";
+    // Integer division and modulo are undefined in C++ for a zero divisor
+    // (the compiler may even trap), while Ijr++ defines them as runtime
+    // errors - the same ones the interpreter reports, with the same text.
+    // Only integral operands are checked: float division keeps IEEE
+    // semantics and a user type's operator/ is left alone. min / -1 is the
+    // other signed overflow trap; it wraps, as the interpreter's 32-bit
+    // arithmetic does.
+    out << "template<class A, class B> inline auto idiv(A a, B b) -> decltype(a / b) {\n";
+    out << "    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {\n";
+    out << "        if (b == 0) throw std::runtime_error(\"division by zero\");\n";
+    out << "        if constexpr (std::is_signed_v<A> && std::is_signed_v<B>)\n";
+    out << "            if (b == -1 && a == std::numeric_limits<A>::min()) return a;\n";
+    out << "    }\n";
+    out << "    return a / b;\n";
+    out << "}\n";
+    out << "template<class A, class B> inline auto imod(A a, B b) -> decltype(a % b) {\n";
+    out << "    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {\n";
+    out << "        if (b == 0) throw std::runtime_error(\"modulo by zero\");\n";
+    out << "        if constexpr (std::is_signed_v<A> && std::is_signed_v<B>)\n";
+    out << "            if (b == -1) return decltype(a % b)(0);\n";
+    out << "    }\n";
+    out << "    return a % b;\n";
+    out << "}\n";
+    // The compound forms: one evaluation of the target, then the guarded op.
+    out << "template<class T, class U> inline T& idiv_assign(T& t, U u) { return t = idiv(t, u); }\n";
+    out << "template<class T, class U> inline T& imod_assign(T& t, U u) { return t = imod(t, u); }\n";
     out << "}\n";
     // Conversions: str(x) -> ijr::to_str(x), x.bits() -> ijr::bits(x).
     out << R"CPP(namespace ijr {
@@ -1117,8 +1143,8 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
                 case IncOp::AddN: out << fo->init->name << " += " << fo->inc_n; break;
                 case IncOp::SubN: out << fo->init->name << " -= " << fo->inc_n; break;
                 case IncOp::MulN: out << fo->init->name << " *= " << fo->inc_n; break;
-                case IncOp::IntDivN: out << fo->init->name << " /= " << fo->inc_n; break;
-                case IncOp::RevDivN: out << fo->init->name << " = " << fo->inc_n << " / " << fo->init->name; break;
+                case IncOp::IntDivN: out << fo->init->name << " = ijr::idiv(" << fo->init->name << ", " << fo->inc_n << ")"; break;
+                case IncOp::RevDivN: out << fo->init->name << " = ijr::idiv(" << fo->inc_n << ", " << fo->init->name << ")"; break;
             }
             out << ") {\n";
             indent++; out << stmts_str(fo->body); indent--;
@@ -1290,6 +1316,13 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     if (dynamic_cast<SelfExpr*>(&e)) return "(*this)";
 
     if (auto* b = dynamic_cast<BinaryExpr*>(&e)) {
+        // Division and modulo go through the guarded runtime helpers so a
+        // zero divisor is the language's runtime error (catchable by an else
+        // arm) instead of C++ undefined behaviour.
+        if (b->op == BinOp::Div || b->op == BinOp::IntDiv)
+            return "ijr::idiv(" + expr_str(*b->l, false) + ", " + expr_str(*b->r, false) + ")";
+        if (b->op == BinOp::Mod)
+            return "ijr::imod(" + expr_str(*b->l, false) + ", " + expr_str(*b->r, false) + ")";
         std::string op;
         switch (b->op) {
             case BinOp::Add: op="+"; break; case BinOp::Sub: op="-"; break;
@@ -1311,10 +1344,17 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     }
     if (auto* t = dynamic_cast<TernaryExpr*>(&e))
         return "(" + expr_str(*t->cond, false) + " ? " + expr_str(*t->then_e, false) + " : " + expr_str(*t->else_e, false) + ")";
-    if (auto* a = dynamic_cast<AssignExpr*>(&e))
+    if (auto* a = dynamic_cast<AssignExpr*>(&e)) {
+        // Compound / and % keep the guarded behaviour, evaluating the target
+        // once (the helper takes it by reference).
+        if (a->op == "/=")
+            return "ijr::idiv_assign(" + expr_str(*a->target, false) + ", " + expr_str(*a->value, false) + ")";
+        if (a->op == "%=")
+            return "ijr::imod_assign(" + expr_str(*a->target, false) + ", " + expr_str(*a->value, false) + ")";
         return "(" + expr_str(*a->target, false) + " " +
                (a->op.empty() ? std::string("=") : a->op) + " " +
                expr_str(*a->value, false) + ")";
+    }
     if (auto* m = dynamic_cast<MemberExpr*>(&e)) {
         std::string obj = expr_str(*m->obj, false);
         if (m->through_pointer) return "ijr::arrow(" + obj + ")->" + m->member;
