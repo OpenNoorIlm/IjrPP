@@ -98,7 +98,7 @@ The runtime surface:
   so float division stays IEEE and user overloads are untouched) and
   `idiv_assign`/`imod_assign` (the `/=`, `%=` forms: the target is evaluated
   once and taken by reference),
-  `await_value` (the value of an else-guarded expression; the await runtime
+  `arm_assign` (store an else arm's trailing expression, skipped when it is void), `await_value` (the value of an else-guarded expression; the await runtime
   adds a `Task<T>` overload that drives the task inside the guarded region),
   `await_or` (co_await on anything: a handle stays awaitable, any other value
   gets a `Ready<T>` awaiter), `AwaitResult`/`AwaitResultT` (the value type a
@@ -129,6 +129,7 @@ after_fn
 await_or
 await_value
 await_wait
+arm_assign
 arm_value
 arrow
 barrier

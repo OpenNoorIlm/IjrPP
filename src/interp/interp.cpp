@@ -1146,6 +1146,24 @@ struct InterpImpl {
             env->declare(v.name, rv);
             return mkNull();
         }
+        // A declaration whose initializer has an else arm: the arm runs in this
+        // function's frame (a `return` in it returns from the function) and can
+        // name the variable, so declare it first - the compiled backend emits
+        // the equivalent try/catch.
+        if (v.init) {
+            if (auto* ee = as<ElseExpr>(v.init.get())) {
+                bool aliases0 = v.is_simd || v.type.pointer;
+                Cell c = env->declare(v.name, defaultForType(v.type));
+                Value val = evalWithElse(*ee->value, env, ee->els);
+                if (v.type.pointer) val.ptr = true;
+                // A void arm (its trailing call has no value) leaves what the
+                // arm assigned; otherwise the arm's value is the initializer,
+                // like the compiled if constexpr(!is_void_v<...>).
+                if (!returning && val.k != VK::Null)
+                    *c = aliases0 ? val : coerceToType(v.type, cloneValue(val));
+                return mkNull();
+            }
+        }
         Value val;
         if (v.init) val = eval(*v.init, env);
         else if (!v.type.names.empty() && classes.count(v.type.names[0]))

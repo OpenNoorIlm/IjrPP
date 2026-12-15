@@ -346,6 +346,12 @@ template <class R, class F> inline R arm_value(F f) {
     if constexpr (std::is_void_v<std::invoke_result_t<F>>) { f(); return R{}; }
     else return f();
 }
+// The arm's trailing expression as a store: skipped when it is void, so a
+// void arm leaves what the arm itself assigned.
+template <class T, class F> inline void arm_assign(T& t, F f) {
+    if constexpr (std::is_void_v<std::invoke_result_t<F>>) f();
+    else t = f();
+}
 template <class T> inline T* arrow(T* v) { return v; }
 inline std::string to_str(const std::string& s){ return s; }
 inline std::string to_str(const char* s){ return std::string(s); }
@@ -1113,6 +1119,41 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
                 if (dynamic_cast<ArrayLit*>(v->init.get())->items.empty())
                     throw std::runtime_error("array[auto] cannot deduce from an empty literal - name the element type");
                 tn = "std::vector";
+            }
+            // A declaration with an else arm is emitted as the try/catch it
+            // means, not as a lambda: the arm is a real code path of this
+            // function, so `return` in it returns from the function, and the
+            // variable exists before the arm runs (it can name and assign it).
+            if (auto* ee = v->init ? dynamic_cast<ElseExpr*>(v->init.get()) : nullptr) {
+                bool simple_arm = true;
+                for (auto& ast : ee->els.stmts)
+                    if (!dynamic_cast<CallErrStmt*>(ast.get()) && !dynamic_cast<ReturnStmt*>(ast.get()) &&
+                        !dynamic_cast<ExprStmt*>(ast.get())) simple_arm = false;
+                if (plain && has_type && tn != "auto" && !v->is_comptime && !v->is_simd &&
+                    !async_func_ && simple_arm) {
+                    std::string ve = expr_str(*ee->value, true);
+                    if (v->type.pointer) ve = "static_cast<" + base + ">(" + ve + ")";
+                    out << tn << " " << v->name << "{};\n";
+                    pad();
+                    out << "try { " << v->name << " = " << ve << "; } "
+                           "catch (const std::exception& __e) { ijr::set_error(__e.what()); ";
+                    for (size_t i = 0; i < ee->els.stmts.size(); ++i) {
+                        Stmt* ast = ee->els.stmts[i].get();
+                        bool last = i + 1 == ee->els.stmts.size();
+                        if (auto* ac = dynamic_cast<CallErrStmt*>(ast))
+                            out << "throw " << type_to_str(ac->type) << "(" << exprs_csv(ac->args) << "); ";
+                        else if (auto* ar = dynamic_cast<ReturnStmt*>(ast))
+                            out << "return " << (ar->value ? expr_str(*ar->value, true) : "") << "; ";
+                        else if (auto* ax = dynamic_cast<ExprStmt*>(ast)) {
+                            std::string ex = expr_str(*ax->expr, true);
+                            if (last)
+                                out << "ijr::arm_assign(" << v->name << ", [&]() { return " << ex << "; }); ";
+                            else out << ex << "; ";
+                        }
+                    }
+                    out << "}\n";
+                    continue;
+                }
             }
             std::string init;
             if (v->init) {

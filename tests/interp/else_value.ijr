@@ -11,7 +11,23 @@ func main() -> int:
     printl(c)
     int d = (10 / 2) else 99
     printl(d)
+    arms()
     ` the caught error is #error inside the arm
     int e = (10 / z) else (printl(#error); 5)
     printl(e)
+    return 0
+
+` a return inside the arm returns from the function, not from a lambda
+func early(int(n)) -> int:
+    int f = (10 / n) else (return 3)
+    return f
+
+` the arm can name and assign the variable being declared
+func selfassign(int(n)) -> int:
+    int g = (10 / n) else (g = 9)
+    return g
+
+func arms() -> int:
+    printl(early(0), " ", early(5))
+    printl(selfassign(0), " ", selfassign(5))
     return 0

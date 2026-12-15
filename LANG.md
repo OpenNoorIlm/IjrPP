@@ -271,7 +271,13 @@ indexes and pointer targets (`*p += 1`).
 - Scoped names: `std::atoi`, `Qt::AlignCenter`, `QObject::connect`
 - Array literals `[1, 2, 3]`, tuples `(a, b)`
 
-`/` on integers is C++ integer division; `//` is the same. `%` is modulo.
+`/` on integers is C++ integer division; `//` is the same. `%` is modulo,
+for integers only: C++ has no floating-point `%`, so `7.0 % 4.0` is a compile
+error in the compiled backend and a runtime error
+(`modulo needs integer operands`) in the interpreter. A zero divisor is a
+runtime error, not undefined behavior: `ijr::idiv`/`ijr::imod` throw, so an
+`else` arm catches it (the interpreter reports `division by zero` /
+`modulo by zero`).
 `int` is 32-bit in both backends (compiled and interpreted): arithmetic
 wraps two's-complement on overflow. The compiled backend passes `-fwrapv`
 to g++ so this is guaranteed, not C++ undefined behavior
