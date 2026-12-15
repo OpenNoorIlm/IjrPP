@@ -810,6 +810,29 @@ at::Tensor minimum(const at::Tensor& self, const at::Tensor& other) {
                    ijrsdk_min, ijrsdk_min_f64, kMin, kBulkMin);
 }
 
+at::Tensor clamp(const at::Tensor& self, const std::optional<at::Scalar>& min,
+                 const std::optional<at::Scalar>& max) {
+  const bool scalar_bounds =
+      (!min || (!min->isComplex() && !min->isBoolean())) &&
+      (!max || (!max->isComplex() && !max->isBoolean()));
+  if (sdk_ok(self) && scalar_bounds) {
+    // clamp is maximum then minimum against constant tensors; both are SDK
+    // kernels on the device, so this stays one dispatcher entry with no cpu
+    // detour.
+    at::Tensor out = self;
+    if (min.has_value()) {
+      out = torch_ijrsdk::maximum(out,
+                                 at::scalar_tensor(*min, self.options()));
+    }
+    if (max.has_value()) {
+      out = torch_ijrsdk::minimum(out,
+                                 at::scalar_tensor(*max, self.options()));
+    }
+    return out;
+  }
+  return to_device(at::clamp(cpu_alias(self), min, max), self);
+}
+
 at::Tensor sum(const at::Tensor& self, std::optional<at::ScalarType> dtype) {
   if (sdk_ok(self) && (!dtype.has_value() || *dtype == self.scalar_type()) &&
       self.numel() > 0) {
@@ -941,6 +964,7 @@ TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {
   m.impl("sigmoid", TORCH_FN(torch_ijrsdk::sigmoid));
   m.impl("maximum", TORCH_FN(torch_ijrsdk::maximum));
   m.impl("minimum", TORCH_FN(torch_ijrsdk::minimum));
+  m.impl("clamp", TORCH_FN(torch_ijrsdk::clamp));
   m.impl("sum", TORCH_FN(torch_ijrsdk::sum));
   m.impl("_softmax", TORCH_FN(torch_ijrsdk::_softmax));
   m.impl("dot", TORCH_FN(torch_ijrsdk::dot));

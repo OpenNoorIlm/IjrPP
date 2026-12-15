@@ -23,6 +23,7 @@ backend would be.
 | GPU backend | **complete inside the SDK's envelope** | correct at every size thanks to the envelope guards; real GPU memory and bigger GPU kernels are SDK/hardware work |
 | f64 | **complete, CPU kernels only** | correct everywhere; the AMD backend has no f64 kernels yet |
 | nn layers and demos | **complete** | `nn.Linear`/`MLP`, train/adam demos, attention demo checked against aten |
+| real training | **complete** | a full MLP + `CrossEntropyLoss` + Adam run on the device matches cpu at every step (gradients, loss curve, final parameters, 100% accuracy) - `test_training` |
 | matmul speed | **out of scope** | kernel-bound in the SDK (16.7M inner iterations at 256x256); borrowing its inputs measured no gain |
 
 Out of scope here because they are SDK-side or hardware-side: matmul kernel
@@ -33,7 +34,7 @@ compute envelope.
 
 | file | what it is |
 | --- | --- |
-| `csrc/ijr_device.cpp` | PyTorch C++ extension: `c10::Allocator`, `DeviceGuardImplInterface`, `PrivateUse1HooksInterface`, `GeneratorImpl`, the glue kernels (`empty.memory_format`, `empty_strided`, `as_strided`, `_copy_from`, `resize_`) and the compute kernels (add, sub, mul, div, mul.Scalar, relu, sqrt, exp, neg, log, abs, tanh, sigmoid, maximum, minimum, sum, _softmax, dot, mm, mv) |
+| `csrc/ijr_device.cpp` | PyTorch C++ extension: `c10::Allocator`, `DeviceGuardImplInterface`, `PrivateUse1HooksInterface`, `GeneratorImpl`, the glue kernels (`empty.memory_format`, `empty_strided`, `as_strided`, `_copy_from`, `resize_`) and the compute kernels (add, sub, mul, div, mul.Scalar, relu, sqrt, exp, neg, log, abs, tanh, sigmoid, maximum, minimum, clamp, sum, _softmax, dot, mm, mv) |
 | `real_device.py` | loads the extension (`torch.utils.cpp_extension.load`), renames PrivateUse1 to `ijrsdk`, registers `torch.ijrsdk`, registers the IjrSDK-backed aten kernels and a generic fallback |
 | `test_real_device.py` | the test (`make torch-real-device-test`) |
 | `bench_real_device.py` | device vs cpu timings (`python -m torch_ijrsdk.bench_real_device`) |
@@ -68,8 +69,9 @@ compute envelope.
   like ATen).
 * **Compute kernels**: `add.Tensor`, `sub.Tensor`, `mul.Tensor`,
   `div.Tensor`, `mul.Scalar`, `relu`, `sqrt`, `exp`, `neg`, `log`, `abs`,
-  `tanh`, `sigmoid`, `maximum`, `minimum`, `sum`, `_softmax`, `dot`, `mm` and
-  `mv` are C++ functions that call the `ijrsdk_*` C ABI directly (the
+  `tanh`, `sigmoid`, `maximum`, `minimum`, `clamp`, `sum`, `_softmax`, `dot`,
+  `mm` and `mv` are C++ functions that call the `ijrsdk_*` C ABI directly
+  (`clamp` composes the `maximum`/`minimum` kernels; the
   extension links `libijrsdk.so`).  The call is dispatcher -> C++ -> IjrSDK,
   with no Python hop.  They cover f32/f64, the half dtypes (computed in f32),
   broadcasting, and the same cpu-alias stopgap for anything the C ABI cannot
@@ -184,6 +186,10 @@ ok  test_float64         # every bridge op with an f64 export routed to *_f64
                          #   (route counters), correct values, f64 autograd
 ok  test_half_dtypes     # float16/bfloat16: routed through the f32 kernels,
                          #   dtype kept for values, sums and autograd grads
+ok  test_training        # a full MLP + CrossEntropyLoss + Adam run on the
+                         #   device matches cpu at every step (gradients,
+                         #   losses, final parameters, 100% accuracy), with
+                         #   gradient clipping through the native clamp kernel
 ok  test_aten_coverage   # every op the extension exports is mapped to an aten
                          #   kernel that has a PrivateUse1 implementation
 ok  test_gpu_backend     # IjrSDK gpu backend: matmul/elementwise/softmax values

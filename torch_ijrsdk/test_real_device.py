@@ -453,6 +453,108 @@ def test_gpu_backend():
     check("backend restored to cpu", rd.backend() == 0)
 
 
+def test_training():
+    """A full tiny training run on the device, matched against cpu.
+
+    An MLP trained with nn.CrossEntropyLoss and Adam, i.e. the ordinary
+    training loop - forward, loss, backward, optimizer step - with every
+    tensor on the ijrsdk device.  The cpu run starts from the same weights
+    and data, so gradients, losses and the final parameters must agree at
+    every step.  This is the end-to-end proof: the device runs real training
+    code, not just individual ops.
+    """
+    def make_net():
+        # deterministic init, identical for the cpu and device nets
+        torch.manual_seed(1)
+        return torch.nn.Sequential(
+            torch.nn.Linear(8, 16), torch.nn.ReLU(),
+            torch.nn.Linear(16, 4))
+
+    # A 4-class blob problem the MLP can actually learn.
+    # Data is made on the cpu and moved: torch.manual_seed does not seed the
+    # device generator (use torch.ijrsdk.manual_seed_all for that), so making
+    # it on the device would train on different data.
+    torch.manual_seed(0)
+    centers = torch.randn(4, 8) * 2
+    y = torch.randint(0, 4, (48,))
+    x = centers[y] + torch.randn(48, 8) * 0.7
+
+    net_c = make_net()
+    net_d = make_net().to("ijrsdk")
+    net_d.load_state_dict(net_c.state_dict())
+    xd, yd = x.to("ijrsdk"), y.to("ijrsdk")
+
+    loss_fn = torch.nn.CrossEntropyLoss()
+    opt_c = torch.optim.Adam(net_c.parameters(), lr=0.02)
+    opt_d = torch.optim.Adam(net_d.parameters(), lr=0.02)
+
+    # clamp is a native kernel (maximum then minimum against a constant)
+    z = torch.tensor([-2.0, -0.5, 0.0, 0.5, 2.0])
+    zd = z.to("ijrsdk")
+    close("clamp both bounds", zd.clamp(-1.0, 1.0).cpu(), z.clamp(-1.0, 1.0))
+    close("clamp min only", zd.clamp(min=-1.0).cpu(), z.clamp(min=-1.0))
+    close("clamp max only", zd.clamp(max=1.0).cpu(), z.clamp(max=1.0))
+
+    rd.reset_routes()
+    losses_c, losses_d = [], []
+    for step in range(30):
+        opt_c.zero_grad()
+        opt_d.zero_grad()
+        loss_c = loss_fn(net_c(x), y)
+        loss_d = loss_fn(net_d(xd), yd)
+        loss_c.backward()
+        loss_d.backward()
+
+        # the gradients agree at every step (backward through the device)
+        for (name, pc), (_, pd) in zip(net_c.named_parameters(),
+                                      net_d.named_parameters()):
+            check("%s grad is on device" % name,
+                  pd.grad is not None and pd.grad.device.type == "ijrsdk")
+            close("%s grad step %d" % (name, step), pd.grad.cpu(), pc.grad,
+                  tol=1e-4)
+
+        # gradient clipping - a common training pattern - with clamp, a
+        # native device kernel built from the SDK max/min kernels
+        for p in net_c.parameters():
+            if p.grad is not None:
+                p.grad = p.grad.clamp(-0.5, 0.5)
+        for p in net_d.parameters():
+            if p.grad is not None:
+                p.grad = p.grad.clamp(-0.5, 0.5)
+
+        opt_c.step()
+        opt_d.step()
+        losses_c.append(float(loss_c.detach()))
+        losses_d.append(float(loss_d.detach()))
+
+    # the loss curve matches and the run actually learns the problem
+    for step, (lc, ld) in enumerate(zip(losses_c, losses_d)):
+        if abs(lc - ld) > 1e-4:
+            raise AssertionError("loss step %d: %r != %r" % (step, ld, lc))
+    check("loss falls: %r -> %r" % (losses_d[0], losses_d[-1]),
+          losses_d[-1] < 0.1 * losses_d[0])
+    acc_c = float((net_c(x).argmax(1) == y).float().mean())
+    acc_d = float((net_d(xd).argmax(1).cpu() == y).float().mean())
+    check("device training reaches full accuracy, got %r" % (acc_d,),
+          acc_d == 1.0)
+    check("device and cpu accuracy agree, %r vs %r" % (acc_d, acc_c),
+          acc_d == acc_c)
+
+    # and so do the trained parameters
+    for (name, pc), (_, pd) in zip(net_c.named_parameters(),
+                                  net_d.named_parameters()):
+        check("%s stays on device" % name, pd.device.type == "ijrsdk")
+        close("%s after training" % name, pd.cpu(), pc, tol=1e-4)
+
+    # the training steps really went through the native kernels
+    routes = {name for name, n in rd.route_counts().items() if n}
+    check("training routed native kernels, got %r" % (sorted(routes),),
+          {"matmul", "relu", "max", "min"} <= routes)
+
+    # inference after training agrees too
+    close("trained logits", net_d(xd).cpu(), net_c(x), tol=1e-4)
+
+
 def test_aten_coverage():
     from torch_ijrsdk import torch_ext
     torch_ext.register()
@@ -474,7 +576,7 @@ def main():
              test_autograd, test_cpu_roundtrip, test_views,
              test_fallback_views, test_copy_from_and_resize, test_resize,
              test_device_rng, test_float64, test_half_dtypes,
-             test_aten_coverage, test_gpu_backend]
+             test_training, test_aten_coverage, test_gpu_backend]
     for test in tests:
         test()
         print("ok  %s" % test.__name__)

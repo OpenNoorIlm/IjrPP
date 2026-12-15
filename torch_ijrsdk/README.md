@@ -108,6 +108,7 @@ make torch-attention-demo      # attention fwd+bwd vs aten, cpu and device
 | the `ijrsdk` device (PrivateUse1) | **complete**: allocator, guard, generator, kernels |
 | aten coverage | **complete for the bridge's op set** |
 | autograd | **complete** |
+| real training (MLP + CrossEntropyLoss + Adam) | **complete**: matches cpu at every step (`test_training`) |
 | device RNG | **complete for the device generator** (`torch.manual_seed` does not seed it - use `torch.ijrsdk.manual_seed_all`) |
 | performance, torch layer | **complete**: C++ kernels plus the bulk ABI |
 | GPU backend | **works inside the SDK's wave envelope**; real GPU memory is SDK-side |
