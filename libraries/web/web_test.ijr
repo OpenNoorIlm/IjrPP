@@ -125,6 +125,48 @@ func ReadAll(int(fd)) -> str:
     free(buf)
     return resp
 
+` Read exactly n bytes (shorter only on EOF/error).
+func ReadN(int(fd), int(n)) -> str:
+    str r = ""
+    while r.size() < n:
+        str got = web_recv_str(fd, n - r.size())
+        if got.size() == 0: break
+        r = r + got
+    return r
+
+` Bind a loopback echo listener on the first free port in [8400, 8430).
+` Returns the listen fd (and the port), or -1.
+func EchoListen(ref int(out_port)) -> int:
+    for (int p = 8400; p < 8430; p++):
+        int fd = socket(AF_INET, SOCK_STREAM, 0)
+        if fd < 0: return -1
+        int one = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(int))
+        sockaddr_in addr = web_sockaddr("127.0.0.1", p)
+        void* ap = &addr
+        sockaddr* sa = ap
+        if bind(fd, sa, sizeof(sockaddr_in)) == 0 and listen(fd, 4) == 0:
+            ` accept must not block forever if the tunnel never connects
+            timeval etv
+            etv.tv_sec = 5
+            etv.tv_usec = 0
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &etv, sizeof(timeval))
+            out_port = p
+            return fd
+        close(fd)
+    return -1
+
+` Accept one connection and echo it back until the peer closes.
+func EchoServe(int(listen_fd)) -> nothing:
+    int c = accept(listen_fd, null, null)
+    close(listen_fd)
+    if c < 0: return
+    str got = web_recv_str(c, 4096)
+    while got.size() > 0:
+        web_send(c, got)
+        got = web_recv_str(c, 4096)
+    close(c)
+
 ` Read one Content-Length framed response, keeping leftovers in pending.
 func ReadResponse(int(fd), ref str(pending)) -> str:
     while true:
@@ -1047,6 +1089,11 @@ func main() -> int:
     if bad.ok: return 11
     HttpRequest lf = web_parse_request("GET /a HTTP/1.1\nHost: x\n\nbody")
     if not lf.ok or lf.path != "/a" or lf.body != "body": return 12
+    ` CRLF is line framing in the head only: body bytes are kept verbatim
+    HttpRequest crlfb = web_parse_request("POST /x HTTP/1.1\r\nContent-Length: 4\r\n\r\na\r\nb")
+    if crlfb.body != "a\r\nb": return 18
+    HttpRequest chunkb = web_parse_request("POST /x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\na\r\nb\r\n0\r\n\r\n")
+    if chunkb.body != "a\r\nb": return 19
 
     ` ---- string helpers ----
     array[str] parts = web_split("a,b,,c", ",")
@@ -1199,6 +1246,26 @@ func main() -> int:
     str bframe = web_ws_frame(WebSocketFrame::OP_BINARY, big)
     WebSocketFrame pb = web_ws_parse(bframe)
     if pb.payload != big or pb.opcode != 2: return 119
+
+    ` subprotocol negotiation: client preference order, route support set
+    array[str] wsp = ["chat", "superchat"]
+    HttpRequest sp1 = web_parse_request("GET /ws HTTP/1.1\r\nSec-WebSocket-Protocol: bogus, chat\r\n\r\n")
+    if web_ws_pick_protocol(sp1, wsp) != "chat": return 431
+    HttpRequest sp2 = web_parse_request("GET /ws HTTP/1.1\r\nSec-WebSocket-Protocol: superchat, chat\r\n\r\n")
+    if web_ws_pick_protocol(sp2, wsp) != "superchat": return 432
+    array[str] nosp
+    if web_ws_pick_protocol(sp1, nosp) != "": return 433
+    if web_find(web_ws_handshake(up, "chat"), "Sec-WebSocket-Protocol: chat") < 0: return 434
+    if web_find(web_ws_handshake(up), "Sec-WebSocket-Protocol") >= 0: return 435
+    ` ws:// URL parsing (port defaults to 80, path to /)
+    str uh = ""
+    int uport = 0
+    str upath = ""
+    if not web_ws_url("ws://example.com/chat", uh, uport, upath): return 436
+    if uh != "example.com" or uport != 80 or upath != "/chat": return 437
+    if not web_ws_url("ws://example.com:9001", uh, uport, upath): return 438
+    if uport != 9001 or upath != "/": return 439
+    if web_ws_url("http://example.com/", uh, uport, upath): return 440
 
     ` fragmentation: text "he" + ping + continuation "llo" reassembles, and
     ` the ping is delivered in between (control frames interleave)
@@ -1552,6 +1619,8 @@ func main() -> int:
     web_route(srv2.router, "POST", "/echo", HandleEcho)
     web_route(srv2.router, "GET", "/chunked", HandleChunked)
     web_ws_route(srv2.router, "/ws", WsEcho)
+    array[str] wsp_protocols = ["chat", "superchat"]
+    web_ws_route_protocols(srv2.router, "/wsp", WsEcho, wsp_protocols)
     $thread srv_thread = web_run(&srv2)
 
     ` two requests over one keep-alive connection
@@ -1604,6 +1673,24 @@ func main() -> int:
     web_send(wfd, web_ws_client_frame(WebSocketFrame::OP_CLOSE, web_byte_str(3) + web_byte_str(232), "abcd"))
     close(wfd)
 
+    ` ws client helper: handshake + echo over a real connection
+    WebSocket cws = web_ws_connect("ws://127.0.0.1:" + str(srv2.port) + "/ws")
+    if not cws.open: return 441
+    web_ws_send_text(&cws, "from client")
+    WebSocketFrame cwf = web_ws_read(&cws)
+    if cwf.opcode != WebSocketFrame::OP_TEXT or cwf.payload != "echo:from client": return 442
+    web_ws_close(&cws)
+
+    ` subprotocol: the server picks the client's first supported offer
+    array[str] offers = ["superchat", "chat"]
+    WebSocket pws = web_ws_connect_protocols("ws://127.0.0.1:" + str(srv2.port) + "/wsp", offers)
+    if not pws.open: return 443
+    if pws.protocol != "superchat": return 444
+    web_ws_send_text(&pws, "proto")
+    WebSocketFrame pwf = web_ws_read(&pws)
+    if pwf.payload != "echo:proto": return 445
+    web_ws_close(&pws)
+
     ` Expect: 100-continue over HTTP/1.1
     int contres = ContinueClient(srv2.port)
 
@@ -1635,6 +1722,88 @@ func main() -> int:
     if wf.opcode != WebSocketFrame::OP_TEXT or wf.payload != "echo:hi": return 106
     if wf2.opcode != WebSocketFrame::OP_PONG or wf2.payload != "p": return 107
     if wf3.opcode != WebSocketFrame::OP_TEXT or wf3.payload != "echo:frag": return 108
+
+    ` ---- end to end 2b: CONNECT tunneling to a local echo server ----
+    ` authority parsing
+    str ath = ""
+    int atp = 0
+    if not web_split_authority("example.com:8443", ath, atp): return 417
+    if ath != "example.com" or atp != 8443: return 418
+    if not web_split_authority("[::1]:9000", ath, atp): return 419
+    if ath != "::1" or atp != 9000: return 420
+    if web_split_authority("bad:port", ath, atp): return 421
+    if not web_split_authority("example.com", ath, atp) or atp != 443: return 422
+
+    int eport = 0
+    int efd = EchoListen(eport)
+    if efd < 0: return 423
+    $thread echo_thread = EchoServe(efd)
+
+    Server tsrv2
+    int boundt = -1
+    for (int p = 8430; p < 8460; p++):
+        tsrv2.port = p
+        if web_bind(&tsrv2) == 0:
+            boundt = p
+            break
+    if boundt < 0: return 424
+    tsrv2.timeout_ms = 1000
+    web_tunnel_route(tsrv2.router, "127.0.0.1:" + str(eport))
+    web_route(tsrv2.router, "CONNECT", "plain.example:80", HandleConnect)
+    $thread tunnel_thread = web_run(&tsrv2)
+
+    ` collect failures instead of returning, so both threads are joined first
+    int tunres = 0
+    int tfd = Connect(tsrv2.port)
+    if tfd < 0:
+        tunres = 425
+    else:
+        str tpend = ""
+        web_send(tfd, "CONNECT 127.0.0.1:" + str(eport) + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        str established = ReadResponse(tfd, tpend)
+        if web_find(established, "HTTP/1.1 200") != 0:
+            tunres = 426
+        else:
+            web_send(tfd, "hello tunnel")
+            str through = ReadN(tfd, 12)
+            if through != "hello tunnel":
+                tunres = 427
+            else:
+                str bin = "a\r\nb" + web_byte_str(0) + "c"
+                web_send(tfd, bin)
+                str binback = ReadN(tfd, bin.size())
+                if binback != bin: tunres = 428
+        close(tfd)
+    $join echo_thread
+
+    ` a CONNECT route that is not a tunnel still dispatches normally
+    int plainres = 0
+    int pfd = Connect(tsrv2.port)
+    if pfd < 0:
+        plainres = 429
+    else:
+        str ppend = ""
+        web_send(pfd, "CONNECT plain.example:80 HTTP/1.1\r\nHost: plain.example\r\n\r\n")
+        str plain = ReadResponse(pfd, ppend)
+        close(pfd)
+        if web_find(plain, "tunnel:plain.example:80") < 0: plainres = 429
+
+    web_stop(&tsrv2)
+    $join tunnel_thread
+    if tunres != 0: return tunres
+    if plainres != 0: return plainres
+
+    ` web_connect_client fails on a port with no listener
+    int dead = socket(AF_INET, SOCK_STREAM, 0)
+    if dead >= 0:
+        sockaddr_in daddr = web_sockaddr("127.0.0.1", 8499)
+        void* dap = &daddr
+        sockaddr* dsa = dap
+        if bind(dead, dsa, sizeof(sockaddr_in)) == 0:
+            close(dead)
+            if web_connect_client("127.0.0.1", 8499) >= 0: return 430
+        else:
+            close(dead)
 
     ` ---- end to end 3: worker threads keep a stalled client from
     ` monopolizing the accept loop ----

@@ -61,8 +61,11 @@
 `   stream id, trailers without END_STREAM and WINDOW_UPDATE/RST_STREAM on
 `   idle streams are rejected at the right scope. "Expect: 100-continue"
 `   gets an interim 100 response in both HTTP/1.1 and HTTP/2. CONNECT
-`   (no :path/:scheme) is decoded and routed by its :authority; extended
-`   CONNECT (:protocol) is answered 501 because it is not advertised.
+`   (no :path/:scheme) is decoded and routed by its :authority; a CONNECT
+`   route registered with web_tunnel_route proxies the connection instead
+`   (web_connect_client opens the target and a bounded select loop copies
+`   bytes both ways, TLS on the client side included). Extended CONNECT
+`   (:protocol) is answered 501 because it is not advertised.
 `   TLS: set Server.cert and Server.key (PEM files) and web_bind builds an
 `   OpenSSL context; accepted connections are wrapped with SSL_accept and all
 `   reads/writes go through SSL_read/SSL_write (HTTP/1.1, HTTP/2 and
@@ -101,20 +104,23 @@
 `     becomes a separator after decoding.
 `   - Header values are not parsed; bodies are read only up to their framing.
 `   - WebSocket: text/binary/close/ping/pong frames; fragmented messages are
-`     reassembled (continuation frames, control frames interleave), but
-`     there is no extension support: permessage-deflate is declined by the
+`     reassembled (continuation frames, control frames interleave).
+`     Subprotocols are negotiated (the route lists what it speaks and the
+`     client's list picks one), and web_ws_connect is a client handshake.
+`     There is no extension support: permessage-deflate is declined by the
 `     handshake (compression is out of scope, no RSV1 frames are produced or
-`     decoded), and there is no client-side handshake helper.
+`     decoded).
 `   - One connection at a time per worker thread; workers share the listen
 `     socket. Server functions take Server* so a $thread shares the state.
 `
 ` Status (completeness review)
 `   Complete for the scope above: HTTP/1.1 (keep-alive, pipelining, chunked),
-`   routing/middleware, WebSocket (fragmentation included), HTTP/2 over h2c
+`   routing/middleware, WebSocket (fragmentation, subprotocols, client
+`   helper), HTTP/2 over h2c
 `   and ALPN (HPACK, multiplexing, flow control both ways, SETTINGS,
-`   priority, server push), TLS/mTLS, multi-worker serving and clean
-`   shutdown. The parsers are fuzzed (web_fuzz.ijr) and the concurrent
-`   paths are load tested (web_load.ijr).
+`   priority, server push), CONNECT tunneling, TLS/mTLS, multi-worker serving
+`   and clean shutdown. The parsers are fuzzed (web_fuzz.ijr) and the
+`   concurrent paths are load tested (web_load.ijr).
 `   Deliberately out of scope - not unfinished work:
 `   - WebSocket extensions, notably permessage-deflate: no DEFLATE
 `     implementation exists, so the handshake declines them and RSV1
@@ -124,10 +130,8 @@
 `   - exhaustive RFC 9113 policing (every error mapped to its exact scope
 `     and code): the stream state machine covers the common transitions and
 `     the connection is kept memory-safe and bounded rather than
-`     exhaustively conformant. Plain CONNECT is routed like a request, but
-`     the server is not a proxy: it does not tunnel bytes to another host.
-`   - WebSocket subprotocol negotiation: the handshake does not echo
-`     Sec-WebSocket-Protocol, and there is no client-side helper.
+`     exhaustively conformant. CONNECT tunneling is HTTP/1.1 only: h2
+`     CONNECT is routed like a request.
 `   - TLS policy extras (SNI certificate selection, cipher/OCSP config):
 `     OpenSSL defaults plus a single certificate and an optional client CA.
 `   - static-file serving: web_app.ijr shows it built on the API (cookies,
@@ -140,8 +144,10 @@
 `   ijr-compile app.ijr --link -lssl --link -lcrypto
 include <sys/socket.h>
 include <sys/time.h>
+include <sys/select.h>
 include <netinet/in.h>
 include <arpa/inet.h>
+include <netdb.h>
 include <unistd.h>
 include <stdlib.h>
 include <vector>
@@ -177,15 +183,19 @@ class HttpResponse():
     Public str body = ""
     Public bool chunked = false
 
-` One routing entry: METHOD + pattern -> handler.
+` One routing entry: METHOD + pattern -> handler. `tunnel` marks a CONNECT
+` route that proxies bytes (web_tunnel_route) instead of dispatching.
 class Route():
     Public str method = ""
     Public str pattern = ""
+    Public bool tunnel = false
     Public func(HttpRequest) -> HttpResponse handler
 
-` One WebSocket routing entry: path pattern -> upgrade handler.
+` One WebSocket routing entry: path pattern -> upgrade handler, plus the
+` subprotocols (Sec-WebSocket-Protocol) this route can speak.
 class WsRoute():
     Public str pattern = ""
+    Public array[str] protocols
     Public func(WebSocket*, HttpRequest) -> nothing handler
 
 ` Ordered route table: the first matching route wins. `before` is an
@@ -226,6 +236,9 @@ class Server():
     ` Advertised/enforced SETTINGS_MAX_HEADER_LIST_SIZE (uncompressed
     ` name+value+32 per field, RFC 9113 section 6.5.2).
     Public int max_header_list = 16384
+    ` CONNECT tunneling: a tunnel route proxies up to this many bytes per
+    ` connection (the idle timeout is timeout_ms).
+    Public int tunnel_max = 1048576
     Public str cert = ""
     Public str key = ""
     Public bool verify_client = false
@@ -345,6 +358,8 @@ class WebSocket():
     Public bool open = false
     Public str pending = ""
     Public SSL* ssl = null
+    ` The negotiated subprotocol ("" when none was agreed).
+    Public str protocol = ""
     ` reassembly state for a fragmented data message (RFC 6455 section 5.4)
     Public int frag_opcode = -1
     Public str frag_payload = ""
@@ -830,12 +845,19 @@ func web_keep_alive(HttpRequest(req)) -> bool:
 ` Accepts CRLF and bare-LF line endings, decodes the path, dechunks the body.
 func web_parse_request(str(raw)) -> HttpRequest:
     HttpRequest req
-    str norm = web_replace(raw, "\r\n", "\n")
-    int sep = web_find(norm, "\n\n")
-    str head = norm
+    ` Split head from body on the RAW bytes first: CRLF is line framing in the
+    ` head only, so normalizing the whole message would corrupt a body that
+    ` contains CRLF (binary uploads, chunked payloads, ...).
+    int sep = web_find(raw, "\r\n\r\n")
+    int sep_len = 4
+    if sep < 0:
+        sep = web_find(raw, "\n\n")
+        sep_len = 2
+    str head = raw
     if sep >= 0:
-        head = norm.substr(0, sep)
-        req.body = norm.substr(sep + 2, norm.size() - sep - 2)
+        head = raw.substr(0, sep)
+        req.body = raw.substr(sep + sep_len, raw.size() - sep - sep_len)
+    head = web_replace(head, "\r\n", "\n")
     array[str] lines = web_split(head, "\n")
     if lines.size() == 0: return req
     array[str] parts = web_split_ws(lines[0])
@@ -1250,10 +1272,23 @@ func web_ws_accept_key(str(key)) -> str:
 func web_ws_offers_deflate(HttpRequest(req)) -> bool:
     return web_find(web_lower(web_header(req, "Sec-WebSocket-Extensions")), "permessage-deflate") >= 0
 
+` Pick a subprotocol: the first the client offered (its preference order)
+` that the route supports, or "" when there is no overlap. No supported list
+` means no subprotocol is negotiated.
+func web_ws_pick_protocol(HttpRequest(req), array[str](supported)) -> str:
+    if supported.size() == 0: return ""
+    array[str] offered = web_split(web_header(req, "Sec-WebSocket-Protocol"), ",")
+    for (int i = 0; i < offered.size(); i++):
+        str p = web_trim(offered[i])
+        if p.size() == 0: continue
+        if web_contains_str(supported, p): return p
+    return ""
+
 ` The handshake reply: 101 on success, 426 for an unsupported version,
-` "" when the request is not an upgrade. Extensions are declined: the reply
-` carries no Sec-WebSocket-Extensions (permessage-deflate is out of scope).
-func web_ws_handshake(HttpRequest(req)) -> str:
+` "" when the request is not an upgrade. protocol (when non-empty) is echoed
+` in Sec-WebSocket-Protocol. Extensions are declined: the reply carries no
+` Sec-WebSocket-Extensions (permessage-deflate is out of scope).
+func web_ws_handshake(HttpRequest(req), str(protocol = "")) -> str:
     if not web_is_websocket(req): return ""
     if web_header(req, "Sec-WebSocket-Version") != "13":
         return "HTTP/1.1 426 Upgrade Required\r\nSec-WebSocket-Version: 13\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
@@ -1261,6 +1296,8 @@ func web_ws_handshake(HttpRequest(req)) -> str:
     res = res + "Upgrade: websocket\r\n"
     res = res + "Connection: Upgrade\r\n"
     res = res + "Sec-WebSocket-Accept: " + web_ws_accept_key(web_header(req, "Sec-WebSocket-Key")) + "\r\n"
+    if protocol.size() > 0:
+        res = res + "Sec-WebSocket-Protocol: " + protocol + "\r\n"
     res = res + "\r\n"
     return res
 
@@ -1269,6 +1306,15 @@ func web_ws_route(ref Router(router), str(pattern), handler: func(WebSocket*, Ht
     WsRoute r
     r.pattern = web_normalize_path(pattern)
     r.handler = handler
+    router.ws_routes.push_back(r)
+
+` As web_ws_route, with the subprotocols the route can speak: the handshake
+` negotiates one from the client's Sec-WebSocket-Protocol list.
+func web_ws_route_protocols(ref Router(router), str(pattern), handler: func(WebSocket*, HttpRequest) -> nothing, array[str](protocols)) -> nothing:
+    WsRoute r
+    r.pattern = web_normalize_path(pattern)
+    r.handler = handler
+    r.protocols = protocols
     router.ws_routes.push_back(r)
 
 ` Index of the ws route matching path, or -1.
@@ -1467,7 +1513,8 @@ func web_ws_serve(ref Router(router), int(fd), HttpRequest(req), ref str(pending
     if not web_is_websocket(req): return false
     int idx = web_ws_find(router, req.path)
     if idx < 0: return false
-    str hs = web_ws_handshake(req)
+    str proto = web_ws_pick_protocol(req, router.ws_routes[idx].protocols)
+    str hs = web_ws_handshake(req, proto)
     web_send(fd, hs, ssl)
     if web_find(hs, "101") < 0:
         close(fd)
@@ -1477,11 +1524,96 @@ func web_ws_serve(ref Router(router), int(fd), HttpRequest(req), ref str(pending
     ws.open = true
     ws.pending = pending
     ws.ssl = ssl
+    ws.protocol = proto
     pending = ""
     router.ws_routes[idx].handler(&ws, req)
     if ws.open:
         web_ws_close(&ws, 1000)
     return true
+
+` Read from fd until marker is in pending (or EOF). False on EOF/error.
+func web_read_until(int(fd), ref str(pending), str(marker)) -> bool:
+    while web_find(pending, marker) < 0:
+        str got = web_recv_str(fd, 4096)
+        if got.size() == 0: return false
+        pending = pending + got
+    return true
+
+` Parse a ws:// URL into host, port (80 by default) and path ("/" by
+` default). False for anything that is not a ws:// URL.
+func web_ws_url(str(url), ref str(host), ref int(port), ref str(path)) -> bool:
+    if not web_starts_with(web_lower(url), "ws://"): return false
+    str rest = url.substr(5, url.size() - 5)
+    int slash = web_find(rest, "/")
+    str authority = rest
+    path = "/"
+    if slash >= 0:
+        authority = rest.substr(0, slash)
+        path = rest.substr(slash, rest.size() - slash)
+    return web_split_authority(authority, host, port, 80)
+
+` A fresh Sec-WebSocket-Key: base64 of 16 bytes derived from the clock and
+` the pid (a nonce, not a secret).
+func web_ws_key() -> str:
+    timeval tv
+    gettimeofday(&tv, null)
+    str seed = str(tv.tv_sec) + ":" + str(tv.tv_usec) + ":" + str(getpid())
+    str h = web_sha1(seed)
+    return web_base64_encode(h.substr(0, 16))
+
+` Client-side WebSocket handshake for ws://host[:port]/path. Returns an open
+` WebSocket (ws.open true) on success, or a closed one (fd -1) on failure.
+func web_ws_connect(str(url)) -> WebSocket:
+    array[str] no_protocols
+    return web_ws_connect_protocols(url, no_protocols)
+
+` As web_ws_connect, offering protocols in Sec-WebSocket-Protocol; the
+` server's choice lands in WebSocket.protocol.
+func web_ws_connect_protocols(str(url), array[str](protocols)) -> WebSocket:
+    WebSocket ws
+    str host = ""
+    int port = 0
+    str path = ""
+    if not web_ws_url(url, host, port, path): return ws
+    int fd = web_connect_client(host, port)
+    if fd < 0: return ws
+    str key = web_ws_key()
+    str req = "GET " + path + " HTTP/1.1\r\n"
+    req = req + "Host: " + host + ":" + str(port) + "\r\n"
+    req = req + "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+    req = req + "Sec-WebSocket-Key: " + key + "\r\n"
+    req = req + "Sec-WebSocket-Version: 13\r\n"
+    if protocols.size() > 0:
+        req = req + "Sec-WebSocket-Protocol: " + web_join(protocols, ", ") + "\r\n"
+    req = req + "\r\n"
+    if web_send(fd, req) <= 0:
+        close(fd)
+        return ws
+    str pending = ""
+    if not web_read_until(fd, pending, "\r\n\r\n"):
+        close(fd)
+        return ws
+    int sep = web_find(pending, "\r\n\r\n")
+    str head = pending.substr(0, sep)
+    str rest = pending.substr(sep + 4, pending.size() - sep - 4)
+    array[str] lines = web_split(head, "\r\n")
+    if lines.size() == 0 or web_find(lines[0], " 101 ") < 0:
+        close(fd)
+        return ws
+    HttpRequest hreq
+    for (int i = 1; i < lines.size(); i++):
+        int c = web_find(lines[i], ":")
+        if c < 0: continue
+        hreq.header_names.push_back(web_trim(lines[i].substr(0, c)))
+        hreq.header_values.push_back(web_trim(lines[i].substr(c + 1, lines[i].size() - c - 1)))
+    if web_header(hreq, "Sec-WebSocket-Accept") != web_ws_accept_key(key):
+        close(fd)
+        return ws
+    ws.fd = fd
+    ws.open = true
+    ws.pending = rest
+    ws.protocol = web_header(hreq, "Sec-WebSocket-Protocol")
+    return ws
 
 ` ---- application conveniences: cookies, sessions, multipart, templates ----
 
@@ -2942,6 +3074,141 @@ func web_handle_h2(Server*(s), int(fd), ssl: SSL* = null) -> nothing:
     if ssl != null: SSL_shutdown(ssl)
     close(fd)
 
+` ---- CONNECT tunneling ----
+
+` Split an authority ("host:port", "[::1]:port") into host and port (the
+` default port when it is omitted). False when it is malformed.
+func web_split_authority(str(authority), ref str(host), ref int(port), int(default_port = 443)) -> bool:
+    if authority.size() == 0: return false
+    str h = authority
+    str p = ""
+    if authority.substr(0, 1) == "[":
+        int rb = web_find(authority, "]")
+        if rb < 0: return false
+        h = authority.substr(1, rb - 1)
+        if rb + 1 < authority.size() and authority.substr(rb + 1, 1) == ":":
+            p = authority.substr(rb + 2, authority.size() - rb - 2)
+    else:
+        int c = -1
+        for (int i = 0; i < authority.size(); i++):
+            if authority.substr(i, 1) == ":": c = i
+        if c >= 0:
+            h = authority.substr(0, c)
+            p = authority.substr(c + 1, authority.size() - c - 1)
+    if h.size() == 0: return false
+    int pt = default_port
+    if p.size() > 0: pt = web_to_int(p)
+    if pt <= 0 or pt > 65535: return false
+    host = h
+    port = pt
+    return true
+
+` Open a TCP connection to host:port (getaddrinfo + socket + connect, trying
+` every resolved address). Returns the fd, or -1 when nothing connects.
+func web_connect_client(str(host), int(port)) -> int:
+    addrinfo hints
+    ` a C struct local is not zeroed: set every field getaddrinfo reads
+    hints.ai_flags = 0
+    hints.ai_family = AF_UNSPEC
+    hints.ai_socktype = SOCK_STREAM
+    hints.ai_protocol = 0
+    hints.ai_addrlen = 0
+    hints.ai_addr = null
+    hints.ai_canonname = null
+    hints.ai_next = null
+    addrinfo* res = null
+    str service = str(port)
+    if getaddrinfo(host.c_str(), service.c_str(), &hints, &res) != 0: return -1
+    int fd = -1
+    addrinfo* ai = res
+    while ai != null:
+        int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol)
+        if s >= 0:
+            if connect(s, ai->ai_addr, ai->ai_addrlen) == 0:
+                fd = s
+                break
+            close(s)
+        ai = ai->ai_next
+    freeaddrinfo(res)
+    return fd
+
+` Register a CONNECT tunnel route: a CONNECT whose authority matches
+` pattern is proxied to that target instead of being dispatched.
+func web_tunnel_route(ref Router(router), str(pattern)) -> nothing:
+    Route r
+    r.method = "CONNECT"
+    r.pattern = web_normalize_path(pattern)
+    r.tunnel = true
+    router.routes.push_back(r)
+
+` Index of the tunnel route matching path, or -1.
+func web_tunnel_route_find(ref Router(router), str(path)) -> int:
+    for (int i = 0; i < router.routes.size(); i++):
+        if not router.routes[i].tunnel: continue
+        if router.routes[i].method != "CONNECT": continue
+        array[str] names
+        array[str] values
+        if web_match(router.routes[i].pattern, path, names, values): return i
+    return -1
+
+` Copy bytes both ways between two sockets until EOF, an idle timeout or
+` max_bytes in total (a bounded proxy). The client side may be TLS. Returns
+` the number of bytes copied.
+func web_tunnel(int(client_fd), int(target_fd), int(idle_ms = 5000), int(max_bytes = 1048576), ssl: SSL* = null) -> int:
+    int total = 0
+    if idle_ms <= 0: idle_ms = 5000
+    if max_bytes <= 0: max_bytes = 1048576
+    while total < max_bytes:
+        ` decrypted bytes may already sit in the TLS buffer: select() on the
+        ` socket would not report them, so drain them first
+        if ssl != null and SSL_pending(ssl) > 0:
+            str got = web_recv_str(client_fd, 4096, ssl)
+            if got.size() == 0: break
+            if web_send(target_fd, got) <= 0: break
+            total = total + got.size()
+            continue
+        fd_set rfds
+        FD_ZERO(&rfds)
+        FD_SET(client_fd, &rfds)
+        FD_SET(target_fd, &rfds)
+        timeval tv
+        tv.tv_sec = idle_ms / 1000
+        tv.tv_usec = (idle_ms % 1000) * 1000
+        int maxfd = client_fd
+        if target_fd > maxfd: maxfd = target_fd
+        int n = select(maxfd + 1, &rfds, null, null, &tv)
+        if n <= 0: break
+        if FD_ISSET(client_fd, &rfds):
+            str got = web_recv_str(client_fd, 4096, ssl)
+            if got.size() == 0: break
+            if web_send(target_fd, got) <= 0: break
+            total = total + got.size()
+        if FD_ISSET(target_fd, &rfds):
+            str back = web_recv_str(target_fd, 4096)
+            if back.size() == 0: break
+            if web_send(client_fd, back, ssl) <= 0: break
+            total = total + back.size()
+    return total
+
+` Serve one CONNECT by opening its authority and tunneling the connection
+` (including any bytes already buffered in pending).
+func web_tunnel_connect(Server*(s), int(fd), HttpRequest(req), ref str(pending), ssl: SSL* = null) -> nothing:
+    str host = ""
+    int port = 0
+    if not web_split_authority(req.path, host, port):
+        web_send(fd, "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", ssl)
+        return
+    int target = web_connect_client(host, port)
+    if target < 0:
+        web_send(fd, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", ssl)
+        return
+    web_send(fd, "HTTP/1.1 200 Connection Established\r\n\r\n", ssl)
+    if pending.size() > 0:
+        web_send(target, pending)
+        pending = ""
+    web_tunnel(fd, target, s->timeout_ms, s->tunnel_max, ssl)
+    close(target)
+
 ` ---- TLS (OpenSSL) ----
 
 ` Create a server TLS context from PEM certificate/key files (null on error).
@@ -3095,6 +3362,12 @@ func web_handle(Server*(s), int(fd), ssl: SSL* = null) -> nothing:
             break
         if web_ws_serve(s->router, fd, req, pending, ssl):
             $atomic s->requests += 1
+            return
+        if req.method == "CONNECT" and web_tunnel_route_find(s->router, req.path) >= 0:
+            web_tunnel_connect(s, fd, req, pending, ssl)
+            $atomic s->requests += 1
+            if ssl != null: SSL_shutdown(ssl)
+            close(fd)
             return
         HttpResponse resp = web_dispatch(s->router, req)
         if req.keep_alive:

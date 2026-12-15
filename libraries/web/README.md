@@ -138,7 +138,30 @@ ENABLE_PUSH, HEADER_TABLE_SIZE) are respected; our own
 MAX_HEADER_LIST_SIZE is advertised and enforced.
 The stream state machine tracks both halves, `Expect: 100-continue` gets an
 interim 100 response (HTTP/1.1 and HTTP/2), and CONNECT is routed by its
-authority (the server is not a proxy, so it does not tunnel bytes).
+authority. A CONNECT route registered with `web_tunnel_route` is proxied
+instead of dispatched: the server opens the target and copies bytes both ways
+(HTTP/1.1 only; see "CONNECT tunneling" below).
+
+## CONNECT tunneling
+
+`web_tunnel_route(router, "host:port")` turns matching CONNECT requests into a
+proxy. After a `200 Connection Established`, bytes are copied both ways
+between the client socket and the target opened by `web_connect_client`
+(getaddrinfo + socket + connect), for at most `Server.tunnel_max` bytes and
+`Server.timeout_ms` of idleness. TLS on the client side works too.
+
+```ijr
+Server srv
+web_tunnel_route(srv.router, "target.example:443")
+web_tunnel_route(srv.router, "127.0.0.1:9000")
+if web_bind(&srv) != 0: return 1
+web_run(&srv)
+```
+
+The lower-level pieces are `web_split_authority` (host/port parsing, brackets
+for IPv6) and `web_tunnel` (the bounded select loop over two fds). A CONNECT
+route registered with the ordinary `web_route` keeps the old behaviour: it
+just dispatches to the handler.
 
 ## WebSocket
 
@@ -170,6 +193,23 @@ reassembled from continuation frames) and delivers ping/pong/close frames as
 they arrive, even in the middle of a fragmented message. permessage-deflate is
 not implemented: the handshake declines it (no `Sec-WebSocket-Extensions`
 reply), so clients fall back to plain frames.
+
+Subprotocols are negotiated: `web_ws_route_protocols(router, "/ws", Echo,
+["chat", "superchat"])` lists what a route speaks, the server picks the first
+one the client offered, echoes it in `Sec-WebSocket-Protocol`, and the handler
+sees it as `ws->protocol`. The client side has a matching helper:
+
+```ijr
+WebSocket ws = web_ws_connect("ws://127.0.0.1:8080/ws")
+if not ws.open: return 1
+web_ws_send_text(&ws, "hello")
+WebSocketFrame f = web_ws_read(&ws)
+web_ws_close(&ws)
+```
+
+`web_ws_connect_protocols(url, ["chat"])` offers subprotocols; the server's
+choice is `ws.protocol`. Only `ws://` is handled (no `wss://`): wrap the socket
+yourself for TLS.
 
 ## Cookies, sessions, multipart and templates
 
@@ -229,8 +269,8 @@ one-line description from `web.ijr`.
 ### Types
 
 - `Server` - the listening server: `host`, `port`, `workers`, `timeout_ms`,
-  `h2`, `max_streams`, `max_pushes`, `max_header_list`, `cert`, `key`,
-  `verify_client`, `ca`, `router`, `requests`, `running`, `listen_fd`.
+  `h2`, `max_streams`, `max_pushes`, `max_header_list`, `tunnel_max`, `cert`,
+  `key`, `verify_client`, `ca`, `router`, `requests`, `running`, `listen_fd`.
 - `Router` - `routes`, `ws_routes`, `push_triggers`/`push_paths`, `before`.
 - `HttpRequest` - `ok`, `method`, `path`, `query`, `version`, `keep_alive`,
   `header_names`/`header_values`, `body`, `protocol` (extended CONNECT),
@@ -238,7 +278,8 @@ one-line description from `web.ijr`.
 - `HttpResponse` - `status`, `header_names`/`header_values`, `body`, `chunked`.
 - `WebSocketFrame` - `opcode`, `fin`, `masked`, `payload`, plus the
   `OP_CONT`/`OP_TEXT`/`OP_BINARY`/`OP_CLOSE`/`OP_PING`/`OP_PONG` constants.
-- `WebSocket` - `fd`, `open`, `pending`, `ssl`, `frag_opcode`, `frag_payload`.
+- `WebSocket` - `fd`, `open`, `pending`, `ssl`, `protocol` (negotiated
+  subprotocol), `frag_opcode`, `frag_payload`.
 - `Http2Frame` - `type`, `flags`, `stream`, `payload`, plus the frame type and
   flag constants (`DATA`, `HEADERS`, ..., `FLAG_END_STREAM`,
   `FLAG_END_HEADERS`, `ERR_REFUSED_STREAM`).
@@ -370,13 +411,24 @@ one-line description from `web.ijr`.
 - `web_allowed` - Methods allowed on path ("*" means every route), for OPTIONS/Allow.
 - `web_dispatch` - Match req against the router and run the handler (404 when none); OPTIONS without an explicit route answers with Allow.
 
+### CONNECT tunneling
+
+- `web_split_authority` - Split an authority ("host:port", "[::1]:port") into host and port (the default port when it is omitted). False when it is malformed.
+- `web_connect_client` - Open a TCP connection to host:port (getaddrinfo + socket + connect, trying every resolved address). Returns the fd, or -1 when nothing connects.
+- `web_tunnel_route` - Register a CONNECT tunnel route: a CONNECT whose authority matches pattern is proxied to that target instead of being dispatched.
+- `web_tunnel_route_find` - Index of the tunnel route matching path, or -1.
+- `web_tunnel` - Copy bytes both ways between two sockets until EOF, an idle timeout or max_bytes in total (a bounded proxy). The client side may be TLS. Returns the number of bytes copied.
+- `web_tunnel_connect` - Serve one CONNECT by opening its authority and tunneling the connection (including any bytes already buffered in pending).
+
 ### WebSocket (RFC 6455)
 
 - `web_is_websocket` - True when req asks for a WebSocket upgrade.
 - `web_ws_accept_key` - Sec-WebSocket-Accept for a client key: base64(SHA-1(key + GUID)).
 - `web_ws_offers_deflate` - True when the client offered permessage-deflate (it is never negotiated: DEFLATE is out of scope).
-- `web_ws_handshake` - The handshake reply: 101 on success, 426 for an unsupported version, "" when the request is not an upgrade; extensions are declined.
+- `web_ws_pick_protocol` - Pick a subprotocol: the first the client offered (its preference order) that the route supports, or "" when there is no overlap.
+- `web_ws_handshake` - The handshake reply: 101 on success (echoing protocol in Sec-WebSocket-Protocol when non-empty), 426 for an unsupported version, "" when the request is not an upgrade; extensions are declined.
 - `web_ws_route` - Register a WebSocket handler for a path pattern.
+- `web_ws_route_protocols` - As web_ws_route, with the subprotocols the route can speak.
 - `web_ws_find` - Index of the ws route matching path, or -1.
 - `web_ws_mask` - XOR-mask payload with a 4-byte key (WebSocket masking, both directions).
 - `web_ws_payload_len` - Payload length of the first frame header, or -1 for an unsupported/overflowing 64-bit length.
@@ -392,6 +444,11 @@ one-line description from `web.ijr`.
 - `web_ws_send_text` - Send a text frame.
 - `web_ws_close` - Send a close frame (code 1000 by default) and close the socket.
 - `web_ws_serve` - Run the ws route matching req on fd; true when it consumed the connection.
+- `web_read_until` - Read from fd until marker is in pending (or EOF). False on EOF/error.
+- `web_ws_url` - Parse a ws:// URL into host, port (80 by default) and path ("/" by default). False for anything that is not a ws:// URL.
+- `web_ws_key` - A fresh Sec-WebSocket-Key: base64 of 16 bytes derived from the clock and the pid (a nonce, not a secret).
+- `web_ws_connect` - Client-side WebSocket handshake for ws://host[:port]/path. Returns an open WebSocket (ws.open true) on success, or a closed one (fd -1) on failure.
+- `web_ws_connect_protocols` - As web_ws_connect, offering protocols in Sec-WebSocket-Protocol; the server's choice lands in WebSocket.protocol.
 
 ### HTTP/2 framing
 
@@ -499,8 +556,9 @@ one-line description from `web.ijr`.
   MAX_HEADER_LIST_SIZE is advertised and enforced (431 when exceeded) and
   the stream state machine rejects frames on half-closed/closed/idle
   streams, but it is not a byte-exact model of every RFC 9113 transition.
-  CONNECT is routed by its :authority; the server is not a proxy and does
-  not tunnel bytes, and extended CONNECT (:protocol) is answered 501.
+  CONNECT is routed by its :authority; a `web_tunnel_route` proxies it over
+  HTTP/1.1 (h2 CONNECT is routed like a request), and extended CONNECT
+  (:protocol) is answered 501.
 - Requests may be chunked; responses are Content-Length framed unless marked
   with `web_chunked`.
 - Pipelined requests are buffered per connection; the buffer is capped at
@@ -510,9 +568,10 @@ one-line description from `web.ijr`.
   after decoding.
 - Header values are not parsed; bodies are read only up to their framing.
 - WebSocket: text/binary/close/ping/pong frames; fragmented messages are
-  reassembled (continuation frames, control frames interleave), but there is
-  no extension support: permessage-deflate is declined by the handshake
-  (compression is out of scope, no RSV1 frames are produced or decoded), and
-  there is no client-side handshake helper.
+  reassembled (continuation frames, control frames interleave), and
+  subprotocols are negotiated. There is no extension support:
+  permessage-deflate is declined by the handshake (compression is out of
+  scope, no RSV1 frames are produced or decoded). `web_ws_connect` speaks
+  plain `ws://` only (no `wss://`).
 - One connection at a time per worker thread; workers share the listen
   socket. Server functions take `Server*` so a `$thread` shares the state.
