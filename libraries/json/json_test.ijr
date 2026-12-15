@@ -81,5 +81,25 @@ func main() -> int:
     JsonResult rt = json_loads(json_dumps(o2))
     if not rt.ok or json_get(rt.value, "k").text != "v": return 42
     if json_dumps(json_number("1.5e2")) != "1.5e2": return 43
+
+    ` --- nesting limit ---
+    JsonResult deep = json_loads("[[1]]", 1)
+    if deep.ok or deep.error != "Maximum nesting depth exceeded": return 44
+    if not json_loads("[[1]]", 2).ok: return 45
+    if not json_loads("[[1]]").ok: return 46
+    JsonResult deep2 = json_loads("{\"a\": [1]}", 1)
+    if deep2.ok: return 47
+
+    ` --- raw decoding (streaming) ---
+    JsonResult raw = json_raw_decode("1 2", 0)
+    if not raw.ok or raw.end != 1: return 48
+    JsonResult raw2 = json_raw_decode("1 2", raw.end)
+    if not raw2.ok or raw2.end != 3 or json_as_int(raw2.value) != 2: return 49
+    JsonResult raw3 = json_raw_decode("[1] tail", 0)
+    if not raw3.ok or raw3.end != 3 or raw3.value.kind != 5: return 50
+    JsonResult raw4 = json_raw_decode("  \"a\" x", 0)
+    if not raw4.ok or raw4.value.text != "a" or raw4.end != 5: return 51
+    JsonResult whole = json_loads(" 1 ")
+    if not whole.ok or whole.end != 3: return 52
     printl("json ok")
     return 0

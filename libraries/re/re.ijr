@@ -4,11 +4,13 @@
 `   and escaped punctuation, groups (...) and (?:...), named groups
 `   (?P<name>...), alternation |, quantifiers * + ? {m} {m,} {m,n} (greedy and
 `   lazy), backreferences \1..\99, lookahead (?=...) (?!...) and lookbehind
-`   (?<=...) (?<!...), anchors ^ $ \A \Z, \b \B, and the flags IGNORECASE,
-`   MULTILINE, DOTALL.
-` Missing: inline flags, conditional groups, atomic/possessive constructs,
-` Unicode character classes, and the finditer/match object API of the
-` original.  Patterns are byte strings (Ijr++ str).
+`   (?<=...) (?<!...), anchors ^ $ \A \Z, \b \B, the flags IGNORECASE,
+`   MULTILINE, DOTALL (globally or inline as (?i)/(?m)/(?s), and scoped as
+`   (?i:...)), atomic groups (?>...), and possessive quantifiers
+`   (*+ ++ ?+ {m,n}+).
+` Missing: conditional groups, Unicode character classes, and the
+` finditer/match object API of the original.  Patterns are byte strings
+` (Ijr++ str).
 ` Matching is a recursive backtracking VM over a compiled instruction list
 ` with a step limit, so pathological patterns fail instead of hanging.
 ` Lookbehind tries every earlier start position, so it also handles
@@ -109,6 +111,10 @@ class ReNode():
     Public int max = -1
     Public bool greedy = true
     Public bool negate = false
+    ` Inline-flag overrides for this atom: -1 inherit, 1 on, 0 off.
+    Public int fi = -1
+    Public int fm = -1
+    Public int fs = -1
     Public array[int] ranges
     Public array[ReNode] kids
 
@@ -120,6 +126,10 @@ class ReParser():
     Public int ngroups = 0
     ` group_names[g - 1] is the name of group g ("" for unnamed groups)
     Public array[str] group_names
+    ` Inline-flag state: -1 inherit, 1 on, 0 off (saved/restored by scopes).
+    Public int fi = -1
+    Public int fm = -1
+    Public int fs = -1
 
     Public func peek(child: self) -> str:
         if self.pos >= self.pat.size():
@@ -161,10 +171,66 @@ class ReParser():
             ReNode atom = self.parse_atom()
             if not self.ok:
                 return seq
+            atom.fi = self.fi
+            atom.fm = self.fm
+            atom.fs = self.fs
             seq.kids.push_back(self.parse_quant(atom))
             if not self.ok:
                 return seq
         return seq
+
+    ` (?ims) changes the rest of the current scope; (?ims-ims:...) scopes it.
+    Public func parse_flag_group(child: self) -> ReNode:
+        ReNode empty
+        empty.kind = 4
+        self.pos += 1   ` skip '?'
+        int nfi = self.fi
+        int nfm = self.fm
+        int nfs = self.fs
+        bool neg = false
+        while self.pos < self.pat.size():
+            str c = self.peek()
+            if c == "-":
+                neg = true
+                self.pos += 1
+            else if c == "i" or c == "m" or c == "s":
+                int v = neg ? 0 : 1
+                if c == "i":
+                    nfi = v
+                else if c == "m":
+                    nfm = v
+                else:
+                    nfs = v
+                self.pos += 1
+            else:
+                break
+        if self.peek() == ")":
+            self.pos += 1
+            self.fi = nfi
+            self.fm = nfm
+            self.fs = nfs
+            return empty
+        if self.peek() == ":":
+            self.pos += 1
+            int sfi = self.fi
+            int sfm = self.fm
+            int sfs = self.fs
+            self.fi = nfi
+            self.fm = nfm
+            self.fs = nfs
+            ReNode inner = self.parse_alt()
+            if not self.ok:
+                return inner
+            if self.peek() != ")":
+                self.fail("missing ), unterminated subpattern")
+                return inner
+            self.pos += 1
+            self.fi = sfi
+            self.fm = sfm
+            self.fs = sfs
+            return inner
+        self.fail("missing -, : or ) after inline flags")
+        return empty
 
     Public func parse_atom(child: self) -> ReNode:
         ReNode n
@@ -176,6 +242,20 @@ class ReParser():
             self.pos += 1
             if self.peek() == "?":
                 str k = self.peek_at(1)
+                if k == "i" or k == "m" or k == "s" or k == "-":
+                    return self.parse_flag_group()
+                if k == ">":
+                    self.pos += 2
+                    ReNode ainner = self.parse_alt()
+                    if not self.ok:
+                        return n
+                    if self.peek() != ")":
+                        self.fail("missing ), unterminated subpattern")
+                        return n
+                    self.pos += 1
+                    n.kind = 19
+                    n.kids.push_back(ainner)
+                    return n
                 if k == ":":
                     self.pos += 2
                     n = self.parse_alt()
@@ -325,6 +405,14 @@ class ReParser():
         if self.peek() == "?":
             rep.greedy = false
             self.pos += 1
+        else if self.peek() == "+":
+            ` possessive quantifier: make the repeat atomic
+            self.pos += 1
+            rep.kids.push_back(atom)
+            ReNode pos
+            pos.kind = 19
+            pos.kids.push_back(rep)
+            return pos
         rep.kids.push_back(atom)
         return rep
 
@@ -503,6 +591,10 @@ class ReInst():
     Public int a = 0
     Public int b = 0
     Public int flags = 0
+    ` Inline-flag overrides carried from the pattern node (-1 inherit).
+    Public int fi = -1
+    Public int fm = -1
+    Public int fs = -1
     Public array[int] ranges
     Public bool negate = false
 
@@ -516,12 +608,15 @@ func re_compile_node(ReNode(n), ref array[ReInst](prog)) -> nothing:
     if n.kind == 1:
         int at = re_emit(prog, ReOp::CHAR)
         prog[at].a = n.ch
+        prog[at].fi = n.fi
     else if n.kind == 2:
-        re_emit(prog, ReOp::ANY)
+        int at = re_emit(prog, ReOp::ANY)
+        prog[at].fs = n.fs
     else if n.kind == 3:
         int at = re_emit(prog, ReOp::CLASS)
         prog[at].ranges = n.ranges
         prog[at].negate = n.negate
+        prog[at].fi = n.fi
     else if n.kind == 4:
         for kid in n.kids:
             re_compile_node(kid, prog)
@@ -578,9 +673,11 @@ func re_compile_node(ReNode(n), ref array[ReInst](prog)) -> nothing:
                 else:
                     prog[split].a = prog.size()
     else if n.kind == 8:
-        re_emit(prog, ReOp::BOL)
+        int at = re_emit(prog, ReOp::BOL)
+        prog[at].fm = n.fm
     else if n.kind == 9:
-        re_emit(prog, ReOp::EOL)
+        int at = re_emit(prog, ReOp::EOL)
+        prog[at].fm = n.fm
     else if n.kind == 10:
         re_emit(prog, ReOp::ABS_BOL)
     else if n.kind == 11:
@@ -592,6 +689,15 @@ func re_compile_node(ReNode(n), ref array[ReInst](prog)) -> nothing:
     else if n.kind == 14:
         int at = re_emit(prog, ReOp::BACKREF)
         prog[at].a = n.group
+        prog[at].fi = n.fi
+    else if n.kind == 19:
+        ` Atomic group/possessive repeat: run the body once, keep its result.
+        int look = re_emit(prog, ReOp::LOOK)
+        prog[look].a = prog.size()
+        prog[look].flags = 4   ` positive and consuming
+        re_compile_node(n.kids[0], prog)
+        re_emit(prog, ReOp::MATCH)
+        prog[look].b = prog.size()
     else if n.kind >= 15 and n.kind <= 18:
         ` LOOK: run body [a, match), then continue at b.  flags: 1 negative,
         ` 2 lookbehind.
@@ -646,19 +752,35 @@ class ReVm():
     Public int steps = 0
     Public int limit = 1000000
 
-    Public func char_eq(child: self, int(pos), int(ch)) -> bool:
+    Public func inst_ignorecase(child: self, ReInst(in)) -> bool:
+        if in.fi == 1: return true
+        if in.fi == 0: return false
+        return self.ignorecase
+
+    Public func inst_multiline(child: self, ReInst(in)) -> bool:
+        if in.fm == 1: return true
+        if in.fm == 0: return false
+        return self.multiline
+
+    Public func inst_dotall(child: self, ReInst(in)) -> bool:
+        if in.fs == 1: return true
+        if in.fs == 0: return false
+        return self.dotall
+
+    Public func char_eq(child: self, int(pos), int(ch), bool(ic)) -> bool:
         int c = re_byte(self.s, pos)
         if c == ch:
             return true
-        return self.ignorecase and (re_lower(c) == re_lower(ch) or re_upper(c) == re_upper(ch))
+        return ic and (re_lower(c) == re_lower(ch) or re_upper(c) == re_upper(ch))
 
     Public func class_match(child: self, ReInst(in), int(pos)) -> bool:
         int c = re_byte(self.s, pos)
+        bool ic = self.inst_ignorecase(in)
         bool hit = false
         for (int i = 0; i + 1 < in.ranges.size(); i+2):
             if c >= in.ranges[i] and c <= in.ranges[i + 1]:
                 hit = true
-        if not hit and self.ignorecase:
+        if not hit and ic:
             int lo = re_lower(c)
             int up = re_upper(c)
             for (int i = 0; i + 1 < in.ranges.size(); i+2):
@@ -667,12 +789,12 @@ class ReVm():
         return in.negate ? not hit : hit
 
     ` Are the characters at two positions equal (honouring IGNORECASE)?
-    Public func chars_eq(child: self, int(p1), int(p2)) -> bool:
+    Public func chars_eq(child: self, int(p1), int(p2), bool(ic)) -> bool:
         int a = re_byte(self.s, p1)
         int b = re_byte(self.s, p2)
         if a == b:
             return true
-        return self.ignorecase and (re_lower(a) == re_lower(b) or re_upper(a) == re_upper(b))
+        return ic and (re_lower(a) == re_lower(b) or re_upper(a) == re_upper(b))
 
     Public func run(child: self, int(pc), int(pos), array[int](caps), int(depth)) -> ReState:
         if depth > 500:
@@ -683,12 +805,12 @@ class ReVm():
                 return re_fail()
             ReInst in = self.prog[pc]
             if in.op == ReOp::CHAR:
-                if pos >= self.s.size() or not self.char_eq(pos, in.a):
+                if pos >= self.s.size() or not self.char_eq(pos, in.a, self.inst_ignorecase(in)):
                     return re_fail()
                 pos += 1
                 pc += 1
             else if in.op == ReOp::ANY:
-                if pos >= self.s.size() or (not self.dotall and self.s.substr(pos, 1) == "\n"):
+                if pos >= self.s.size() or (not self.inst_dotall(in) and self.s.substr(pos, 1) == "\n"):
                     return re_fail()
                 pos += 1
                 pc += 1
@@ -714,13 +836,13 @@ class ReVm():
                 st.caps = caps
                 return st
             else if in.op == ReOp::BOL:
-                if not (pos == 0 or (self.multiline and self.s.substr(pos - 1, 1) == "\n")):
+                if not (pos == 0 or (self.inst_multiline(in) and self.s.substr(pos - 1, 1) == "\n")):
                     return re_fail()
                 pc += 1
             else if in.op == ReOp::EOL:
                 bool ok = pos == self.s.size()
                 ok = ok or (pos == self.s.size() - 1 and self.s.substr(pos, 1) == "\n")
-                ok = ok or (self.multiline and self.s.substr(pos, 1) == "\n")
+                ok = ok or (self.inst_multiline(in) and self.s.substr(pos, 1) == "\n")
                 if not ok:
                     return re_fail()
                 pc += 1
@@ -753,13 +875,14 @@ class ReVm():
                 if pos + len > self.s.size():
                     return re_fail()
                 for (int k = 0; k < len; k++):
-                    if not self.chars_eq(cs + k, pos + k):
+                    if not self.chars_eq(cs + k, pos + k, self.inst_ignorecase(in)):
                         return re_fail()
                 pos += len
                 pc += 1
             else if in.op == ReOp::LOOK:
                 bool negative = (in.flags & 1) != 0
                 bool behind = (in.flags & 2) != 0
+                bool consume = (in.flags & 4) != 0
                 ReState st
                 st.end = -1
                 if behind:
@@ -777,6 +900,8 @@ class ReVm():
                     return re_fail()
                 if not negative:
                     caps = st.caps
+                    if consume:
+                        pos = st.end
                 pc = in.b
             else:
                 return re_fail()
@@ -801,13 +926,17 @@ class Regex():
             if self.group_names[k] == name: return k + 1
         return -1
 
-    ` First match at or after start (anchored: only at start).
-    Public func match_from(child: self, str(s), int(start), bool(anchored)) -> ReMatch:
+    ` First match at or after start (anchored: only at start).  When
+    ` require_end is set the match must also reach the end of the string,
+    ` so the VM keeps backtracking until it does (fullmatch).
+    Public func match_from(child: self, str(s), int(start), bool(anchored), bool(require_end = false)) -> ReMatch:
         ReMatch none
         if not self.ok:
             return none
         array[ReInst] prog
         re_compile_node(self.root, prog)
+        if require_end:
+            re_emit(prog, ReOp::ABS_EOL)
         re_emit(prog, ReOp::MATCH)
         int p = start
         while p <= s.size():
@@ -844,11 +973,7 @@ class Regex():
         return self.match_from(s, 0, true)
 
     Public func fullmatch(child: self, str(s)) -> ReMatch:
-        ReMatch m = self.match_from(s, 0, true)
-        if m.ok and m.end != s.size():
-            ReMatch none
-            return none
-        return m
+        return self.match_from(s, 0, true, true)
 
     Public func search(child: self, str(s)) -> ReMatch:
         return self.match_from(s, 0, false)

@@ -18,6 +18,8 @@ class JsonResult():
     Public int pos = 0
     Public int line = 1
     Public int column = 1
+    ` Where parsing stopped (after the value, or at the error).
+    Public int end = 0
     Public JsonValue value
 
 func json_byte(str(s), int(i)) -> int:
@@ -83,6 +85,9 @@ class JsonParser():
     Public bool ok = true
     Public str error = ""
     Public int error_pos = 0
+    ` Container nesting depth; max_depth 0 means unlimited.
+    Public int depth = 0
+    Public int max_depth = 0
 
     Public func at(child: self, int(i)) -> str:
         if i < 0 or i >= self.src.size():
@@ -278,9 +283,19 @@ class JsonParser():
             v.kind = 4
             v.text = self.parse_string()
         else if c == "{":
+            self.depth += 1
+            if self.max_depth > 0 and self.depth > self.max_depth:
+                self.fail("Maximum nesting depth exceeded", self.pos)
+                return v
             v = self.parse_object()
+            self.depth -= 1
         else if c == "[":
+            self.depth += 1
+            if self.max_depth > 0 and self.depth > self.max_depth:
+                self.fail("Maximum nesting depth exceeded", self.pos)
+                return v
             v = self.parse_array()
+            self.depth -= 1
         else if c == "n" and self.src.substr(self.pos, 4) == "null":
             v.kind = 0
             self.pos += 4
@@ -300,11 +315,24 @@ class JsonParser():
                 self.fail("Expecting value", start)
         return v
 
-` Parse a JSON document.
-func json_loads(str(s)) -> JsonResult:
+` Fill line/column for a failed result from r.pos (the error offset).
+func json_fill_error(ref JsonResult(r), str(s)) -> nothing:
+    int line = 1
+    for (int i = 0; i < r.pos and i < s.size(); i++):
+        if s.substr(i, 1) == "\n":
+            line += 1
+    r.line = line
+    int last_nl = -1
+    if r.pos > 0:
+        last_nl = s.rfind("\n", r.pos - 1)
+    r.column = r.pos - last_nl
+
+` Parse a JSON document. max_depth limits container nesting (0 = no limit).
+func json_loads(str(s), int(max_depth = 0)) -> JsonResult:
     JsonResult r
     JsonParser p
     p.src = s
+    p.max_depth = max_depth
     p.skip_ws()
     JsonValue v = p.parse_value()
     if p.ok:
@@ -315,16 +343,26 @@ func json_loads(str(s)) -> JsonResult:
     r.error = p.error
     r.pos = p.error_pos
     r.value = v
+    r.end = p.pos
     if not p.ok:
-        int line = 1
-        for (int i = 0; i < p.error_pos and i < s.size(); i++):
-            if s.substr(i, 1) == "\n":
-                line += 1
-        r.line = line
-        int last_nl = -1
-        if p.error_pos > 0:
-            last_nl = s.rfind("\n", p.error_pos - 1)
-        r.column = p.error_pos - last_nl
+        json_fill_error(r, s)
+    return r
+
+` Decode one value starting at idx, leaving trailing text alone (streaming).
+func json_raw_decode(str(s), int(idx = 0)) -> JsonResult:
+    JsonResult r
+    JsonParser p
+    p.src = s
+    p.pos = idx
+    p.skip_ws()
+    JsonValue v = p.parse_value()
+    r.ok = p.ok
+    r.error = p.error
+    r.pos = p.error_pos
+    r.value = v
+    r.end = p.pos
+    if not p.ok:
+        json_fill_error(r, s)
     return r
 
 ` ---- Encoding ----
