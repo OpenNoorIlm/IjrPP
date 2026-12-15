@@ -31,5 +31,8 @@ func main() -> int:
     if later(1) == later(2): return 8
     int c = later(1) > 5 ? 1 : 0
     if c != 1: return 9
+    ` the conversion is const: a task streams (printl) and stringifies
+    printl(later(1))
+    if str(later(2)) != "12": return 10
     printl("prop ok")
     return 0

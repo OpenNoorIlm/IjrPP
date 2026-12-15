@@ -1922,7 +1922,10 @@ struct Task {
         if (!h.promise().value) throw std::runtime_error("await: task finished without a value");
         return std::move(*h.promise().value);
     }
-    operator T() { return get(); }   // blocking fallback outside await
+    // Blocking fallback outside await. const so a Task can be streamed or
+    // passed to a const reference: the conversion does not change the handle,
+    // only the coroutine state it points at.
+    operator T() const { return const_cast<Task*>(this)->get(); }
 };
 
 // co_await on an Awaitable.

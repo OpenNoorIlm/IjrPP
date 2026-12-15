@@ -1,18 +1,33 @@
 # Non-blocking `await` in the compiled backend - design
 
-Status: **stage 1 landed on the C++20 coroutine path, propagation included**.
-A function that has to be async - because it awaits, or because it calls an
-async function for a value - and returns a scalar type is emitted as a C++20
-coroutine returning `ijr::Task<T>`: `await e` becomes `co_await e` and
-`return e` becomes `co_return e`. Inside a coroutine every await is a
-`co_await`, including awaits in `if`/`while`/`for` bodies and conditions, in a
-ternary, in a `return` of another coroutine call, and of a stored `Task<T>`
-awaited later; `await_wait` is only left in non-coroutine code. Programs that
-use `await` are compiled with `-std=c++20`; everything else stays C++17. Where
-propagation stops, a `Task<T>` used as a plain value converts with
-`operator T()`, which drives the scheduler to completion. The interpreter
-already suspends and resumes for real (stackful fibers,
-`src/interp/interp.cpp`). What remains is listed at the end.
+## Verdict
+
+**Complete.**
+- The interpreter is fully non-blocking: `await` suspends a stackful fiber,
+  and a host that owns its event loop drives it cooperatively
+  (`Interpreter::runCooperative` -> `CoopRun::step()` / `resume()`), with
+  several interleaved runs and per-run awaitable bindings.
+- Compiled code is non-blocking in every coroutine context. A function that
+  awaits - directly, or through a call it needs the value of - becomes a C++20
+  coroutine (`ijr::Task<T>`); `await` is `co_await` in `if`/`while`/`for`
+  conditions and bodies, ternaries, returns of coroutine calls, stored tasks
+  awaited later and else-guarded calls. Propagation closes over the call graph
+  to a fixpoint, and await-using programs are compiled with `-std=c++20`.
+- `Task<T>` is never silently dropped: a value use converts it, and a dropped
+  or stored task is driven to completion by its destructor.
+
+**Structurally blocked** (each one is explained under *Remaining limits*):
+- `main` cannot be a coroutine, so the process root always runs the event
+  loop.
+- `co_await` is ill-formed in a handler, so awaits in `else` arms and
+  `@Risk Except` bodies stay blocking.
+- A lambda coroutine needs a fixed coroutine return type; an Ijr lambda has
+  none.
+- `co_await` cannot appear in an unevaluated operand, so an explicit `await`
+  in an else-guarded value cannot be given a type.
+- Class/string and named-return functions stay on the blocking path because
+  `Task<T>` does not convert in every C++ context.
+- Codegen has no types, so propagation matches by name.
 
 ## Why a transform is needed
 
@@ -122,107 +137,103 @@ the compiler generates the state machine:
 
 This is the recommended path once the generated code can move to C++20: it
 removes the hand-written state machine (step 2) entirely. It is now the landed
-path for the supported subset (see the status at the top).
+path for the supported subset (see the verdict at the top).
 
-## Constraints found while scoping the C++20 path
+## Remaining limits
 
-These make even the coroutine path larger than it looks, and shape the subset
-that is landed:
+Each is a precise statement of what is not transformed, why, and what to do
+instead.
 
-- **Lambdas**: an Ijr lambda has no declared return type. A C++ lambda
-  coroutine needs an explicit coroutine return type (`ijr::Task<T>`), so
-  `await` in a lambda needs a codegen decision about the lambda's task type
-  (or a clear rejection).
-- **Handlers**: `co_await` is ill-formed in a `catch` handler, so `await` in an
-  `else` arm or a `@Risk Except` body cannot be transformed by the coroutine
-  path; those functions have to stay on the blocking fallback.
-- **`main`**: a coroutine cannot be `main`; an async `main` becomes
-  `int main() { return ijr::run_task(__ijr_main_async(...)); }`.
-- **Constructors/destructors**: `InMySelf`/`Del` cannot be coroutines; `await`
-  there must stay blocking (or be rejected).
-- **Non-awaited async calls**: dropping a suspended `Task` destroys its frame.
-  Either the task owns itself until completion or the compiler diagnoses
-  "async call must be awaited".
-- **Compile mode**: the transform needs `-std=c++20` for await-using programs
-  only (the rest of the generated code stays C++17).
+### The process root (`main`)
 
-## What is left after this run
+`main` is emitted as an ordinary `int main()`, so its awaits use the blocking
+`ijr::await_wait` and task conversions call `Task::get()`, which pumps
+`AwaitScheduler` until they complete. The C++ standard forbids `main` from
+being a coroutine ([basic.start.main]: "The function main shall not be a
+coroutine"), and a wrapper `int main() { return ijr::run_task(async_main()); }`
+would only move the pump one frame down - something at the root must run the
+event loop. Workaround: run the program from a host that owns the loop (the
+interpreter's cooperative API, or an embedder that drives the runtime). For a
+single-threaded event loop the observable behaviour is the same, since all
+sources still advance during the pump.
 
-- Step 1 (propagation) is implemented for the coroutine-capable subset:
-  - The parser records the functions each function calls in a value context.
-    Codegen seeds the async set with the direct awaits and closes over callers
-    to a fixpoint: if `f` calls an async `g` for a value, `f` is async too
-    (`tests/interp/await_chain.ijr`).
-  - Propagation stops at functions that cannot be coroutines (`main`,
-    constructors/destructors, `@Risk Except` bodies, lambdas, kernels,
-    non-scalar returns, named returns). Those keep the blocking fallback.
-  - Inside a coroutine, an *unawaited* call to an async function is awaited at
-    the call site (`co_await (ijr::await_or(call))`), so template contexts that
-    cannot deduce through `Task<T>` (`printl(f())`, `str(f())`, array
-    literals, ...) work. Contexts where an inserted `co_await` would be
-    ill-formed are excluded: a lambda body, an else arm (a catch), and
-    `auto x = f()` (which keeps the task so it can be awaited later).
-  - An else-guarded call in a coroutine is awaited too: the else lowering
-    becomes a coroutine lambda (`ijr::Task<T>`) whose guarded region may
-    `co_await`, while its arm stays in the catch. An explicit `await` in the
-    guarded value still blocks: the value type would have to be spelled with
-    `decltype`, and a `co_await` in `decltype` is ill-formed
-    (`tests/interp/await_else.ijr`).
-  - Where propagation stopped, an unawaited async call relies on
-    `Task<T>::operator T()` at the call site (the compiled backend drives the
-    task, the interpreter already ran it on its fiber). That conversion covers
-    the contexts the compiler emits for scalar `T`: declaration/assignment,
-    arithmetic and comparison, argument passing, return, ternary and a
-    discarded call (`tests/interp/await_prop.ijr`). It does **not** cover:
-  - template argument deduction, so `printl(f())`, `str(f())`, `fmt(f())` and
-    container literals such as `[f(), 1]` do not compile;
-  - `auto x = f()`, which stores a `Task<T>` (it must then be awaited, and a
-    later member access or compound assignment on `x` does not see `T`);
-  - member access or indexing on the task itself (`f().field`, `f()[0]`);
-  - a function reference to an async function.
-  A call site that cannot convert is a compile-time error, not silent
-  misbehaviour. Making the stopping functions themselves coroutines (e.g. a
-  coroutine `main`, or a lambda with a declared task type) would remove these.
-- A lambda containing `await` still forces its enclosing function onto the
-  blocking path: a C++ lambda coroutine needs a fixed coroutine return type,
-  and an Ijr lambda's return type is deduced from its body - codegen has no
-  type information to spell `ijr::Task<T>` (and callers would then have to
-  await the lambda's task, which they cannot name either). Its awaits lower to
-  `await_wait`, which is correct, just blocking.
-- Propagation matches callers to callees by name; a call to a locally declared
-  name is not counted (it shadows the function), but overloads sharing a name
-  are treated together: if one overload is async, every caller of that name is
-  made async (harmless: a plain value goes through `ijr::await_or`).
-- The coroutine path is disabled per function for `main`, constructors and
-  destructors, `@Risk Except` bodies, lambdas, and kernels; those keep the
-  blocking fallback. `await` in a lambda or handler makes the whole enclosing
-  function fall back. It is also limited to scalar return types: a `Task<T>`
-  for a class/string `T` does not convert in every expression context (e.g.
-  `f() != "x"` or `f().field`), so those functions stay blocking. An
-  else-guarded async call is driven by `ijr::await_value` inside the try, so
-  its exception still reaches the else arm.
-- `await` in a coroutine goes through `ijr::await_or`: a real handle
-  (`Task<T>`/`Awaitable<T>`) suspends, and any other value - e.g. the result of
-  a call that stayed on the blocking path, or `await f()` - is delivered by a
-  `Ready<T>` awaiter that never suspends. The interpreter's `await` yields a
-  non-handle value unchanged for the same reason, so both backends agree.
-- At a stopping point (a non-coroutine) a `Task<T>` is never silently lost:
-  using it as a value converts it (`operator T()`, which drives the scheduler),
-  and dropping it - a discarded statement or a stored task that goes out of
-  scope - is driven to completion by the destructor (the blocking fallback).
-  A task that cannot finish (a source that never completes) is leaked rather
-  than freed under a pending completion callback. The one place a coroutine
-  can still block internally is an else-guarded call (`ijr::await_value`),
-  because `co_await` is ill-formed in the generated lambda/catch.
-- Compiled `await` in `main` still blocks; the interpreter is already
-  non-blocking (fiber suspension) and supports callback-driven sources
-  (`ijr::after_fn`, `on_complete`, `complete`) and host-completed awaitables
-  (`Interpreter::create_host_awaitable`, `add_host_source`). A host that owns
-  its event loop can drive the interpreter instead of blocking it:
-  `Interpreter::runCooperative` creates a run on an interpreter-owned fiber and
-  the returned `CoopRun`'s `step()` / `resume()` advance it across host calls,
-  so a suspended program survives between them. Several runs can be
-  interleaved, each with its own Ijr globals and `bindAwaitable()` host handles
-  (a nested run cannot see another run's awaitables); they share the
-  interpreter's program index, class statics and event loop
-  (`tests/interp/coop_await.cpp`).
+### `await` in a lambda
+
+A lambda containing `await` lowers its awaits to `await_wait` and forces the
+enclosing function onto the blocking path (the parser marks
+`await_unsupported`). A C++ lambda is a coroutine only if its call operator has
+a coroutine return type, and an Ijr lambda has no declared return type - T is
+the awaited value's type, and codegen has no type information to spell
+`ijr::Task<T>` (and the caller, which sees a plain value today, would have to
+await the lambda's task, whose type it cannot name either). Workaround: move
+the awaited code into a named function, which can be a coroutine.
+
+### Explicit `await` in an else-guarded value
+
+`x = await f() else (arm)` keeps the blocking lowering. An else expression is
+emitted as a lambda; inside a coroutine that lambda is a coroutine whose return
+type must be spelled, and the type is derived as
+`ijr::AwaitResultT<decltype(ijr::await_or(v))>`. A `co_await` may not appear in
+an unevaluated operand ([expr.await]: it must be in a potentially-evaluated
+expression), so `decltype` of a value containing `co_await` is ill-formed. The
+parser therefore marks the function blocking. Workaround: drop the explicit
+`await` - `x = f() else (arm)` is awaited inside the coroutine lambda - or
+restructure with an `if`.
+
+### `await` in an else arm or `@Risk Except` body
+
+These awaits stay blocking. An else arm is a C++ `catch` handler and
+`@Risk Except` wraps the body in `try { } catch (...)`, and [expr.await]
+requires an await-expression to appear "outside of a handler". `co_await`
+there is ill-formed C++, so the parser marks the function blocking and the
+await lowers to `await_wait` (correct, just blocking). Workaround: await before
+the guarded call, or keep the arm free of awaits and handle the error after it.
+
+### Stopping points (functions that cannot become coroutines)
+
+- **Non-scalar returns.** `Task<T>::operator T()` only participates where a
+  `T` is required: template argument deduction (`g(f())`), member access
+  (`f().field`) and overload resolution on `Task<T>` itself do not see through
+  it. Inside a coroutine these contexts are fine (the call is awaited at the
+  call site), but a stopping point would fail to compile, so class/string
+  returns keep the blocking path. Workaround: assign to a typed variable first
+  (`str s = f(); printl(s)`) or await it in a coroutine.
+- **Named returns.** The usual call is a destructuring bind,
+  `(q, r) := f()`, lowered to `auto [q, r] = f();`. A `Task<std::tuple<...>>`
+  has no tuple protocol (structured bindings need `std::tuple_size`), so the
+  call site could not consume a task. Workaround: `await f()` in a coroutine
+  yields the value (the call is delivered through `ijr::await_or`).
+- **Constructors and destructors.** They have no return type, so they cannot
+  be coroutines (a coroutine's `promise_type` comes from its return type), and
+  `await` in them stays blocking. Workaround: do the async work in a factory
+  function and construct from its result.
+- **Kernels.** `$kernel` functions are lowered to GPU ISA, where there are no
+  coroutine frames or heap-backed continuations; they never use the transform.
+  There is no workaround on device.
+- **`@Risk Except`.** Excluded besides the handler issue above because its
+  error protocol returns the error value instead of throwing; an await there
+  is marked unsupported. Workaround: `@Risk Try`, or catch at the call site.
+
+### `auto x = f()` stores the task
+
+Deliberate: `auto` is the only way to keep a `Task<T>` for a later `await`, so
+auto initializers are excluded from the inserted await. Consequences:
+`x.field` or `x += 1` do not see `T` (only `await x` does). Workaround: declare
+the type (`int x = f()`) if no later await is needed, or await it immediately.
+
+### Name-based propagation
+
+The parser records callee names, since codegen has no semantic types to resolve
+overloads. Calls to a locally declared name are not counted (it shadows the
+function), but functions sharing a name are treated together: if one overload
+is async, every caller of that name becomes async. This is harmless for
+correctness - a plain value goes through `ijr::await_or` - and costs a
+coroutine frame at most. Workaround: unique function names.
+
+### Function references
+
+A reference to an async function still works when the target type is a
+`std::function<T(...)>`: `Task<T>` converts to `T`, which satisfies
+`is_invocable_r`. It converts at each call, so it blocks; no further limit
+applies today.
+
