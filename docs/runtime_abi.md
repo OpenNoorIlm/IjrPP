@@ -121,6 +121,7 @@ after_fn
 await_or
 await_value
 await_wait
+arrow
 barrier
 bitlen
 bits

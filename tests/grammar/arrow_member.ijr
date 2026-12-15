@@ -1,0 +1,10 @@
+class S():
+    Public int field = 42
+func f(int(x)) -> int: return x
+func main() -> int:
+    S s
+    printl(f(s->field))
+    return 0
+
+` array[T]() in expression position
+func empty_list() -> array[int]: return array[int]()

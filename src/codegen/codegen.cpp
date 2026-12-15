@@ -313,6 +313,9 @@ inline double input_float(const std::string& prompt = "") {
     out << "}\n";
     // Conversions: str(x) -> ijr::to_str(x), x.bits() -> ijr::bits(x).
     out << R"CPP(namespace ijr {
+// a->b where a may be an object (like the interpreter) or a pointer.
+template <class T> inline T* arrow(T& v) { return &v; }
+template <class T> inline T* arrow(T* v) { return v; }
 inline std::string to_str(const std::string& s){ return s; }
 inline std::string to_str(const char* s){ return std::string(s); }
 inline std::string to_str(bool b){ return b ? "true" : "false"; }
@@ -1314,7 +1317,7 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
                expr_str(*a->value, false) + ")";
     if (auto* m = dynamic_cast<MemberExpr*>(&e)) {
         std::string obj = expr_str(*m->obj, false);
-        if (m->through_pointer) return obj + "->" + m->member;
+        if (m->through_pointer) return "ijr::arrow(" + obj + ")->" + m->member;
         return obj + "." + m->member;
     }
     if (auto* aw = dynamic_cast<AwaitExpr*>(&e)) {
@@ -1340,6 +1343,17 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
     }
     if (auto* c = dynamic_cast<CallExpr*>(&e)) {
         auto emit_call = [&]() -> std::string {
+            // array[T]() / local[T]() -> std::vector<T>() in expression position
+            if (auto* ix = dynamic_cast<IndexExpr*>(c->callee.get()))
+                if (auto* id = dynamic_cast<IdentExpr*>(ix->obj.get()))
+                    if ((id->name == "array" || id->name == "local") && ix->args.size() == 1) {
+                        std::string r = "std::vector<" + template_arg_str(*ix->args[0]) + ">(";
+                        for (size_t i = 0; i < c->args.size(); ++i) {
+                            if (i) r += ", ";
+                            r += expr_str(*c->args[i], false);
+                        }
+                        return r + ")";
+                    }
             // x.bits()  ->  ijr::bits(x)
             if (auto* m = dynamic_cast<MemberExpr*>(c->callee.get()))
                 if (m->member == "bits" && c->args.empty())
