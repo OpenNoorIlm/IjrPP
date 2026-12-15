@@ -561,10 +561,60 @@ $export func ijrsdk_min_f64(double*(a), double*(b), double*(c), int(n)) -> int:
     Device64::open().min(BridgeIn64(a, n), BridgeIn64(b, n), r)
     return BridgeOut64(r, c, n)
 
+` ---------------- comparison, select, log-softmax, gather ----------------
+` The pieces a training loss (cross entropy) needs beyond plain arithmetic:
+` comparisons, where/select, a stable log-softmax over the last dimension,
+` its backward, and gather-by-index.  They run on the CPU kernels (the
+` device's memory is host memory, so the caller's buffers are still used in
+` place); the GPU prototype has no shaders for them.
+
+` c[i] = 1.0 if a[i] <op> b[i] else 0.0; kind: 0 <, 1 <=, 2 >, 3 >=, 4 ==, 5 !=.
+$export func ijrsdk_cmp(int(kind), float*(a), float*(b), float*(c), int(n)) -> int:
+    if n < 0 or kind < 0 or kind > 5: return 1
+    if n > 0 and (a == null or b == null or c == null): return 1
+    Tensor tc = Tensor::borrow(c, n)
+    Device::cpu().cmp(Tensor::borrow(a, n), Tensor::borrow(b, n), kind, tc)
+    return 0
+
+` c[i] = cond[i] != 0 ? a[i] : b[i].
+$export func ijrsdk_select(float*(cond), float*(a), float*(b), float*(c), int(n)) -> int:
+    if n < 0: return 1
+    if n > 0 and (cond == null or a == null or b == null or c == null): return 1
+    Tensor tc = Tensor::borrow(c, n)
+    Device::cpu().select(Tensor::borrow(cond, n), Tensor::borrow(a, n), Tensor::borrow(b, n), tc)
+    return 0
+
+` c(rows x cols) = log_softmax(a) over the last dimension.
+$export func ijrsdk_log_softmax(float*(a), float*(c), int(rows), int(cols)) -> int:
+    if rows < 0 or cols < 0: return 1
+    int n = rows * cols
+    if n > 0 and (a == null or c == null): return 1
+    Tensor tc = Tensor::borrow(c, n)
+    Device::cpu().logSoftmax(Tensor::borrow(a, n), tc, rows, cols)
+    return 0
+
+` dx = g - exp(out) * rowsum(g), the backward of log_softmax.
+$export func ijrsdk_log_softmax_backward(float*(g), float*(y), float*(dx), int(rows), int(cols)) -> int:
+    if rows < 0 or cols < 0: return 1
+    int n = rows * cols
+    if n > 0 and (g == null or y == null or dx == null): return 1
+    Tensor td = Tensor::borrow(dx, n)
+    Device::cpu().logSoftmaxBackward(Tensor::borrow(g, n), Tensor::borrow(y, n), td, rows, cols)
+    return 0
+
+` out[i] = src[i * cols + idx[i]] (gather along dim 1).
+$export func ijrsdk_gather1(float*(src), long long*(idx), float*(dst), int(rows), int(cols)) -> int:
+    if rows < 0 or cols < 0: return 1
+    if rows > 0 and (src == null or idx == null or dst == null): return 1
+    Tensor td = Tensor::borrow(dst, rows)
+    Device::cpu().gather1(Tensor::borrow(src, rows * cols), idx, td, rows, cols)
+    return 0
+
 ` ABI version: bump when the exported signatures change.
 ` 2 added the *_f64 entry points (double buffers) next to the f32 ones.
 ` 3 added the remaining *_f64 entry points (neg, log, relu, softmax, scale,
 `   dot, sum).
 ` 4 added abs, max and min in f64.
+` 5 added cmp, select, log_softmax, log_softmax_backward and gather1.
 $export func ijrsdk_abi_version() -> int:
-    return 4
+    return 5

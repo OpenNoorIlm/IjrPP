@@ -24,6 +24,7 @@ backend would be.
 | f64 | **complete, CPU kernels only** | correct everywhere; the AMD backend has no f64 kernels yet |
 | nn layers and demos | **complete** | `nn.Linear`/`MLP`, train/adam demos, attention demo checked against aten |
 | real training | **complete** | a full MLP + `CrossEntropyLoss` + Adam run on the device matches cpu at every step (gradients, loss curve, final parameters, 100% accuracy) - `test_training` |
+| training-loss kernels | **complete for the common case** | `_log_softmax`(+backward), comparisons, where/select, gather and `nll_loss` forward/backward are native (`test_loss_ops`); nll with a `weight` tensor, non-last-dim log_softmax and f64/half losses still take the fallback |
 | matmul speed | **out of scope** | kernel-bound in the SDK (16.7M inner iterations at 256x256); borrowing its inputs measured no gain |
 
 Out of scope here because they are SDK-side or hardware-side: matmul kernel
@@ -34,7 +35,7 @@ compute envelope.
 
 | file | what it is |
 | --- | --- |
-| `csrc/ijr_device.cpp` | PyTorch C++ extension: `c10::Allocator`, `DeviceGuardImplInterface`, `PrivateUse1HooksInterface`, `GeneratorImpl`, the glue kernels (`empty.memory_format`, `empty_strided`, `as_strided`, `_copy_from`, `resize_`) and the compute kernels (add, sub, mul, div, mul.Scalar, relu, sqrt, exp, neg, log, abs, tanh, sigmoid, maximum, minimum, clamp, sum, _softmax, dot, mm, mv) |
+| `csrc/ijr_device.cpp` | PyTorch C++ extension: `c10::Allocator`, `DeviceGuardImplInterface`, `PrivateUse1HooksInterface`, `GeneratorImpl`, the glue kernels (`empty.memory_format`, `empty_strided`, `as_strided`, `_copy_from`, `resize_`) and the compute kernels (add, sub, mul, div, mul.Scalar, relu, sqrt, exp, neg, log, abs, tanh, sigmoid, maximum, minimum, clamp, sum, _softmax, dot, mm, mv, lt/le/gt/ge/eq/ne, where, _log_softmax, _log_softmax_backward_data, nll_loss_forward, nll_loss_backward) |
 | `real_device.py` | loads the extension (`torch.utils.cpp_extension.load`), renames PrivateUse1 to `ijrsdk`, registers `torch.ijrsdk`, registers the IjrSDK-backed aten kernels and a generic fallback |
 | `test_real_device.py` | the test (`make torch-real-device-test`) |
 | `bench_real_device.py` | device vs cpu timings (`python -m torch_ijrsdk.bench_real_device`) |
@@ -78,6 +79,20 @@ compute envelope.
   express (another dtype, a mixed device, `alpha != 1`, a reduction dtype).
   The extension keeps per-op counters (`route_counts()` / `reset_routes()` in
   `real_device.py`) for the tests.
+* **Training-loss kernels**: `lt/le/gt/ge/eq/ne.Tensor`, `where.self` (and
+  the two scalar forms), `_log_softmax`, `_log_softmax_backward_data`,
+  `nll_loss_forward` and `nll_loss_backward` are PrivateUse1 kernels too, so
+  `CrossEntropyLoss` (forward and backward) runs on the device instead of the
+  fallback.  They are backed by new IjrSDK entries - `ijrsdk_cmp`,
+  `ijrsdk_select`, `ijrsdk_log_softmax`, `ijrsdk_log_softmax_backward` and
+  `ijrsdk_gather1` (ABI 5, in `bridge.ijr`), implemented as `Device`
+  kernels in `sdk/sdk.ijr`.  `log_softmax` is the stable
+  `x - max - log(sum(exp(x - max)))` over the last dimension; `nll_loss` is
+  built from gather-by-index, comparison, select and the existing
+  sum/neg/scale kernels, and its backward from the one-hot (`eq`) and
+  `where` kernels.  The comparison/select/gather/log-softmax entries run on
+  the CPU kernels for now (the GPU prototype has no shaders for them); the
+  memory is host memory, so the caller's buffers are still used in place.
 * **Bulk dispatch**: `ijrsdk_bulk(kind, float* a, float* b, float* c, n)` and
   `ijrsdk_bulk_f64(kind, double* a, double* b, double* c, n)` in `bridge.ijr`
   run the same ops on *borrowed views* of the caller's buffers
@@ -190,6 +205,9 @@ ok  test_training        # a full MLP + CrossEntropyLoss + Adam run on the
                          #   device matches cpu at every step (gradients,
                          #   losses, final parameters, 100% accuracy), with
                          #   gradient clipping through the native clamp kernel
+ok  test_loss_ops        # comparisons, where/select, log_softmax (fwd+bwd) and
+                         #   nll_loss (all reductions, ignore_index), values
+                         #   against cpu and the native route counters
 ok  test_aten_coverage   # every op the extension exports is mapped to an aten
                          #   kernel that has a PrivateUse1 implementation
 ok  test_gpu_backend     # IjrSDK gpu backend: matmul/elementwise/softmax values

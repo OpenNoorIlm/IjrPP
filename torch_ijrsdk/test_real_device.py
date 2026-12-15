@@ -546,13 +546,129 @@ def test_training():
         check("%s stays on device" % name, pd.device.type == "ijrsdk")
         close("%s after training" % name, pd.cpu(), pc, tol=1e-4)
 
-    # the training steps really went through the native kernels
+    # the training steps really went through the native kernels - the model
+    # ops and the loss: log_softmax, gather, comparison and where/select
     routes = {name for name, n in rd.route_counts().items() if n}
     check("training routed native kernels, got %r" % (sorted(routes),),
-          {"matmul", "relu", "max", "min"} <= routes)
+          {"matmul", "relu", "max", "min", "log_softmax", "log_softmax_bwd",
+           "gather", "cmp", "select"} <= routes)
 
     # inference after training agrees too
     close("trained logits", net_d(xd).cpu(), net_c(x), tol=1e-4)
+
+
+def test_loss_ops():
+    """The loss pieces: comparisons, where/select, log_softmax, nll_loss.
+
+    Each is checked against the cpu result and, where it is native, for the
+    route counter.  nll_loss with a weight tensor has no native kernel yet
+    (it falls back), but must still be correct.
+    """
+    # ---- comparisons (broadcasting, bool result, native)
+    a = torch.randn(3, 4)
+    b = torch.randn(4)
+    ad, bd = a.to("ijrsdk"), b.to("ijrsdk")
+    for name, got, want in [
+            ("lt", ad < bd, a < b), ("le", ad <= bd, a <= b),
+            ("gt", ad > bd, a > b), ("ge", ad >= bd, a >= b),
+            ("eq", ad == bd, a == b), ("ne", ad != bd, a != b)]:
+        check("%s device" % name, got.device.type == "ijrsdk")
+        check("%s dtype" % name, got.dtype == torch.bool)
+        check("%s value" % name, torch.equal(got.cpu(), want))
+    _, routes = routing(lambda: ad < bd)
+    check("lt routed through IjrSDK, got %r" % (routes,), "cmp" in routes)
+
+    # ---- where / select, tensor and both scalar forms
+    cond = torch.rand(3, 4) > 0.5
+    x, y = torch.randn(3, 4), torch.randn(3, 4)
+    cd, xd, yd = cond.to("ijrsdk"), x.to("ijrsdk"), y.to("ijrsdk")
+    got, routes = routing(lambda: torch.where(cd, xd, yd))
+    check("where routed through IjrSDK, got %r" % (routes,), "select" in routes)
+    close("where tensor", got.cpu(), torch.where(cond, x, y))
+    close("where scalar self", torch.where(cd, 2.0, yd).cpu(),
+          torch.where(cond, 2.0, y))
+    close("where scalar other", torch.where(cd, xd, -1.0).cpu(),
+          torch.where(cond, x, -1.0))
+
+    # ---- log_softmax on the last dim of 1d/2d/3d, forward and backward
+    for shape, dim in (((5,), 0), ((3, 5), 1), ((2, 3, 5), -1)):
+        src = torch.randn(*shape)
+        sd = src.to("ijrsdk").detach().requires_grad_(True)
+        sc = src.detach().clone().requires_grad_(True)
+        got, routes = routing(lambda: torch.log_softmax(sd, dim))
+        check("log_softmax %r routed, got %r" % (shape, routes),
+              "log_softmax" in routes)
+        close("log_softmax %r" % (shape,), got.cpu(),
+              torch.log_softmax(sc, dim), tol=1e-5)
+
+        g = torch.randn(*shape)
+        sd.grad = None
+        _, broutes = routing(
+            lambda: torch.log_softmax(sd, dim).backward(g.to("ijrsdk")))
+        check("log_softmax backward %r routed, got %r" % (shape, broutes),
+              "log_softmax_bwd" in broutes)
+        torch.log_softmax(sc, dim).backward(g)
+        close("log_softmax backward %r" % (shape,), sd.grad.cpu(), sc.grad,
+              tol=1e-5)
+
+    # a non-last dimension is not the native path, but must stay correct
+    src = torch.randn(3, 4)
+    sd = src.to("ijrsdk").detach().requires_grad_(True)
+    sc = src.detach().clone().requires_grad_(True)
+    got = torch.log_softmax(sd, 0)
+    close("log_softmax dim 0 (fallback)", got.cpu(),
+          torch.log_softmax(sc, 0), tol=1e-5)
+    got.sum().backward()
+    torch.log_softmax(sc, 0).sum().backward()
+    close("log_softmax dim 0 backward (fallback)", sd.grad.cpu(), sc.grad,
+          tol=1e-5)
+
+    # ---- nll_loss: every reduction, with and without ignore_index
+    for reduction in ("none", "mean", "sum"):
+        for ign in (-100, 1):
+            lp = torch.log_softmax(torch.randn(6, 4), 1)
+            target = torch.tensor([0, 2, 1, 3, 2, 0])
+            if ign == 1:
+                target[3] = 1
+                target[5] = 1
+            lpd = lp.detach().clone().to("ijrsdk").requires_grad_(True)
+            lpc = lp.detach().clone().requires_grad_(True)
+            td = target.to("ijrsdk")
+            got, routes = routing(
+                lambda: torch.nn.functional.nll_loss(lpd, td,
+                                                    reduction=reduction,
+                                                    ignore_index=ign))
+            want = torch.nn.functional.nll_loss(lpc, target,
+                                               reduction=reduction,
+                                               ignore_index=ign)
+            check("nll %s ignore=%d routed gather, got %r"
+                  % (reduction, ign, routes), "gather" in routes)
+            check("nll %s ignore=%d routed cmp/select, got %r"
+                  % (reduction, ign, routes),
+                  {"cmp", "select"} <= set(routes))
+            close("nll %s ignore=%d" % (reduction, ign), got.cpu(), want)
+            torch.autograd.backward(got, torch.ones_like(got))
+            torch.autograd.backward(want, torch.ones_like(want))
+            close("nll grad %s ignore=%d" % (reduction, ign), lpd.grad.cpu(),
+                  lpc.grad)
+
+    # a weight tensor is not native yet (the kernel falls back) but correct
+    lp = torch.log_softmax(torch.randn(6, 4), 1)
+    target = torch.tensor([0, 2, 1, 3, 2, 0])
+    w = torch.tensor([1.0, 2.0, 3.0, 4.0])
+    got = torch.nn.functional.nll_loss(lp.to("ijrsdk"), target.to("ijrsdk"),
+                                      w.to("ijrsdk"))
+    close("nll with weight (fallback)", got.cpu(),
+          torch.nn.functional.nll_loss(lp, target, w))
+
+    # every one of these is a real PrivateUse1 kernel now
+    for name in ("lt.Tensor", "le.Tensor", "gt.Tensor", "ge.Tensor",
+                 "eq.Tensor", "ne.Tensor", "where.self", "_log_softmax",
+                 "_log_softmax_backward_data", "nll_loss_forward",
+                 "nll_loss_backward"):
+        check("%s has a PrivateUse1 kernel" % name,
+              torch._C._dispatch_has_kernel_for_dispatch_key(
+                  "aten::" + name, torch._C.DispatchKey.PrivateUse1))
 
 
 def test_aten_coverage():
@@ -576,7 +692,8 @@ def main():
              test_autograd, test_cpu_roundtrip, test_views,
              test_fallback_views, test_copy_from_and_resize, test_resize,
              test_device_rng, test_float64, test_half_dtypes,
-             test_training, test_aten_coverage, test_gpu_backend]
+             test_training, test_loss_ops, test_aten_coverage,
+             test_gpu_backend]
     for test in tests:
         test()
         print("ok  %s" % test.__name__)

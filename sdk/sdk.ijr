@@ -477,6 +477,74 @@ class Device():
         for (int i = 0; i < a.size(); i++):
             c.set(i, 1.0 / (1.0 + sdk_exp(-a.get(i))))
 
+    ` Elementwise comparison: kind 0 <, 1 <=, 2 >, 3 >=, 4 ==, 5 !=.
+    ` c is 1.0 where true and 0.0 where false (a Torch bool tensor is filled
+    ` from this).
+    Public func cmp(child: self, Tensor(a), Tensor(b), int(kind), ref Tensor(c)) -> nothing:
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            float x = a.get(i)
+            float y = b.get(i)
+            bool r = false
+            if kind == 0:
+                r = x < y
+            else if kind == 1:
+                r = x <= y
+            else if kind == 2:
+                r = x > y
+            else if kind == 3:
+                r = x >= y
+            else if kind == 4:
+                r = x == y
+            else:
+                r = x != y
+            c.set(i, r ? 1.0 : 0.0)
+
+    ` Elementwise select: c = cond != 0 ? a : b (the where kernel).
+    Public func select(child: self, Tensor(cond), Tensor(a), Tensor(b), ref Tensor(c)) -> nothing:
+        c.resize(a.size())
+        for (int i = 0; i < a.size(); i++):
+            if cond.get(i) != 0.0:
+                c.set(i, a.get(i))
+            else:
+                c.set(i, b.get(i))
+
+    ` Numerically stable log-softmax over rows x cols (the last dimension):
+    ` x - max - log(sum(exp(x - max))).
+    Public func logSoftmax(child: self, Tensor(a), ref Tensor(c), int(rows), int(cols)) -> nothing:
+        c.resize(a.size())
+        for (int r = 0; r < rows; r++):
+            int base = r * cols
+            float m = a.get(base)
+            for (int j = 1; j < cols; j++):
+                float v = a.get(base + j)
+                if v > m:
+                    m = v
+            float s = 0.0
+            for (int j = 0; j < cols; j++):
+                s += sdk_exp(a.get(base + j) - m)
+            float ls = sdk_log(s) + m
+            for (int j = 0; j < cols; j++):
+                c.set(base + j, a.get(base + j) - ls)
+
+    ` The backward of logSoftmax: dx = g - exp(out) * sum(g) per row.
+    Public func logSoftmaxBackward(child: self, Tensor(g), Tensor(y), ref Tensor(dx), int(rows), int(cols)) -> nothing:
+        dx.resize(g.size())
+        for (int r = 0; r < rows; r++):
+            int base = r * cols
+            float s = 0.0
+            for (int j = 0; j < cols; j++):
+                s += g.get(base + j)
+            for (int j = 0; j < cols; j++):
+                dx.set(base + j, g.get(base + j) - sdk_exp(y.get(base + j)) * s)
+
+    ` out[i] = src[i * cols + idx[i]]: gather along dim 1 of a rows x cols
+    ` view (idx is an int array, the caller's int64 indices narrowed).
+    Public func gather1(child: self, Tensor(src), long long*(idx), ref Tensor(dst), int(rows), int(cols)) -> nothing:
+        dst.resize(rows)
+        for (int i = 0; i < rows; i++):
+            dst.set(i, src.get(i * cols + idx[i]))
+
     ` Elementwise rounding and trigonometry, routed to the GPU when it has them.
     Public func floor(child: self, Tensor(a), ref Tensor(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
