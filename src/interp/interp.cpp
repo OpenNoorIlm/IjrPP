@@ -58,23 +58,51 @@ struct Value;
 struct AwaitState;
 using Cell = std::shared_ptr<Value>;
 
-struct Value {
-    VK k = VK::Null;
-    long long i = 0;
-    double f = 0;
-    bool b = false;
-    std::string s;
+// Everything a value can carry besides its tag, scalar payload and string.
+// Most values (int, float, bool, char, string) never allocate it, so the
+// common Value copy stays small; the handful of compound kinds share one.
+struct ValuePayload {
     std::shared_ptr<std::vector<Value>> arr;
     std::shared_ptr<Object> obj;
     std::shared_ptr<FuncVal> fn;
     Cell ref;   // VK::Ref: a pointer to a variable cell (&x)
     std::shared_ptr<AwaitState> aw;   // VK::Await: handle to a later completion
+};
+
+struct Value {
+    VK k = VK::Null;
     // This value is a pointer (or reference) to its payload, not the payload
     // itself: storing it into another location copies the address, so the two
     // locations keep aliasing the same object. Set wherever a value is stored
     // in a pointer-typed spot (declaration, parameter, field, element, return)
     // and cleared by dereference. Values that are not pointers never carry it.
     bool ptr = false;
+    bool b = false;
+    long long i = 0;
+    double f = 0;
+    std::string s;
+    // Compound payload, allocated on first use. A copy shares it, exactly as
+    // the members it holds were shared before; scalars leave it null, which is
+    // what keeps their copies cheap.
+    std::shared_ptr<ValuePayload> p;
+    ValuePayload& payload() {
+        if (!p) p = std::make_shared<ValuePayload>();
+        return *p;
+    }
+    const ValuePayload& payload() const {
+        static const ValuePayload empty;
+        return p ? *p : empty;
+    }
+    std::shared_ptr<std::vector<Value>>& arr() { return payload().arr; }
+    const std::shared_ptr<std::vector<Value>>& arr() const { return payload().arr; }
+    std::shared_ptr<Object>& obj() { return payload().obj; }
+    const std::shared_ptr<Object>& obj() const { return payload().obj; }
+    std::shared_ptr<FuncVal>& fn() { return payload().fn; }
+    const std::shared_ptr<FuncVal>& fn() const { return payload().fn; }
+    Cell& ref() { return payload().ref; }
+    const Cell& ref() const { return payload().ref; }
+    std::shared_ptr<AwaitState>& aw() { return payload().aw; }
+    const std::shared_ptr<AwaitState>& aw() const { return payload().aw; }
     // Note: a VK::Ref produced by &a[i] also sets arr (the array) and i (the
     // element index) - both unused for other Ref values - so pointer
     // arithmetic (p + 1, p[1], p - q) can reach the sibling elements.
@@ -253,12 +281,12 @@ Value mkStr(std::string v) { Value x; x.k = VK::Str; x.s = std::move(v); return 
 Value mkChar(long long code) { Value x; x.k = VK::Char; x.i = (long long)(signed char)(unsigned char)code; return x; }
 Value mkNull() { return Value(); }
 Value mkArray() {
-    Value x; x.k = VK::Array; x.arr = std::make_shared<std::vector<Value>>(); return x;
+    Value x; x.k = VK::Array; x.arr() = std::make_shared<std::vector<Value>>(); return x;
 }
 Value mkError(std::string msg) {
     Value x; x.k = VK::Error; x.s = std::move(msg); return x;
 }
-Value mkFunc(std::shared_ptr<FuncVal> f) { Value x; x.k = VK::Func; x.fn = std::move(f); return x; }
+Value mkFunc(std::shared_ptr<FuncVal> f) { Value x; x.k = VK::Func; x.fn() = std::move(f); return x; }
 // Decode C++ escape sequences in a string literal's text. The lexer keeps
 // them raw (codegen hands them to C++ unchanged), so the interpreter decodes
 // here to produce the same characters the compiled backend gets. Unknown
@@ -359,10 +387,10 @@ std::string valueTypeName(const Value& v) {
         case VK::Str: return "str";
         case VK::Char: return "char";
         case VK::Array: return "array";
-        case VK::Object: return v.obj ? v.obj->cls : "object";
+        case VK::Object: return v.obj() ? v.obj()->cls : "object";
         case VK::Func: return "func";
         case VK::Error: return "error";
-        case VK::Ref: return v.ref ? "ref " + valueTypeName(*v.ref) : "ref";
+        case VK::Ref: return v.ref() ? "ref " + valueTypeName(*v.ref()) : "ref";
         case VK::Await: return "awaitable";
     }
     return "?";
@@ -387,7 +415,7 @@ bool truthy(const Value& v) {
         case VK::Bool: return v.b;
         case VK::Str: return !v.s.empty();
         case VK::Char: return v.i != 0;
-        case VK::Array: return v.arr && !v.arr->empty();
+        case VK::Array: return v.arr() && !v.arr()->empty();
         default: return true;
     }
 }
@@ -407,31 +435,31 @@ std::string toStr(const Value& v) {
         case VK::Str: return v.s;
         case VK::Char: return std::string(1, (char)v.i);
         case VK::Error: return v.s;
-        case VK::Ref: return v.ref ? toStr(*v.ref) : "null";
+        case VK::Ref: return v.ref() ? toStr(*v.ref()) : "null";
         case VK::Await: return "<awaitable>";
         case VK::Func: return "<func>";
         case VK::Object: {
-            std::string r = v.obj ? v.obj->cls : "object";
+            std::string r = v.obj() ? v.obj()->cls : "object";
             r += "(";
             bool first = true;
-            if (v.obj) {
+            if (v.obj()) {
                 std::vector<std::string> keys;
-                for (auto& kv : v.obj->fields) keys.push_back(kv.first);
+                for (auto& kv : v.obj()->fields) keys.push_back(kv.first);
                 std::sort(keys.begin(), keys.end());
                 for (auto& key : keys) {
                     if (!first) r += ", ";
                     first = false;
-                    r += key + "=" + toStr(*v.obj->fields[key]);
+                    r += key + "=" + toStr(*v.obj()->fields[key]);
                 }
             }
             return r + ")";
         }
         case VK::Array: {
             std::string r = "[";
-            if (v.arr)
-                for (size_t i = 0; i < v.arr->size(); ++i) {
+            if (v.arr())
+                for (size_t i = 0; i < v.arr()->size(); ++i) {
                     if (i) r += ", ";
-                    r += toStr((*v.arr)[i]);
+                    r += toStr((*v.arr())[i]);
                 }
             return r + "]";
         }
@@ -610,7 +638,7 @@ struct InterpImpl {
         for (auto& hb : hostBindings) {
             auto c = std::make_shared<Value>();
             c->k = VK::Await;
-            c->aw = hb.second;
+            c->aw() = hb.second;
             globals->vars[hb.first] = c;
         }
     }
@@ -692,31 +720,31 @@ struct InterpImpl {
         // A pointer value aliases its pointee: copying the pointer must not
         // copy the object it points at (that is what a dereference is for).
         if (v.ptr) return v;
-        if (v.k == VK::Array && v.arr) {
-            auto it = cloning.find(v.arr.get());
+        if (v.k == VK::Array && v.arr()) {
+            auto it = cloning.find(v.arr().get());
             if (it != cloning.end()) return it->second;
             Value c = mkArray();
-            cloning[v.arr.get()] = c;
-            for (auto& e : *v.arr) c.arr->push_back(cloneValue(e, depth + 1));
-            cloning.erase(v.arr.get());
+            cloning[v.arr().get()] = c;
+            for (auto& e : *v.arr()) c.arr()->push_back(cloneValue(e, depth + 1));
+            cloning.erase(v.arr().get());
             return c;
         }
-        if (v.k == VK::Object && v.obj) {
-            auto it = cloning.find(v.obj.get());
+        if (v.k == VK::Object && v.obj()) {
+            auto it = cloning.find(v.obj().get());
             if (it != cloning.end()) return it->second;
             auto o = std::make_shared<Object>();
-            o->cls = v.obj->cls;
-            o->decl = v.obj->decl;
-            o->edecl = v.obj->edecl;
-            Value c; c.k = VK::Object; c.obj = o;
-            cloning[v.obj.get()] = c;
-            for (auto& kv : v.obj->fields) {
-                if (fieldIsPointer(*v.obj, kv.first))
+            o->cls = v.obj()->cls;
+            o->decl = v.obj()->decl;
+            o->edecl = v.obj()->edecl;
+            Value c; c.k = VK::Object; c.obj() = o;
+            cloning[v.obj().get()] = c;
+            for (auto& kv : v.obj()->fields) {
+                if (fieldIsPointer(*v.obj(), kv.first))
                     o->fields[kv.first] = std::make_shared<Value>(*kv.second);
                 else
                     o->fields[kv.first] = std::make_shared<Value>(cloneValue(*kv.second, depth + 1));
             }
-            cloning.erase(v.obj.get());
+            cloning.erase(v.obj().get());
             return c;
         }
         return v;
@@ -730,14 +758,14 @@ struct InterpImpl {
     Value sliceTo(const Value& v, const std::string& to) {
         auto o = newObject(to, {}, nullptr);
         for (auto& kv : o->fields) {
-            auto src = v.obj->fields.find(kv.first);
-            if (src == v.obj->fields.end()) continue;
-            if (fieldIsPointer(*v.obj, kv.first)) *kv.second = *src->second;   // pointer: keep the alias
+            auto src = v.obj()->fields.find(kv.first);
+            if (src == v.obj()->fields.end()) continue;
+            if (fieldIsPointer(*v.obj(), kv.first)) *kv.second = *src->second;   // pointer: keep the alias
             else *kv.second = cloneValue(*src->second);
         }
         Value out;
         out.k = VK::Object;
-        out.obj = o;
+        out.obj() = o;
         return out;
     }
 
@@ -745,14 +773,14 @@ struct InterpImpl {
     // array of them) are sliced to the base the type names.
     Value coerceToType(const TypeNode& t, Value v) {
         if (t.pointer) return v;   // pointers keep the object
-        if (v.k == VK::Array && v.arr && !v.ptr && !t.names.empty() && t.names[0] == "array" &&
+        if (v.k == VK::Array && v.arr() && !v.ptr && !t.names.empty() && t.names[0] == "array" &&
             !t.generics.empty()) {
-            for (auto& el : *v.arr) el = coerceToType(*t.generics[0], el);
+            for (auto& el : *v.arr()) el = coerceToType(*t.generics[0], el);
             return v;
         }
-        if (v.k != VK::Object || !v.obj || v.ptr || t.names.empty()) return v;
+        if (v.k != VK::Object || !v.obj() || v.ptr || t.names.empty()) return v;
         const std::string& to = t.names[0];
-        if (v.obj->cls == to || !classes.count(to) || !isOrInherits(v.obj->cls, to)) return v;
+        if (v.obj()->cls == to || !classes.count(to) || !isOrInherits(v.obj()->cls, to)) return v;
         return sliceTo(v, to);
     }
 
@@ -760,10 +788,10 @@ struct InterpImpl {
     // value the storage already holds is its static type (a base-typed
     // variable was initialized as a base object).
     Value sliceToHeld(const Value& held, Value v) {
-        if (v.k != VK::Object || !v.obj || v.ptr) return v;
-        if (held.k != VK::Object || !held.obj || held.ptr) return v;
-        const std::string& to = held.obj->cls;
-        if (v.obj->cls == to || !classes.count(to) || !isOrInherits(v.obj->cls, to)) return v;
+        if (v.k != VK::Object || !v.obj() || v.ptr) return v;
+        if (held.k != VK::Object || !held.obj() || held.ptr) return v;
+        const std::string& to = held.obj()->cls;
+        if (v.obj()->cls == to || !classes.count(to) || !isOrInherits(v.obj()->cls, to)) return v;
         return sliceTo(v, to);
     }
 
@@ -1018,7 +1046,7 @@ struct InterpImpl {
                 Value init = eval(*b->init, env);
                 if (init.k == VK::Array) {
                     for (size_t i = 0; i < b->names.size(); ++i)
-                        env->declare(b->names[i], i < init.arr->size() ? cloneValue((*init.arr)[i]) : mkNull());
+                        env->declare(b->names[i], i < init.arr()->size() ? cloneValue((*init.arr())[i]) : mkNull());
                 } else {
                     for (size_t i = 0; i < b->names.size(); ++i)
                         env->declare(b->names[i], i == 0 ? cloneValue(init) : mkNull());
@@ -1138,12 +1166,12 @@ struct InterpImpl {
                 // variable aliases the elements, as `auto&&` does in C++.
                 LValue iter = lvalueSlot(*fe->iterable, env);
                 Value it = iter.valid ? iter.get() : eval(*fe->iterable, env);
-                if (it.k == VK::Array && it.arr) {
-                    size_t count = it.arr->size();   // range captured once, like C++
-                    for (size_t k = 0; k < count && k < it.arr->size(); ++k) {
+                if (it.k == VK::Array && it.arr()) {
+                    size_t count = it.arr()->size();   // range captured once, like C++
+                    for (size_t k = 0; k < count && k < it.arr()->size(); ++k) {
                         checkDeadline();
                         auto e = child(env);
-                        e->vars[fe->name] = Cell(it.arr, &(*it.arr)[k]);
+                        e->vars[fe->name] = Cell(it.arr(), &(*it.arr())[k]);
                         execBlock(fe->body, e);
                         if (returning) break;                           // propagate the return
                         if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
@@ -1211,8 +1239,8 @@ struct InterpImpl {
         else if (!v.type.names.empty() && classes.count(v.type.names[0]))
             val = instantiate(v.type.names[0], {}, env, 0, typeArgNames(v.type));
         else if (!v.type.names.empty() && datas.count(v.type.names[0])) {
-            Value o; o.k = VK::Object; o.obj = std::make_shared<Object>();
-            o.obj->cls = v.type.names[0];
+            Value o; o.k = VK::Object; o.obj() = std::make_shared<Object>();
+            o.obj()->cls = v.type.names[0];
             val = o;
         }
         else val = defaultForType(v.type);
@@ -1268,8 +1296,8 @@ struct InterpImpl {
     // (primitives match exactly).
     bool matchesConstraint(const Value& v, const std::string& want) {
         const Value* p = &v;
-        if (p->k == VK::Ref && p->ref) p = p->ref.get();
-        if (p->k == VK::Object && p->obj) return isOrInherits(p->obj->cls, want);
+        if (p->k == VK::Ref && p->ref()) p = p->ref().get();
+        if (p->k == VK::Object && p->obj()) return isOrInherits(p->obj()->cls, want);
         std::string have = p->k == VK::Int ? "int" : p->k == VK::Float ? "float"
                          : p->k == VK::Str ? "str" : p->k == VK::Bool ? "bool"
                          : p->k == VK::Char ? "char" : "";
@@ -1419,9 +1447,9 @@ struct InterpImpl {
         // Awaiting a handle suspends until it completes. Any other value is
         // yielded unchanged: a call to an async function already ran on this
         // fiber and produced its value (there is nothing left to wait for).
-        if (v.k != VK::Await || !v.aw) return v;
-        awaitWait(v.aw);
-        return v.aw->value;
+        if (v.k != VK::Await || !v.aw()) return v;
+        awaitWait(v.aw());
+        return v.aw()->value;
     }
 
     Value runFiber(std::function<Value()> body) {
@@ -1581,7 +1609,7 @@ struct InterpImpl {
         run->globals = std::make_shared<Env>();
         argv = args;
         Value av = mkArray();
-        for (auto& a : args) av.arr->push_back(mkStr(a));
+        for (auto& a : args) av.arr()->push_back(mkStr(a));
         run->globals->declare("args", av);
         int id = nextCoopId++;
         coops[id] = run;
@@ -1628,7 +1656,7 @@ struct InterpImpl {
         if (run->globals) {
             auto c = std::make_shared<Value>();
             c->k = VK::Await;
-            c->aw = st;
+            c->aw() = st;
             run->globals->vars[name] = c;
         }
         return st;
@@ -1671,7 +1699,7 @@ struct InterpImpl {
                 for (auto& g : p.group) {
                     Value v = ai < args.size() ? args[ai] : (p.default_value ? eval(*p.default_value, env) : defaultForType(p.type));
                     if (ai < args.size() || !p.default_value) ai++;
-                    if (p.is_ref && v.k == VK::Ref && v.ref) env->vars[g] = v.ref;
+                    if (p.is_ref && v.k == VK::Ref && v.ref()) env->vars[g] = v.ref();
                     else if (p.type.pointer) { v.ptr = true; env->declare(g, v); }
                     else env->declare(g, coerceToType(p.type, cloneValue(v)));
                 }
@@ -1680,8 +1708,8 @@ struct InterpImpl {
             if (p.is_variadic) {
                 Value rest = mkArray();
                 while (ai < args.size()) {
-                    if (p.type.pointer) { args[ai].ptr = true; rest.arr->push_back(args[ai]); }
-                    else rest.arr->push_back(cloneValue(args[ai]));
+                    if (p.type.pointer) { args[ai].ptr = true; rest.arr()->push_back(args[ai]); }
+                    else rest.arr()->push_back(cloneValue(args[ai]));
                     ai++;
                 }
                 env->declare(p.name, rest);
@@ -1691,8 +1719,8 @@ struct InterpImpl {
             if (ai < args.size()) v = args[ai++];
             else if (p.default_value) v = eval(*p.default_value, env);
             else v = defaultForType(p.type);
-            if (p.is_ref && v.k == VK::Ref && v.ref) {
-                env->vars[p.name] = v.ref;   // alias the caller's variable
+            if (p.is_ref && v.k == VK::Ref && v.ref()) {
+                env->vars[p.name] = v.ref();   // alias the caller's variable
             } else if (p.type.pointer) {
                 v.ptr = true;
                 env->declare(p.name, v);    // pointer: alias the pointee
@@ -1722,8 +1750,8 @@ struct InterpImpl {
             Value tup = mkArray();
             for (auto& nr : f.named_rets) {
                 Value rv = **env->find(nr.name);
-                if (nr.type.pointer) { rv.ptr = true; tup.arr->push_back(rv); }
-                else tup.arr->push_back(cloneValue(rv));
+                if (nr.type.pointer) { rv.ptr = true; tup.arr()->push_back(rv); }
+                else tup.arr()->push_back(cloneValue(rv));
             }
             return tup;
         }
@@ -1741,7 +1769,7 @@ struct InterpImpl {
                     if (p.is_ref && ai < args.size() && ai < c.args.size()) {
                         if (auto* id = as<IdentExpr>(c.args[ai].get())) {
                             Cell* cell = env->find(id->name);
-                            if (cell) { Value r; r.k = VK::Ref; r.ref = *cell; args[ai] = r; }
+                            if (cell) { Value r; r.k = VK::Ref; r.ref() = *cell; args[ai] = r; }
                         }
                     }
                 }
@@ -1751,7 +1779,7 @@ struct InterpImpl {
             if (p.is_ref && ai < args.size() && ai < c.args.size()) {
                 if (auto* id = as<IdentExpr>(c.args[ai].get())) {
                     Cell* cell = env->find(id->name);
-                    if (cell) { Value r; r.k = VK::Ref; r.ref = *cell; args[ai] = r; }
+                    if (cell) { Value r; r.k = VK::Ref; r.ref() = *cell; args[ai] = r; }
                 }
             }
             ai++;
@@ -1759,10 +1787,10 @@ struct InterpImpl {
     }
 
     Value callValue(Value callee, std::vector<Value> args, std::vector<std::string> kwargs, int line) {
-        if (callee.k == VK::Func && callee.fn) return callFunc(*callee.fn, std::move(args), std::move(kwargs), line);
-        if (callee.k == VK::Object && callee.obj) {
+        if (callee.k == VK::Func && callee.fn()) return callFunc(*callee.fn(), std::move(args), std::move(kwargs), line);
+        if (callee.k == VK::Object && callee.obj()) {
             // constructor object call: run InMySelf if present
-            return runConstructor(callee.obj, std::move(args), line);
+            return runConstructor(callee.obj(), std::move(args), line);
         }
         curLine = line;
         fail("cannot call value of kind " + std::to_string((int)callee.k));
@@ -1903,7 +1931,7 @@ struct InterpImpl {
     Value instantiate(const std::string& cls, std::vector<Value> args, std::shared_ptr<Env> env,
                       int line = 0, const std::vector<std::string>& targs = {}) {
         auto o = newObject(cls, args, env);
-        Value ov; ov.k = VK::Object; ov.obj = o;
+        Value ov; ov.k = VK::Object; ov.obj() = o;
         auto ci = classes.find(cls);
         if (ci == classes.end()) return ov;
         // where T: Base on the class: bind the template params from the type
@@ -1931,7 +1959,7 @@ struct InterpImpl {
         if (ci == classes.end()) return mkNull();
         for (auto& f : ci->second->funcs)
             if (f->is_constructor || f->name == "InMySelf") {
-                Value ov; ov.k = VK::Object; ov.obj = o;
+                Value ov; ov.k = VK::Object; ov.obj() = o;
                 FuncVal fv; fv.fn = f.get(); fv.closure = globals; fv.self = std::make_shared<Value>(ov);
                 callFunc(fv, std::move(args), {}, line);
                 break;
@@ -1981,7 +2009,7 @@ struct InterpImpl {
                     for (auto& g : p.group) if (ai < args.size()) *o->field(g) = eval(*args[ai++], env);
                 } else if (ai < args.size()) *o->field(p.name) = eval(*args[ai++], env);
             }
-            Value ov; ov.k = VK::Object; ov.obj = o;
+            Value ov; ov.k = VK::Object; ov.obj() = o;
             std::vector<Value> vals;
             for (auto& kv : o->fields) vals.push_back(*kv.second);
             msg = formatErrorObject(o, ov);
@@ -2031,8 +2059,8 @@ struct InterpImpl {
 
     // ---- native members ----
     Value nativeMember(Value& obj, const std::string& name, std::vector<Value> args, bool hasArgs) {
-        if (obj.k == VK::Await && obj.aw) {
-            auto aw = obj.aw;
+        if (obj.k == VK::Await && obj.aw()) {
+            auto aw = obj.aw();
             if (name == "ready") return mkBool(aw->ready);
             if (name == "get") return aw->value;
             if (name == "complete") { if (hasArgs) completeAwait(aw, args[0]); return mkNull(); }
@@ -2046,8 +2074,8 @@ struct InterpImpl {
             }
             fail("awaitable has no member '" + name + "'");
         }
-        if (obj.k == VK::Array && obj.arr) {
-            auto& a = *obj.arr;
+        if (obj.k == VK::Array && obj.arr()) {
+            auto& a = *obj.arr();
             if (name == "size" || name == "length") return mkInt((long long)a.size());
             if (name == "empty") return mkBool(a.empty());
             if (name == "push_back") { if (hasArgs) a.push_back(cloneValue(args[0])); return mkNull(); }
@@ -2101,9 +2129,9 @@ struct InterpImpl {
             }
             fail("string has no member '" + name + "'");
         }
-        if (obj.k == VK::Object && obj.obj) {
+        if (obj.k == VK::Object && obj.obj()) {
             // property?
-            if (auto* pr = findProp(obj.obj->cls, name)) {
+            if (auto* pr = findProp(obj.obj()->cls, name)) {
                 FuncVal fv; fv.fn = nullptr; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
                 auto env = child(globals);
                 env->declare("self", obj);
@@ -2124,7 +2152,7 @@ struct InterpImpl {
                 if (pr->type.pointer) { r.ptr = true; return r; }
                 return cloneValue(r);
             }
-            auto c = obj.obj->field(name);
+            auto c = obj.obj()->field(name);
             return *c;
         }
         fail("value has no member '" + name + "'");
@@ -2288,8 +2316,8 @@ struct InterpImpl {
                     // storage, resolved once.
                     LValue lv = lvalueSlot(*x->operand, env);
                     if (lv.cell) {
-                        Value r; r.k = VK::Ref; r.ref = lv.cell;
-                        if (lv.elemArr) { r.arr = lv.elemArr; r.i = lv.elemIdx; }
+                        Value r; r.k = VK::Ref; r.ref() = lv.cell;
+                        if (lv.elemArr) { r.arr() = lv.elemArr; r.i = lv.elemIdx; }
                         return r;
                     }
                     return lv.valid ? lv.get() : eval(*x->operand, env);
@@ -2316,7 +2344,7 @@ struct InterpImpl {
                 if (!x->type.names.empty()) {
                     auto ci = classes.find(x->type.names[0]);
                     if (ci != classes.end())
-                        for (auto& fld : ci->second->fields) a.arr->push_back(mkStr(fld->name));
+                        for (auto& fld : ci->second->fields) a.arr()->push_back(mkStr(fld->name));
                 }
                 return a;
             }
@@ -2350,7 +2378,7 @@ struct InterpImpl {
             case EKind::DerefExpr: {
                 auto* x = static_cast<const DerefExpr*>(&e);
                 Value v = eval(*x->operand, env);
-                if (v.k == VK::Ref && v.ref) return *v.ref;
+                if (v.k == VK::Ref && v.ref()) return *v.ref();
                 v.ptr = false;   // *p is the pointee, not the pointer
                 return v;
             }
@@ -2360,7 +2388,7 @@ struct InterpImpl {
                 if (obj.k == VK::Func) {
                     // value-generic application f[3] / f[1, 2] -> bind template
                     // params by position (each argument evaluated once)
-                    auto fv = std::make_shared<FuncVal>(*obj.fn);
+                    auto fv = std::make_shared<FuncVal>(*obj.fn());
                     if (fv->fn) {
                         for (auto& arg : x->args) {
                             size_t pos = fv->targs.size();
@@ -2370,8 +2398,8 @@ struct InterpImpl {
                     }
                     return mkFunc(fv);
                 }
-                if (obj.k == VK::Object && obj.obj && !obj.ptr) {
-                    if (FuncDecl* fn = findMethod(obj.obj->cls, "[]")) {
+                if (obj.k == VK::Object && obj.obj() && !obj.ptr) {
+                    if (FuncDecl* fn = findMethod(obj.obj()->cls, "[]")) {
                         std::vector<Value> iargs;
                         for (auto& arg : x->args) iargs.push_back(eval(*arg, env));
                         FuncVal fv; fv.fn = fn; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
@@ -2381,13 +2409,13 @@ struct InterpImpl {
                 Value idx = x->args.empty() ? mkNull() : eval(*x->args[0], env);
                 if (isElemPtr(obj)) {   // p[1] on a pointer into an array
                     long long i = obj.i + asInt(idx);
-                    if (i < 0 || (size_t)i >= obj.arr->size()) fail("array index out of range (" + std::to_string(i) + ")");
-                    return (*obj.arr)[(size_t)i];
+                    if (i < 0 || (size_t)i >= obj.arr()->size()) fail("array index out of range (" + std::to_string(i) + ")");
+                    return (*obj.arr())[(size_t)i];
                 }
-                if (obj.k == VK::Array && obj.arr) {
+                if (obj.k == VK::Array && obj.arr()) {
                     long long i = asInt(idx);
-                    if (i < 0 || (size_t)i >= obj.arr->size()) fail("array index out of range (" + std::to_string(i) + ")");
-                    return (*obj.arr)[(size_t)i];
+                    if (i < 0 || (size_t)i >= obj.arr()->size()) fail("array index out of range (" + std::to_string(i) + ")");
+                    return (*obj.arr())[(size_t)i];
                 }
                 if (obj.k == VK::Str) {
                     long long i = asInt(idx);
@@ -2420,12 +2448,12 @@ struct InterpImpl {
             }
             case EKind::ArrayLit: {
                 Value a = mkArray();
-                for (auto& it : static_cast<const ArrayLit*>(&e)->items) a.arr->push_back(cloneValue(eval(*it, env)));
+                for (auto& it : static_cast<const ArrayLit*>(&e)->items) a.arr()->push_back(cloneValue(eval(*it, env)));
                 return a;
             }
             case EKind::TupleExpr: {
                 Value a = mkArray();
-                for (auto& it : static_cast<const TupleExpr*>(&e)->items) a.arr->push_back(cloneValue(eval(*it, env)));
+                for (auto& it : static_cast<const TupleExpr*>(&e)->items) a.arr()->push_back(cloneValue(eval(*it, env)));
                 return a;
             }
             case EKind::LambdaExpr: {
@@ -2486,8 +2514,8 @@ struct InterpImpl {
     // operator overloading. Pointers are excluded: comparing them must stay
     // address comparison, not call the pointee's operator.
     bool tryOperator(const Value& a, const Value& b, const std::string& op, Value& out) {
-        if (a.k != VK::Object || !a.obj || a.ptr) return false;
-        FuncDecl* fn = findMethod(a.obj->cls, op);
+        if (a.k != VK::Object || !a.obj() || a.ptr) return false;
+        FuncDecl* fn = findMethod(a.obj()->cls, op);
         if (!fn) return false;
         FuncVal fv;
         fv.fn = fn;
@@ -2514,7 +2542,7 @@ struct InterpImpl {
                 return mkInt(wrap32(asInt(l) + asInt(r)));
             case BinOp::Sub:
                 if (isElemPtr(l)) {
-                    if (isElemPtr(r) && r.arr == l.arr) return mkInt(l.i - r.i);   // pointer difference
+                    if (isElemPtr(r) && r.arr() == l.arr()) return mkInt(l.i - r.i);   // pointer difference
                     return elemPtrShift(l, -asInt(r));
                 }
                 if (l.k == VK::Float || r.k == VK::Float) return mkFloat(asFloat(l) - asFloat(r));
@@ -2567,7 +2595,7 @@ struct InterpImpl {
             // Pointers compare by identity (the address), not by what they
             // point at. A value object may define its own operator==.
             case VK::Object: {
-                if (a.ptr || b.ptr) return a.ptr && b.ptr && a.obj == b.obj;
+                if (a.ptr || b.ptr) return a.ptr && b.ptr && a.obj() == b.obj();
                 Value out;
                 if (tryOperator(a, b, "==", out)) return truthy(out);
                 return false;
@@ -2575,14 +2603,14 @@ struct InterpImpl {
             case VK::Array: {
                 // array[T] is a std::vector: value arrays compare element-wise
                 // (C++ operator==), pointer arrays compare addresses.
-                if (a.ptr || b.ptr) return a.ptr && b.ptr && a.arr == b.arr;
-                if (!a.arr || !b.arr) return a.arr == b.arr;
-                if (a.arr->size() != b.arr->size()) return false;
-                for (size_t i = 0; i < a.arr->size(); ++i)
-                    if (!equals((*a.arr)[i], (*b.arr)[i])) return false;
+                if (a.ptr || b.ptr) return a.ptr && b.ptr && a.arr() == b.arr();
+                if (!a.arr() || !b.arr()) return a.arr() == b.arr();
+                if (a.arr()->size() != b.arr()->size()) return false;
+                for (size_t i = 0; i < a.arr()->size(); ++i)
+                    if (!equals((*a.arr())[i], (*b.arr())[i])) return false;
                 return true;
             }
-            case VK::Ref: return a.ref == b.ref;
+            case VK::Ref: return a.ref() == b.ref();
             default: return false;
         }
     }
@@ -2592,9 +2620,9 @@ struct InterpImpl {
     // comparison at all.
     static const void* ptrAddress(const Value& v, bool& isPtr) {
         switch (v.k) {
-            case VK::Ref: isPtr = true; return v.ref.get();
-            case VK::Object: if (v.ptr) { isPtr = true; return v.obj.get(); } break;
-            case VK::Array: if (v.ptr) { isPtr = true; return v.arr.get(); } break;
+            case VK::Ref: isPtr = true; return v.ref().get();
+            case VK::Object: if (v.ptr) { isPtr = true; return v.obj().get(); } break;
+            case VK::Array: if (v.ptr) { isPtr = true; return v.arr().get(); } break;
             case VK::Null: isPtr = true; return nullptr;
             default: break;
         }
@@ -2603,17 +2631,20 @@ struct InterpImpl {
     }
 
     // A pointer into an array: a Ref that knows its array and element index.
-    static bool isElemPtr(const Value& v) { return v.k == VK::Ref && v.arr != nullptr; }
+    static bool isElemPtr(const Value& v) { return v.k == VK::Ref && v.arr() != nullptr; }
 
     // Move such a pointer by n elements. The result must stay inside the
     // array: one past the end has no element to name, and the interpreter
     // bounds-checks rather than exposing an address.
     Value elemPtrShift(const Value& p, long long n) {
         long long i = p.i + n;
-        if (i < 0 || (size_t)i >= p.arr->size()) fail("pointer arithmetic out of range");
+        if (i < 0 || (size_t)i >= p.arr()->size()) fail("pointer arithmetic out of range");
         Value out = p;
         out.i = i;
-        out.ref = Cell(p.arr, &(*p.arr)[(size_t)i]);
+        // p's payload is shared with the copy; detach before rebinding ref so
+        // the original pointer value keeps its own cell.
+        if (out.p) out.p = std::make_shared<ValuePayload>(*out.p);
+        out.ref() = Cell(p.arr(), &(*p.arr())[(size_t)i]);
         return out;
     }
 
@@ -2635,13 +2666,13 @@ struct InterpImpl {
             if (tryOperator(a, b, "<", out)) return truthy(out);
         }
         // Value arrays order lexicographically like std::vector.
-        if (a.k == VK::Array && b.k == VK::Array && !a.ptr && !b.ptr && a.arr && b.arr) {
-            size_t n = std::min(a.arr->size(), b.arr->size());
+        if (a.k == VK::Array && b.k == VK::Array && !a.ptr && !b.ptr && a.arr() && b.arr()) {
+            size_t n = std::min(a.arr()->size(), b.arr()->size());
             for (size_t i = 0; i < n; ++i) {
-                if (less((*a.arr)[i], (*b.arr)[i])) return true;
-                if (less((*b.arr)[i], (*a.arr)[i])) return false;
+                if (less((*a.arr())[i], (*b.arr())[i])) return true;
+                if (less((*b.arr())[i], (*a.arr())[i])) return false;
             }
-            return a.arr->size() < b.arr->size();
+            return a.arr()->size() < b.arr()->size();
         }
         return asInt(a) < asInt(b);
     }
@@ -2705,8 +2736,8 @@ struct InterpImpl {
         }
         if (auto* m = as<MemberExpr>(&e)) {
             Value obj = eval(*m->obj, env);          // once
-            if (obj.k == VK::Object && obj.obj) {
-                if (findProp(obj.obj->cls, m->member)) {
+            if (obj.k == VK::Object && obj.obj()) {
+                if (findProp(obj.obj()->cls, m->member)) {
                     // property: go through its getter/setter with this object
                     std::string name = m->member;
                     r.valid = true;
@@ -2714,7 +2745,7 @@ struct InterpImpl {
                     r.set = [this, obj, name](Value v) mutable { nativeMember(obj, name, {std::move(v)}, true); };
                     return r;
                 }
-                Cell c = obj.obj->field(m->member);
+                Cell c = obj.obj()->field(m->member);
                 r.valid = true;
                 r.cell = c;
                 r.get = [c] { return *c; };
@@ -2729,8 +2760,8 @@ struct InterpImpl {
             Value idx = eval(*ix->args[0], env);     // once
             if (isElemPtr(obj)) {                   // p[i] on a pointer into an array
                 long long i = obj.i + asInt(idx);
-                if (i < 0 || (size_t)i >= obj.arr->size()) return r;
-                auto arr = obj.arr;
+                if (i < 0 || (size_t)i >= obj.arr()->size()) return r;
+                auto arr = obj.arr();
                 size_t at = (size_t)i;
                 r.valid = true;
                 r.cell = Cell(arr, &(*arr)[at]);
@@ -2740,10 +2771,10 @@ struct InterpImpl {
                 r.set = [arr, at](Value v) { (*arr)[at] = std::move(v); };
                 return r;
             }
-            if (obj.k == VK::Array && obj.arr) {
+            if (obj.k == VK::Array && obj.arr()) {
                 long long i = asInt(idx);
-                if (i < 0 || (size_t)i >= obj.arr->size()) return r;
-                auto arr = obj.arr;
+                if (i < 0 || (size_t)i >= obj.arr()->size()) return r;
+                auto arr = obj.arr();
                 size_t at = (size_t)i;
                 r.valid = true;
                 // aliasing shared_ptr: a cell that IS the vector element
@@ -2757,8 +2788,8 @@ struct InterpImpl {
         }
         if (auto* d = as<DerefExpr>(&e)) {
             Value pv = eval(*d->operand, env);       // once
-            if (pv.k == VK::Ref && pv.ref) {
-                Cell c = pv.ref;
+            if (pv.k == VK::Ref && pv.ref()) {
+                Cell c = pv.ref();
                 r.valid = true;
                 r.cell = c;
                 r.get = [c] { return *c; };
@@ -2779,16 +2810,16 @@ struct InterpImpl {
                 else if (m->member == "at" && !call->args.empty()) i = asInt(eval(*call->args[0], env));
                 return strCharSlot(base, obj, i);
             }
-            if (obj.k != VK::Array || !obj.arr) return r;
+            if (obj.k != VK::Array || !obj.arr()) return r;
             size_t at;
-            if (m->member == "front") { if (obj.arr->empty()) return r; at = 0; }
-            else if (m->member == "back") { if (obj.arr->empty()) return r; at = obj.arr->size() - 1; }
+            if (m->member == "front") { if (obj.arr()->empty()) return r; at = 0; }
+            else if (m->member == "back") { if (obj.arr()->empty()) return r; at = obj.arr()->size() - 1; }
             else if (m->member == "at" && !call->args.empty()) {
                 long long i = asInt(eval(*call->args[0], env));
-                if (i < 0 || (size_t)i >= obj.arr->size()) return r;
+                if (i < 0 || (size_t)i >= obj.arr()->size()) return r;
                 at = (size_t)i;
             } else return r;
-            auto arr = obj.arr;
+            auto arr = obj.arr();
             r.valid = true;
             r.cell = Cell(arr, &(*arr)[at]);
             r.elemArr = arr;
@@ -2817,17 +2848,17 @@ struct InterpImpl {
     // pointee object of a marked pointer (the *p = v rule). Assigning to a
     // plain temporary is discarded, like a C++ prvalue.
     void assignThrough(const Value& target, Value v) {
-        if (target.k == VK::Ref && target.ref) { *target.ref = cloneValue(v); return; }
-        if (target.ptr && target.k == VK::Object && target.obj && v.k == VK::Object && v.obj) {
-            if (target.obj == v.obj) return;
+        if (target.k == VK::Ref && target.ref()) { *target.ref() = cloneValue(v); return; }
+        if (target.ptr && target.k == VK::Object && target.obj() && v.k == VK::Object && v.obj()) {
+            if (target.obj() == v.obj()) return;
             Value c = cloneValue(v);
-            for (auto& kv : c.obj->fields) *target.obj->field(kv.first) = *kv.second;
+            for (auto& kv : c.obj()->fields) *target.obj()->field(kv.first) = *kv.second;
         }
     }
 
     // Read the value such a storage value names.
     Value readThrough(const Value& target) {
-        if (target.k == VK::Ref && target.ref) return *target.ref;
+        if (target.k == VK::Ref && target.ref()) return *target.ref();
         return target;
     }
 
@@ -2858,8 +2889,8 @@ struct InterpImpl {
         }
         if (auto* m = as<MemberExpr>(&target)) {
             Value obj = eval(*m->obj, env);
-            if (obj.k == VK::Object && obj.obj) {
-                if (auto* pr = findProp(obj.obj->cls, m->member)) {
+            if (obj.k == VK::Object && obj.obj()) {
+                if (auto* pr = findProp(obj.obj()->cls, m->member)) {
                     auto e = child(globals);
                     e->declare("self", obj);
                     if (pr->type.pointer) { v.ptr = true; e->declare(pr->set_param, v); }
@@ -2867,9 +2898,9 @@ struct InterpImpl {
                     { ExitScope scope(*this); execBlock(pr->set_body, e); }
                     return;
                 }
-                if (fieldIsPointer(*obj.obj, m->member)) { v.ptr = true; *obj.obj->field(m->member) = v; }
+                if (fieldIsPointer(*obj.obj(), m->member)) { v.ptr = true; *obj.obj()->field(m->member) = v; }
                 else {
-                    Cell fc = obj.obj->field(m->member);
+                    Cell fc = obj.obj()->field(m->member);
                     *fc = sliceToHeld(*fc, cloneValue(v));
                 }
                 return;
@@ -2880,8 +2911,8 @@ struct InterpImpl {
             Value idx = ix->args.empty() ? mkNull() : eval(*ix->args[0], env);   // once
             LValue slot = ix->args.size() == 1 ? lvalueSlot(*ix->obj, env) : LValue{};
             Value obj = slot.valid ? slot.get() : eval(*ix->obj, env);
-            if (obj.k == VK::Object && obj.obj && !obj.ptr) {
-                if (FuncDecl* fn = findMethod(obj.obj->cls, "[]")) {
+            if (obj.k == VK::Object && obj.obj() && !obj.ptr) {
+                if (FuncDecl* fn = findMethod(obj.obj()->cls, "[]")) {
                     std::vector<Value> iargs;
                     if (!ix->args.empty()) iargs.push_back(idx);
                     for (size_t k = 1; k < ix->args.size(); ++k) iargs.push_back(eval(*ix->args[k], env));
@@ -2892,14 +2923,14 @@ struct InterpImpl {
             }
             if (isElemPtr(obj)) {   // p[i] = v on a pointer into an array
                 long long i = obj.i + asInt(idx);
-                if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
-                (*obj.arr)[(size_t)i] = cloneValue(v);
+                if (i < 0 || (size_t)i >= obj.arr()->size()) fail("array assignment out of range");
+                (*obj.arr())[(size_t)i] = cloneValue(v);
                 return;
             }
-            if (obj.k == VK::Array && obj.arr) {
+            if (obj.k == VK::Array && obj.arr()) {
                 long long i = asInt(idx);
-                if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
-                (*obj.arr)[(size_t)i] = sliceToHeld((*obj.arr)[(size_t)i], cloneValue(v));
+                if (i < 0 || (size_t)i >= obj.arr()->size()) fail("array assignment out of range");
+                (*obj.arr())[(size_t)i] = sliceToHeld((*obj.arr())[(size_t)i], cloneValue(v));
                 return;
             }
             if (obj.k == VK::Str) {
@@ -2914,14 +2945,14 @@ struct InterpImpl {
         }
         if (auto* d = as<DerefExpr>(&target)) {
             Value pv = eval(*d->operand, env);
-            if (pv.k == VK::Ref && pv.ref) { *pv.ref = sliceToHeld(*pv.ref, cloneValue(v)); return; }
+            if (pv.k == VK::Ref && pv.ref()) { *pv.ref() = sliceToHeld(*pv.ref(), cloneValue(v)); return; }
             // *p where p points at an object: C++ copy-assigns into the
             // pointee, keeping its identity, so other aliases of p observe it.
-            if (pv.k == VK::Object && pv.obj && v.k == VK::Object && v.obj) {
-                if (pv.obj == v.obj) return;   // self-assignment
+            if (pv.k == VK::Object && pv.obj() && v.k == VK::Object && v.obj()) {
+                if (pv.obj() == v.obj()) return;   // self-assignment
                 Value c = cloneValue(v);
-                for (auto& kv : c.obj->fields) {
-                    Cell dst = pv.obj->field(kv.first);
+                for (auto& kv : c.obj()->fields) {
+                    Cell dst = pv.obj()->field(kv.first);
                     *dst = *kv.second;
                 }
                 return;
@@ -2967,16 +2998,16 @@ struct InterpImpl {
         }
         if (auto* m = as<MemberExpr>(&target)) {
             Value obj = eval(*m->obj, env);          // once
-            if (obj.k == VK::Object && obj.obj) {
-                if (findProp(obj.obj->cls, m->member)) {
+            if (obj.k == VK::Object && obj.obj()) {
+                if (findProp(obj.obj()->cls, m->member)) {
                     Value cur = nativeMember(obj, m->member, {}, false);
                     Value nv = applyBinary(bop, cur, rhs);
                     nativeMember(obj, m->member, {nv}, true);
                     return nv;
                 }
-                Cell c = obj.obj->field(m->member);
+                Cell c = obj.obj()->field(m->member);
                 Value nv = applyBinary(bop, *c, rhs);
-                if (fieldIsPointer(*obj.obj, m->member)) { nv.ptr = true; *c = nv; }
+                if (fieldIsPointer(*obj.obj(), m->member)) { nv.ptr = true; *c = nv; }
                 else *c = cloneValue(nv);
                 return nv;
             }
@@ -2987,8 +3018,8 @@ struct InterpImpl {
             Value idx = eval(*ix->args[0], env);     // once
             LValue slot = lvalueSlot(*ix->obj, env); // once
             Value obj = slot.valid ? slot.get() : eval(*ix->obj, env);
-            if (obj.k == VK::Object && obj.obj && !obj.ptr) {
-                if (FuncDecl* fn = findMethod(obj.obj->cls, "[]")) {
+            if (obj.k == VK::Object && obj.obj() && !obj.ptr) {
+                if (FuncDecl* fn = findMethod(obj.obj()->cls, "[]")) {
                     FuncVal fv; fv.fn = fn; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
                     Value res = callFunc(fv, {idx}, {}, ix->line);
                     Value nv = applyBinary(bop, readThrough(res), rhs);
@@ -2998,16 +3029,16 @@ struct InterpImpl {
             }
             if (isElemPtr(obj)) {   // p[i] op= v on a pointer into an array
                 long long i = obj.i + asInt(idx);
-                if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
-                Value nv = applyBinary(bop, (*obj.arr)[(size_t)i], rhs);
-                (*obj.arr)[(size_t)i] = cloneValue(nv);
+                if (i < 0 || (size_t)i >= obj.arr()->size()) fail("array assignment out of range");
+                Value nv = applyBinary(bop, (*obj.arr())[(size_t)i], rhs);
+                (*obj.arr())[(size_t)i] = cloneValue(nv);
                 return nv;
             }
-            if (obj.k == VK::Array && obj.arr) {
+            if (obj.k == VK::Array && obj.arr()) {
                 long long i = asInt(idx);
-                if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
-                Value nv = applyBinary(bop, (*obj.arr)[(size_t)i], rhs);
-                (*obj.arr)[(size_t)i] = cloneValue(nv);
+                if (i < 0 || (size_t)i >= obj.arr()->size()) fail("array assignment out of range");
+                Value nv = applyBinary(bop, (*obj.arr())[(size_t)i], rhs);
+                (*obj.arr())[(size_t)i] = cloneValue(nv);
                 return nv;
             }
             if (obj.k == VK::Str) {
@@ -3023,9 +3054,9 @@ struct InterpImpl {
         }
         if (auto* d = as<DerefExpr>(&target)) {
             Value pv = eval(*d->operand, env);       // once
-            if (pv.k == VK::Ref && pv.ref) {
-                Value nv = applyBinary(bop, *pv.ref, rhs);
-                *pv.ref = cloneValue(nv);
+            if (pv.k == VK::Ref && pv.ref()) {
+                Value nv = applyBinary(bop, *pv.ref(), rhs);
+                *pv.ref() = cloneValue(nv);
                 return nv;
             }
             fail("cannot compound-assign through this dereference");
@@ -3060,8 +3091,8 @@ struct InterpImpl {
         // member call: obj.method(...)
         if (auto* m = as<MemberExpr>(c.callee.get())) {
             Value obj = eval(*m->obj, env);
-            if (obj.k == VK::Object && obj.obj) {
-                if (auto* fn = findMethod(obj.obj->cls, m->member)) {
+            if (obj.k == VK::Object && obj.obj()) {
+                if (auto* fn = findMethod(obj.obj()->cls, m->member)) {
                     prepareRefArgs(*fn, c, env, args);
                     FuncVal fv; fv.fn = fn; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
                     return callFunc(fv, args, c.kwargs, c.line);
@@ -3086,7 +3117,7 @@ struct InterpImpl {
                 aw->value = args[1];
                 if (aw->ticks <= 0) aw->ready = true;
                 else awaitables.push_back(aw);
-                Value r; r.k = VK::Await; r.aw = aw;
+                Value r; r.k = VK::Await; r.aw() = aw;
                 return r;
             }
             // A callback-driven source: the event loop runs the closure after
@@ -3107,7 +3138,7 @@ struct InterpImpl {
                     return true;
                 };
                 awaitables.push_back(aw);
-                Value r; r.k = VK::Await; r.aw = aw;
+                Value r; r.k = VK::Await; r.aw() = aw;
                 return r;
             }
             // static method: Type::method(...)
@@ -3443,7 +3474,7 @@ int Interpreter::run(Program& prog, const std::vector<std::string>& args) {
     in.globals = std::make_shared<Env>();
     in.argv = args;
     Value av = mkArray();
-    for (auto& a : args) av.arr->push_back(mkStr(a));
+    for (auto& a : args) av.arr()->push_back(mkStr(a));
     in.globals->declare("args", av);
     in.injectHostBindings();
     auto fi = in.funcs.find("main");
