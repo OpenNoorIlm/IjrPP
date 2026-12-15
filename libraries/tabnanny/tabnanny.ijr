@@ -1,0 +1,224 @@
+` ijr::tabnanny - detection of ambiguous indentation (ported from Python
+` 3.14's tabnanny).  The pure core is process_tokens over TabnannyToken
+` values; check_lines is a simplified line scanner for callers that do not
+` have a tokenizer.  Reading files and printing diagnostics are not ported.
+` Names carry a Tabnanny prefix because imported modules share a namespace.
+
+` One token: kind is "INDENT", "DEDENT", "NEWLINE", "COMMENT", "NL" or any
+` other name for an ordinary token.
+class TabnannyToken():
+    Public str kind = ""
+    Public str text = ""
+    Public int line = 0
+    Public str source = ""
+
+` A tab size at which two indents disagree.
+class TabnannyWitness():
+    Public int ts = 0
+    Public int i1 = 0
+    Public int i2 = 0
+
+` A run of leading whitespace, normalised so that two runs are equivalent
+` exactly when they have the same indent level for every tab size.
+class TabnannyWhitespace():
+    Public str raw = ""
+    Public int n = 0
+    Public int nt = 0
+    Public array[int] count
+    Public int trailing = 0
+    Public bool is_simple = true
+
+    Public func setup(child: self, str(ws)) -> nothing:
+        self.raw = ws
+        self.count.resize(0)
+        int b = 0
+        int n = 0
+        int nt = 0
+        for (int i = 0; i < ws.size(); i++):
+            str ch = ws.substr(i, 1)
+            if ch == " ":
+                n = n + 1
+                b = b + 1
+            else if ch == "\t":
+                n = n + 1
+                nt = nt + 1
+                while b >= self.count.size():
+                    self.count.push_back(0)
+                self.count[b] = self.count[b] + 1
+                b = 0
+            else:
+                break
+        self.n = n
+        self.nt = nt
+        self.trailing = b
+        self.is_simple = self.count.size() <= 1
+
+    Public func longest_run_of_spaces(child: self) -> int:
+        int best = self.trailing
+        int cs = self.count.size()
+        if cs > 0 and cs - 1 > best:
+            best = cs - 1
+        return best
+
+    Public func indent_level(child: self, int(tabsize)) -> int:
+        int il = 0
+        for (int i = tabsize; i < self.count.size(); i++):
+            il = il + (i / tabsize) * self.count[i]
+        return self.trailing + tabsize * (il + self.nt)
+
+    ` Same indent level for every tab size?
+    Public func equal(child: self, TabnannyWhitespace(other)) -> bool:
+        if self.trailing != other.trailing:
+            return false
+        if self.count.size() != other.count.size():
+            return false
+        for (int i = 0; i < self.count.size(); i++):
+            if self.count[i] != other.count[i]:
+                return false
+        return true
+
+    ` Strictly smaller indent level for every tab size >= 1?
+    Public func less(child: self, TabnannyWhitespace(other)) -> bool:
+        if self.n >= other.n:
+            return false
+        if self.is_simple and other.is_simple:
+            return self.nt <= other.nt
+        int hi = self.longest_run_of_spaces()
+        if other.longest_run_of_spaces() > hi:
+            hi = other.longest_run_of_spaces()
+        for (int ts = 2; ts <= hi + 1; ts++):
+            if self.indent_level(ts) >= other.indent_level(ts):
+                return false
+        return true
+
+    Public func not_equal_witness(child: self, TabnannyWhitespace(other)) -> array[TabnannyWitness]:
+        int hi = self.longest_run_of_spaces()
+        if other.longest_run_of_spaces() > hi:
+            hi = other.longest_run_of_spaces()
+        array[TabnannyWitness] a
+        for (int ts = 1; ts <= hi + 1; ts++):
+            if self.indent_level(ts) != other.indent_level(ts):
+                TabnannyWitness w
+                w.ts = ts
+                w.i1 = self.indent_level(ts)
+                w.i2 = other.indent_level(ts)
+                a.push_back(w)
+        return a
+
+    Public func not_less_witness(child: self, TabnannyWhitespace(other)) -> array[TabnannyWitness]:
+        int hi = self.longest_run_of_spaces()
+        if other.longest_run_of_spaces() > hi:
+            hi = other.longest_run_of_spaces()
+        array[TabnannyWitness] a
+        for (int ts = 1; ts <= hi + 1; ts++):
+            if self.indent_level(ts) >= other.indent_level(ts):
+                TabnannyWitness w
+                w.ts = ts
+                w.i1 = self.indent_level(ts)
+                w.i2 = other.indent_level(ts)
+                a.push_back(w)
+        return a
+
+` Result of a check: ok is true when the indentation was unambiguous.
+class TabnannyNag():
+    Public bool ok = true
+    Public int lineno = 0
+    Public str msg = ""
+    Public str line = ""
+
+func tabnanny_format_witnesses(array[TabnannyWitness](w)) -> str:
+    str prefix = "at tab size"
+    if w.size() > 1:
+        prefix = prefix + "s"
+    str r = prefix + " "
+    for (int i = 0; i < w.size(); i++):
+        if i > 0:
+            r = r + ", "
+        r = r + str(w[i].ts)
+    return r
+
+` The tokenize process_tokens() check: INDENT runs must be strictly greater
+` than the enclosing indent for every tab size, and a statement's indent
+` must equal the indent on top of the stack.
+func tabnanny_process_tokens(array[TabnannyToken](tokens)) -> TabnannyNag:
+    array[TabnannyWhitespace] indents
+    TabnannyWhitespace seed
+    seed.setup("")
+    indents.push_back(seed)
+    bool check_equal = false
+    TabnannyNag result
+    for tok in tokens:
+        if tok.kind == "NEWLINE":
+            check_equal = true
+        else if tok.kind == "INDENT":
+            check_equal = false
+            TabnannyWhitespace thisguy
+            thisguy.setup(tok.text)
+            TabnannyWhitespace top = indents[indents.size() - 1]
+            if not top.less(thisguy):
+                array[TabnannyWitness] witness = top.not_less_witness(thisguy)
+                result.ok = false
+                result.lineno = tok.line
+                result.msg = "indent not greater e.g. " + tabnanny_format_witnesses(witness)
+                result.line = tok.source
+                return result
+            indents.push_back(thisguy)
+        else if tok.kind == "DEDENT":
+            check_equal = true
+            indents.pop_back()
+        else if check_equal and tok.kind != "COMMENT" and tok.kind != "NL":
+            check_equal = false
+            TabnannyWhitespace thisguy
+            thisguy.setup(tok.source)
+            TabnannyWhitespace top = indents[indents.size() - 1]
+            if not top.equal(thisguy):
+                array[TabnannyWitness] witness = top.not_equal_witness(thisguy)
+                result.ok = false
+                result.lineno = tok.line
+                result.msg = "indent not equal e.g. " + tabnanny_format_witnesses(witness)
+                result.line = tok.source
+                return result
+    return result
+
+` Simplified check over source lines: indentation of code lines must form a
+` consistent stack.  Blank lines and lines whose first token is a comment are
+` ignored; continuation lines are not understood.
+func tabnanny_check_lines(array[str](lines)) -> TabnannyNag:
+    array[TabnannyWhitespace] indents
+    TabnannyWhitespace seed
+    seed.setup("")
+    indents.push_back(seed)
+    TabnannyNag result
+    for (int ln = 0; ln < lines.size(); ln++):
+        str line = lines[ln]
+        int k = 0
+        while k < line.size() and (line.substr(k, 1) == " " or line.substr(k, 1) == "\t"):
+            k = k + 1
+        if k == line.size():
+            continue
+        if line.substr(k, 1) == "#":
+            continue
+        TabnannyWhitespace thisguy
+        thisguy.setup(line.substr(0, k))
+        bool ambiguous = false
+        while indents.size() > 1:
+            TabnannyWhitespace top = indents[indents.size() - 1]
+            if top.less(thisguy) or top.equal(thisguy):
+                break
+            if thisguy.raw.size() < top.raw.size() and top.raw.substr(0, thisguy.raw.size()) == thisguy.raw:
+                indents.pop_back()
+                continue
+            ambiguous = true
+            break
+        TabnannyWhitespace top = indents[indents.size() - 1]
+        if ambiguous or (not top.equal(thisguy) and not top.less(thisguy)):
+            array[TabnannyWitness] witness = top.not_less_witness(thisguy)
+            result.ok = false
+            result.lineno = ln + 1
+            result.msg = "indent not greater e.g. " + tabnanny_format_witnesses(witness)
+            result.line = line
+            return result
+        if top.equal(thisguy):
+            continue
+        indents.push_back(thisguy)
+    return result

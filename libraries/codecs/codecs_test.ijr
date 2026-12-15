@@ -1,0 +1,40 @@
+import ijr::codecs
+
+func main() -> int:
+    if codecs_normalize_encoding("UTF-8") != "UTF_8": return 1
+    if codecs_normalize_encoding("utf-8") != "utf_8": return 25
+    if codecs_normalize_encoding("  -;#") != "": return 2
+    if codecs_normalize_encoding("iso.8859-1") != "iso.8859_1": return 3
+    if codecs_lookup("UTF8") != "utf_8": return 4
+    if codecs_lookup("latin1") != "latin_1": return 5
+    if codecs_lookup("nonsense") != "": return 6
+    if codecs_detect_bom(codecs_BOM_UTF8()) != "utf-8": return 7
+    if codecs_detect_bom(codecs_BOM_UTF16_LE()) != "utf-16": return 8
+    if codecs_detect_bom(codecs_BOM_UTF32_LE()) != "utf-32": return 9
+    if codecs_detect_bom("abc") != "": return 10
+    CodecsResult r = codecs_encode("hello", "ascii")
+    if not r.ok or r.text != "hello": return 11
+    r = codecs_encode("h", "utf-8-sig")
+    if not r.ok: return 12
+    if codecs_detect_bom(r.text) != "utf-8": return 13
+    r = codecs_decode(r.text, "utf-8-sig")
+    if not r.ok or r.text != "h": return 14
+    r = codecs_encode("abc", "hex")
+    if not r.ok or r.text != "616263": return 15
+    r = codecs_decode("616263", "hex")
+    if not r.ok or r.text != "abc": return 16
+    r = codecs_decode("zz", "hex")
+    if r.ok: return 17
+    r = codecs_encode("hi", "rot13")
+    if r.text != "uv": return 18
+    if codecs_rot13("uv") != "hi": return 19
+    str eacute = codecs_bytes([195, 169])
+    if not codecs_utf8_valid(eacute): return 20
+    if codecs_utf8_valid(codecs_bytes([195, 40])): return 21
+    if codecs_utf8_seqlen(200) != 2: return 22
+    r = codecs_encode(eacute, "utf-8")
+    if not r.ok or r.text != eacute: return 23
+    r = codecs_decode(eacute, "latin-1")
+    if not r.ok or r.text.size() != 2: return 24
+    printl("codecs ok")
+    return 0

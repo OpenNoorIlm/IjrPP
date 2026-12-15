@@ -1,0 +1,60 @@
+import ijr::tabnanny
+
+func tok(str(kind), str(text), int(line), str(source)) -> TabnannyToken:
+    TabnannyToken t
+    t.kind = kind
+    t.text = text
+    t.line = line
+    t.source = source
+    return t
+
+func main() -> int:
+    TabnannyWhitespace one
+    one.setup(" ")
+    if one.indent_level(8) != 1: return 1
+    TabnannyWhitespace tab
+    tab.setup("\t")
+    if tab.indent_level(8) != 8: return 2
+    if one.equal(tab): return 3
+    if one.less(tab): return 4
+    TabnannyWhitespace four
+    four.setup("    ")
+    TabnannyWhitespace eight
+    eight.setup("        ")
+    if not four.less(eight): return 5
+    if four.equal(eight): return 6
+    array[TabnannyWitness] wit = four.not_equal_witness(eight)
+    if wit.size() == 0: return 7
+    if one.longest_run_of_spaces() != 1: return 8
+
+    array[TabnannyToken] good
+    good.push_back(tok("NEWLINE", "", 1, ""))
+    good.push_back(tok("INDENT", "    ", 2, "    if x:\n"))
+    good.push_back(tok("NEWLINE", "", 2, ""))
+    good.push_back(tok("NAME", "pass", 3, "    pass"))
+    good.push_back(tok("NEWLINE", "", 3, ""))
+    good.push_back(tok("DEDENT", "", 4, ""))
+    good.push_back(tok("NAME", "x", 4, "x = 1"))
+    TabnannyNag r = tabnanny_process_tokens(good)
+    if not r.ok: return 9
+
+    array[TabnannyToken] bad
+    bad.push_back(tok("NEWLINE", "", 1, ""))
+    bad.push_back(tok("INDENT", "    ", 2, "    if x:\n"))
+    bad.push_back(tok("NEWLINE", "", 2, ""))
+    bad.push_back(tok("NAME", "pass", 3, "\tpass"))
+    r = tabnanny_process_tokens(bad)
+    if r.ok: return 10
+    if r.lineno != 3: return 11
+    if r.msg == "": return 12
+
+    array[str] lines = ["if x:", "    a = 1", "    if y:", "        b = 2", "    c = 3"]
+    r = tabnanny_check_lines(lines)
+    if not r.ok: return 13
+    array[str] mixed = ["if x:", " a", "\tb"]
+    r = tabnanny_check_lines(mixed)
+    if r.ok: return 14
+    if r.lineno != 3: return 15
+
+    printl("tabnanny ok")
+    return 0

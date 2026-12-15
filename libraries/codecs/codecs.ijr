@@ -1,0 +1,239 @@
+` ijr::codecs - codec name registry and byte-order marks (ported from the
+` pure parts of Python 3.14's codecs and encodings packages).  An Ijr++ str
+` holds bytes, so encoding is validation and byte-order handling rather than
+` a Unicode transformation.  Text codecs, registry lookup and BOM detection
+` are here; incremental/stream codecs and file IO are not ported.
+` Names carry a codecs_ prefix because imported modules share a namespace.
+
+` Result of encode/decode: ok is false and error is set on bad input.
+class CodecsResult():
+    Public bool ok = true
+    Public str text = ""
+    Public str error = ""
+
+func codecs_ok(str(text)) -> CodecsResult:
+    CodecsResult r
+    r.text = text
+    return r
+
+func codecs_err(str(msg)) -> CodecsResult:
+    CodecsResult r
+    r.ok = false
+    r.error = msg
+    return r
+
+func codecs_isalnum(int(c)) -> bool:
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+
+func codecs_isascii(int(c)) -> bool:
+    return c >= 0 and c < 128
+
+` Lowercase alphanumeric runs joined by one underscore; dots are kept.
+func codecs_normalize_encoding(str(encoding)) -> str:
+    str r = ""
+    bool punct = false
+    for (int i = 0; i < encoding.size(); i++):
+        int c = encoding[i] & 255
+        if codecs_isalnum(c) or c == 46:
+            if punct and r.size() > 0:
+                r = r + "_"
+            if codecs_isascii(c):
+                r = r + encoding.substr(i, 1)
+            punct = false
+        else:
+            punct = true
+    return r
+
+` Representative subset of encodings.aliases.
+func codecs_alias(str(norm)) -> str:
+    array[str] keys = ["646", "ansi_x3.4_1968", "us_ascii", "ascii", "latin", "latin1", "latin_1", "iso_8859_1", "8859", "utf8", "utf_8", "u8", "utf", "utf16", "utf_16", "u16", "utf32", "utf_32", "u32", "cp1252", "windows_1252", "1252", "rot13", "rot_13", "hex", "hex_codec", "base64", "base_64", "idna", "punycode"]
+    array[str] vals = ["ascii", "ascii", "ascii", "ascii", "latin_1", "latin_1", "latin_1", "latin_1", "latin_1", "utf_8", "utf_8", "utf_8", "utf_8", "utf_16", "utf_16", "utf_16", "utf_32", "utf_32", "utf_32", "cp1252", "cp1252", "cp1252", "rot_13", "rot_13", "hex_codec", "hex_codec", "base64_codec", "base64_codec", "idna", "punycode"]
+    for (int i = 0; i < keys.size(); i++):
+        if keys[i] == norm:
+            return vals[i]
+    return ""
+
+func codecs_is_known(str(norm)) -> bool:
+    array[str] known = ["ascii", "latin_1", "utf_8", "utf_8_sig", "utf_16", "utf_16_be", "utf_16_le", "utf_32", "utf_32_be", "utf_32_le", "cp1252", "rot_13", "hex_codec", "base64_codec", "idna", "punycode"]
+    for k in known:
+        if k == norm:
+            return true
+    return false
+
+` Canonical codec name for a user-supplied encoding name ("" if unknown).
+func codecs_lower(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i] & 255
+        if c >= 65 and c <= 90:
+            c = c + 32
+        r.push_back(c)
+    return r
+
+func codecs_lookup(str(encoding)) -> str:
+    str norm = codecs_lower(codecs_normalize_encoding(encoding))
+    str aliased = codecs_alias(norm)
+    if aliased != "":
+        return aliased
+    str dotted = norm
+    int at = -1
+    for (int i = 0; i < dotted.size(); i++):
+        if dotted.substr(i, 1) == ".":
+            at = i
+            break
+    if at >= 0:
+        dotted = dotted.substr(0, at) + "_" + dotted.substr(at + 1, dotted.size() - at - 1)
+        aliased = codecs_alias(dotted)
+        if aliased != "":
+            return aliased
+    if codecs_is_known(norm):
+        return norm
+    return ""
+
+func codecs_bytes(array[int](xs)) -> str:
+    str r
+    for x in xs:
+        r.push_back(x)
+    return r
+
+func codecs_BOM_UTF8() -> str: return codecs_bytes([239, 187, 191])
+func codecs_BOM_UTF16_LE() -> str: return codecs_bytes([255, 254])
+func codecs_BOM_UTF16_BE() -> str: return codecs_bytes([254, 255])
+func codecs_BOM_UTF32_LE() -> str: return codecs_bytes([255, 254, 0, 0])
+func codecs_BOM_UTF32_BE() -> str: return codecs_bytes([0, 0, 254, 255])
+
+func codecs_starts(str(s), str(prefix)) -> bool:
+    if s.size() < prefix.size():
+        return false
+    return s.substr(0, prefix.size()) == prefix
+
+` Encoding named by a leading BOM ("" when there is none).  UTF-32 is
+` checked before UTF-16 because its little-endian BOM starts with UTF-16's.
+func codecs_detect_bom(str(raw)) -> str:
+    if codecs_starts(raw, codecs_BOM_UTF32_LE()):
+        return "utf-32"
+    if codecs_starts(raw, codecs_BOM_UTF32_BE()):
+        return "utf-32"
+    if codecs_starts(raw, codecs_BOM_UTF8()):
+        return "utf-8"
+    if codecs_starts(raw, codecs_BOM_UTF16_LE()):
+        return "utf-16"
+    if codecs_starts(raw, codecs_BOM_UTF16_BE()):
+        return "utf-16"
+    return ""
+
+func codecs_rot13(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i] & 255
+        if c >= 65 and c <= 90:
+            c = 65 + (c - 65 + 13) % 26
+        else if c >= 97 and c <= 122:
+            c = 97 + (c - 97 + 13) % 26
+        r.push_back(c)
+    return r
+
+func codecs_hex_encode(str(s)) -> str:
+    str digits = "0123456789abcdef"
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i] & 255
+        r = r + digits.substr((c >> 4) & 15, 1) + digits.substr(c & 15, 1)
+    return r
+
+func codecs_hexval(int(c)) -> int:
+    if c >= 48 and c <= 57: return c - 48
+    if c >= 65 and c <= 70: return c - 55
+    if c >= 97 and c <= 102: return c - 87
+    return -1
+
+func codecs_hex_decode(str(s)) -> CodecsResult:
+    if s.size() % 2 != 0:
+        return codecs_err("odd-length hex string")
+    str r
+    int i = 0
+    while i < s.size():
+        int hi = codecs_hexval(s[i] & 255)
+        int lo = codecs_hexval(s[i + 1] & 255)
+        if hi < 0 or lo < 0:
+            return codecs_err("non-hex digit")
+        r.push_back(hi * 16 + lo)
+        i = i + 2
+    return codecs_ok(r)
+
+` Number of bytes in the UTF-8 sequence starting with lead byte c (0 = bad).
+func codecs_utf8_seqlen(int(c)) -> int:
+    if c < 128: return 1
+    if c >= 194 and c <= 223: return 2
+    if c >= 224 and c <= 239: return 3
+    if c >= 240 and c <= 244: return 4
+    return 0
+
+func codecs_utf8_valid(str(s)) -> bool:
+    int i = 0
+    while i < s.size():
+        int c = s[i] & 255
+        int n = codecs_utf8_seqlen(c)
+        if n == 0 or i + n > s.size():
+            return false
+        for (int k = 1; k < n; k++):
+            int cc = s[i + k] & 255
+            if cc < 128 or cc > 191:
+                return false
+        i = i + n
+    return true
+
+` Encode bytes to the named codec.  utf-8 is the identity (Ijr++ strs are
+` UTF-8 bytes) after validation; ascii and latin-1 only range-check.
+func codecs_encode(str(text), str(encoding)) -> CodecsResult:
+    str name = codecs_lookup(encoding)
+    if name == "":
+        return codecs_err("unknown encoding: " + encoding)
+    if name == "ascii":
+        for (int i = 0; i < text.size(); i++):
+            if (text[i] & 255) > 127:
+                return codecs_err("ordinal not in range(128)")
+        return codecs_ok(text)
+    if name == "latin_1":
+        return codecs_ok(text)
+    if name == "utf_8":
+        if not codecs_utf8_valid(text):
+            return codecs_err("invalid utf-8")
+        return codecs_ok(text)
+    if name == "utf_8_sig":
+        if not codecs_utf8_valid(text):
+            return codecs_err("invalid utf-8")
+        return codecs_ok(codecs_BOM_UTF8() + text)
+    if name == "rot_13":
+        return codecs_ok(codecs_rot13(text))
+    if name == "hex_codec":
+        return codecs_ok(codecs_hex_encode(text))
+    return codecs_err("encoder not ported: " + name)
+
+func codecs_decode(str(raw), str(encoding)) -> CodecsResult:
+    str name = codecs_lookup(encoding)
+    if name == "":
+        return codecs_err("unknown encoding: " + encoding)
+    if name == "ascii":
+        for (int i = 0; i < raw.size(); i++):
+            if (raw[i] & 255) > 127:
+                return codecs_err("ordinal not in range(128)")
+        return codecs_ok(raw)
+    if name == "latin_1":
+        return codecs_ok(raw)
+    if name == "utf_8":
+        if not codecs_utf8_valid(raw):
+            return codecs_err("invalid utf-8")
+        return codecs_ok(raw)
+    if name == "utf_8_sig":
+        str body = raw
+        if codecs_starts(body, codecs_BOM_UTF8()):
+            body = body.substr(3, body.size() - 3)
+        if not codecs_utf8_valid(body):
+            return codecs_err("invalid utf-8")
+        return codecs_ok(body)
+    if name == "rot_13":
+        return codecs_ok(codecs_rot13(raw))
+    if name == "hex_codec":
+        return codecs_hex_decode(raw)
+    return codecs_err("decoder not ported: " + name)

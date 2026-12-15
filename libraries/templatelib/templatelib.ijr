@@ -1,0 +1,114 @@
+` ijr::templatelib - template string (t-string) pieces from Python 3.14's
+` string.templatelib.  The t-string literal syntax is compiler support, so
+` this is the value model: Template/Interpolation classes, values(), parts()
+` and convert() with f-string conversion semantics.  The literal parser is
+` not ported.
+` Names carry a Templatelib prefix because imported modules share a namespace.
+
+class TemplatelibInterpolation():
+    Public Dyn value = 0
+    Public str expression = ""
+    Public str conversion = ""
+    Public str format_spec = ""
+
+` One element of Template.parts(): either literal text or an interpolation.
+class TemplatelibPart():
+    Public bool is_interp = false
+    Public str text = ""
+    Public TemplatelibInterpolation interp
+
+class TemplatelibTemplate():
+    Public array[str] strings
+    Public array[TemplatelibInterpolation] interpolations
+
+    ` The interpolated values, in order.
+    Public func values(child: self) -> array[Dyn]:
+        array[Dyn] r
+        for it in self.interpolations:
+            r.push_back(it.value)
+        return r
+
+    ` Strings and interpolations interleaved, the way a t-string is built.
+    Public func parts(child: self) -> array[TemplatelibPart]:
+        array[TemplatelibPart] r
+        int n = self.strings.size()
+        if self.interpolations.size() > n:
+            n = self.interpolations.size()
+        for (int i = 0; i < n; i++):
+            if i < self.strings.size():
+                TemplatelibPart ps
+                ps.text = self.strings[i]
+                r.push_back(ps)
+            if i < self.interpolations.size():
+                TemplatelibPart pi
+                pi.is_interp = true
+                pi.interp = self.interpolations[i]
+                r.push_back(pi)
+        return r
+
+class TemplatelibConvertResult():
+    Public bool ok = true
+    Public Dyn value = 0
+    Public str error = ""
+
+` repr of a str: single quotes with backslash and quote escaped.
+func templatelib_str_repr(str(s)) -> str:
+    str r = "'"
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i] & 255
+        if c == 92:
+            r = r + "\\\\"
+        else if c == 39:
+            r = r + "\\'"
+        else if c == 10:
+            r = r + "\\n"
+        else if c == 9:
+            r = r + "\\t"
+        else if c == 13:
+            r = r + "\\r"
+        else:
+            r.push_back(c)
+    return r + "'"
+
+` Non-ASCII bytes of a str as \xNN escapes.
+func templatelib_ascii(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i] & 255
+        if c < 128:
+            r.push_back(c)
+        else:
+            str h = "0123456789abcdef"
+            r = r + "\\x" + h.substr((c >> 4) & 15, 1) + h.substr(c & 15, 1)
+    return r
+
+` f-string style conversion of a string value: "" and s keep it, r gives a
+` repr, a escapes non-ASCII bytes.
+func templatelib_convert_str(str(obj), str(conversion)) -> TemplatelibConvertResult:
+    TemplatelibConvertResult res
+    if conversion == "" or conversion == "s":
+        res.value = obj
+        return res
+    if conversion == "r":
+        res.value = templatelib_str_repr(obj)
+        return res
+    if conversion == "a":
+        res.value = templatelib_ascii(obj)
+        return res
+    res.ok = false
+    res.error = "invalid conversion specifier: " + conversion
+    return res
+
+` Conversion for Dyn values.  Since Dyn does not expose which alternative it
+` holds, r and a fall back to str(); use convert_str for exact string reprs.
+func templatelib_convert(Dyn(obj), str(conversion)) -> TemplatelibConvertResult:
+    TemplatelibConvertResult res
+    if conversion == "":
+        res.value = obj
+        return res
+    if conversion == "s" or conversion == "r" or conversion == "a":
+        res.value = str(obj)
+        return res
+    res.ok = false
+    res.error = "invalid conversion specifier: " + conversion
+    return res

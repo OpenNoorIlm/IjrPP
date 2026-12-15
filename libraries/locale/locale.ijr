@@ -1,0 +1,300 @@
+` ijr::locale - locale-aware number formatting and locale-name aliasing
+` (ported from the pure parts of Python 3.14's locale).  There is no OS
+` locale database here: callers pass a LocaleConv value, and normalize()
+` uses a representative subset of locale_alias.  setlocale/localeconv and
+` the C runtime binding are not ported.
+` Names carry a locale_ prefix because imported modules share one namespace.
+
+` The localeconv() structure, with C-locale defaults.
+class LocaleConv():
+    Public str decimal_point = "."
+    Public str thousands_sep = ""
+    Public array[int] grouping
+    Public str int_curr_symbol = ""
+    Public str currency_symbol = ""
+    Public str mon_decimal_point = ""
+    Public str mon_thousands_sep = ""
+    Public array[int] mon_grouping
+    Public str positive_sign = ""
+    Public str negative_sign = ""
+    Public int int_frac_digits = 127
+    Public int frac_digits = 127
+    Public int p_cs_precedes = 1
+    Public int p_sep_by_space = 0
+    Public int n_cs_precedes = 1
+    Public int n_sep_by_space = 0
+    Public int p_sign_posn = 1
+    Public int n_sign_posn = 1
+
+func locale_conv_c() -> LocaleConv:
+    LocaleConv c
+    return c
+
+` A grouped number and the number of separator characters inserted.
+class LocaleGroupResult():
+    Public str text = ""
+    Public int seps = 0
+
+` Replace every occurrence of from with to.
+func locale_replace_all(str(s), str(old), str(repl)) -> str:
+    if old.size() == 0:
+        return s
+    str r = ""
+    int i = 0
+    while i < s.size():
+        if i + old.size() <= s.size() and s.substr(i, old.size()) == old:
+            r = r + repl
+            i = i + old.size()
+        else:
+            r = r + s.substr(i, 1)
+            i = i + 1
+    return r
+
+` Perform the grouping from right to left (locale._group).
+func locale_group(str(s), LocaleConv(conv), bool(monetary)) -> LocaleGroupResult:
+    str sep = conv.thousands_sep
+    array[int] grouping = conv.grouping
+    if monetary:
+        sep = conv.mon_thousands_sep
+        grouping = conv.mon_grouping
+    LocaleGroupResult res
+    if grouping.size() == 0:
+        res.text = s
+        return res
+    str right_spaces = ""
+    if s.size() > 0 and s.substr(s.size() - 1, 1) == " ":
+        int end = s.size()
+        while end > 0 and s.substr(end - 1, 1) == " ":
+            end = end - 1
+        right_spaces = s.substr(end, s.size() - end)
+        s = s.substr(0, end)
+    str left_spaces = ""
+    array[str] groups
+    int gi = 0
+    int interval = 0
+    while s.size() > 0:
+        if gi < grouping.size():
+            int g = grouping[gi]
+            if g == 127:
+                break
+            if g == 0:
+                if interval == 0:
+                    break
+            else:
+                interval = g
+                gi = gi + 1
+        else:
+            if interval == 0:
+                break
+        str lastc = s.substr(s.size() - 1, 1)
+        if lastc < "0" or lastc > "9":
+            left_spaces = s
+            s = ""
+            break
+        int take = interval
+        if take > s.size():
+            take = s.size()
+        groups.push_back(s.substr(s.size() - take, take))
+        s = s.substr(0, s.size() - take)
+    if s.size() > 0:
+        groups.push_back(s)
+    str joined = ""
+    int n = groups.size()
+    for (int i = n - 1; i >= 0; i--):
+        if joined != "":
+            joined = joined + sep
+        joined = joined + groups[i]
+    res.text = left_spaces + joined + right_spaces
+    if n > 1:
+        res.seps = sep.size() * (n - 1)
+    return res
+
+func locale_strip_padding(str(s), int(amount)) -> str:
+    int l = 0
+    while amount > 0 and l < s.size() and s.substr(l, 1) == " ":
+        l = l + 1
+        amount = amount - 1
+    int r = s.size() - 1
+    while amount > 0 and r >= l and s.substr(r, 1) == " ":
+        r = r - 1
+        amount = amount - 1
+    if r < l:
+        return ""
+    return s.substr(l, r - l + 1)
+
+` Apply the locale's decimal point and grouping to an already formatted number.
+func locale_localize(str(formatted), LocaleConv(conv), bool(grouping), bool(monetary)) -> str:
+    int dot = formatted.find(".")
+    if dot >= 0:
+        str intpart = formatted.substr(0, dot)
+        str frac = formatted.substr(dot + 1, formatted.size() - dot - 1)
+        int seps = 0
+        if grouping:
+            LocaleGroupResult g = locale_group(intpart, conv, monetary)
+            intpart = g.text
+            seps = g.seps
+        str dp = conv.decimal_point
+        if monetary:
+            dp = conv.mon_decimal_point
+        str r = intpart + dp + frac
+        if seps > 0:
+            r = locale_strip_padding(r, seps)
+        return r
+    str r = formatted
+    int seps = 0
+    if grouping:
+        LocaleGroupResult g = locale_group(r, conv, monetary)
+        r = g.text
+        seps = g.seps
+    if seps > 0:
+        r = locale_strip_padding(r, seps)
+    return r
+
+` Parse a locale-formatted number back to a plain "1234.5" string.
+func locale_delocalize(str(s), LocaleConv(conv)) -> str:
+    str r = s
+    if conv.thousands_sep != "":
+        r = locale_replace_all(r, conv.thousands_sep, "")
+    if conv.decimal_point != "":
+        r = locale_replace_all(r, conv.decimal_point, ".")
+    return r
+
+` ---------------------------------------------------------------------------
+` Locale name aliasing (locale.normalize).
+
+func locale_lower(str(s)) -> str:
+    str r = ""
+    for (int i = 0; i < s.size(); i++):
+        int c = s[i] & 255
+        if c >= 65 and c <= 90:
+            c = c + 32
+        r.push_back(c)
+    return r
+
+func locale_isalnum(int(c)) -> bool:
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+
+` encodings.normalize_encoding (duplicated: libraries do not cross-import).
+func locale_normalize_encoding(str(encoding)) -> str:
+    str r = ""
+    bool punct = false
+    for (int i = 0; i < encoding.size(); i++):
+        int c = encoding[i] & 255
+        if locale_isalnum(c) or c == 46:
+            if punct and r.size() > 0:
+                r = r + "_"
+            if c < 128:
+                r = r + encoding.substr(i, 1)
+            punct = false
+        else:
+            punct = true
+    return r
+
+` Representative subset of locale.locale_alias.
+func locale_alias_lookup(str(key)) -> str:
+    array[str] keys = ["c", "posix", "en", "en_us", "en_gb", "de", "de_de", "fr", "fr_fr", "es_es", "it_it", "ja", "ja_jp", "ru_ru", "zh_cn", "pt_br", "nl_nl", "pl_pl", "sv_se", "ko_kr", "tr_tr"]
+    array[str] vals = ["C", "C", "en_US.ISO8859-1", "en_US.ISO8859-1", "en_GB.ISO8859-1", "de_DE.ISO8859-1", "de_DE.ISO8859-1", "fr_FR.ISO8859-1", "fr_FR.ISO8859-1", "es_ES.ISO8859-1", "it_IT.ISO8859-1", "ja_JP.eucJP", "ja_JP.eucJP", "ru_RU.ISO8859-5", "zh_CN.GB2312", "pt_BR.ISO8859-1", "nl_NL.ISO8859-1", "pl_PL.ISO8859-2", "sv_SE.ISO8859-1", "ko_KR.eucKR", "tr_TR.ISO8859-9"]
+    for (int i = 0; i < keys.size(); i++):
+        if keys[i] == key:
+            return vals[i]
+    return ""
+
+` Representative subset of locale.locale_encoding_alias.
+func locale_encoding_lookup(str(key)) -> str:
+    array[str] keys = ["utf8", "utf_8", "iso88591", "iso885915", "ascii", "eucjp", "gb2312", "euckr", "cp1252"]
+    array[str] vals = ["UTF-8", "UTF-8", "ISO8859-1", "ISO8859-15", "ANSI_X3.4-1968", "eucJP", "GB2312", "eucKR", "CP1252"]
+    for (int i = 0; i < keys.size(); i++):
+        if keys[i] == key:
+            return vals[i]
+    return ""
+
+func locale_replace_encoding(str(code), str(encoding)) -> str:
+    str langname = code
+    int dot = code.find(".")
+    if dot >= 0:
+        langname = code.substr(0, dot)
+    str norm = locale_normalize_encoding(encoding)
+    str lower = locale_lower(norm)
+    str aliased = locale_encoding_lookup(lower)
+    if aliased == "":
+        aliased = norm
+    str enc = aliased
+    str nl = locale_lower(aliased)
+    str found = locale_encoding_lookup(nl)
+    if found != "":
+        enc = found
+    else:
+        str stripped = locale_replace_all(locale_replace_all(nl, "_", ""), "-", "")
+        found = locale_encoding_lookup(stripped)
+        if found != "":
+            enc = found
+    return langname + "." + enc
+
+func locale_append_modifier(str(code), str(modifier)) -> str:
+    int dot = code.find(".")
+    if modifier == "euro":
+        if dot < 0:
+            return code + ".ISO8859-15"
+        str enc = code.substr(dot + 1, code.size() - dot - 1)
+        if enc == "ISO8859-15" or enc == "UTF-8":
+            return code
+        if enc == "ISO8859-1":
+            return locale_replace_encoding(code, "ISO8859-15")
+    return code + "@" + modifier
+
+` Normalize a locale name to the canonical form, or return it unchanged.
+func locale_normalize(str(localename)) -> str:
+    str code = locale_lower(localename)
+    code = locale_replace_all(code, ":", ".")
+    str modifier = ""
+    int at = code.find("@")
+    if at >= 0:
+        modifier = code.substr(at + 1, code.size() - at - 1)
+        code = code.substr(0, at)
+    str langname = code
+    str encoding = ""
+    int dot = code.find(".")
+    if dot >= 0:
+        langname = code.substr(0, dot)
+        encoding = code.substr(dot + 1, code.size() - dot - 1)
+    str lang_enc = langname
+    if encoding != "":
+        str ne = locale_replace_all(locale_replace_all(encoding, "-", ""), "_", "")
+        lang_enc = lang_enc + "." + ne
+    str lookup_name = lang_enc
+    if modifier != "":
+        lookup_name = lookup_name + "@" + modifier
+    str hit = locale_alias_lookup(lookup_name)
+    if hit != "":
+        return hit
+    if modifier != "":
+        hit = locale_alias_lookup(lang_enc)
+        if hit != "":
+            int hat0 = hit.find("@")
+            if hat0 < 0:
+                return locale_append_modifier(hit, modifier)
+            if locale_lower(hit.substr(hat0 + 1, hit.size() - hat0 - 1)) == modifier:
+                return hit
+    if encoding != "":
+        lookup_name = langname
+        if modifier != "":
+            lookup_name = lookup_name + "@" + modifier
+        hit = locale_alias_lookup(lookup_name)
+        if hit != "":
+            int hat1 = hit.find("@")
+            if hat1 < 0:
+                return locale_replace_encoding(hit, encoding)
+            str base = hit.substr(0, hat1)
+            str mod = hit.substr(hat1 + 1, hit.size() - hat1 - 1)
+            return locale_replace_encoding(base, encoding) + "@" + mod
+        if modifier != "":
+            hit = locale_alias_lookup(langname)
+            if hit != "":
+                int hat2 = hit.find("@")
+                if hat2 < 0:
+                    return locale_append_modifier(locale_replace_encoding(hit, encoding), modifier)
+                str base = hit.substr(0, hat2)
+                str defmod = hit.substr(hat2 + 1, hit.size() - hat2 - 1)
+                if locale_lower(defmod) == modifier:
+                    return locale_replace_encoding(base, encoding) + "@" + defmod
+    return localename

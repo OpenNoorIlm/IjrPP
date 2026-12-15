@@ -1,0 +1,24 @@
+import ijr::locale
+
+func main() -> int:
+    LocaleConv c
+    c.decimal_point = ","
+    c.thousands_sep = "."
+    c.grouping = [3]
+    if locale_localize("1234567", c, true, false) != "1.234.567": return 1
+    if locale_localize("1234567.89", c, true, false) != "1.234.567,89": return 2
+    if locale_delocalize("1.234.567,89", c) != "1234567.89": return 3
+    c.grouping = [3, 2]
+    if locale_localize("1234567", c, true, false) != "12.34.567": return 4
+    c.grouping = [3, 0]
+    if locale_localize("123456789", c, true, false) != "123.456.789": return 5
+    if locale_normalize("en_US.UTF-8") != "en_US.UTF-8": return 6
+    if locale_normalize("en_US") != "en_US.ISO8859-1": return 7
+    if locale_normalize("POSIX") != "C": return 8
+    if locale_normalize("de_DE.UTF-8") != "de_DE.UTF-8": return 9
+    if locale_normalize("weird") != "weird": return 10
+    if locale_normalize("en_US@euro") != "en_US.ISO8859-15": return 11
+    if locale_normalize("ja_JP.eucJP") != "ja_JP.eucJP": return 12
+    if locale_replace_all("a-b-c", "-", "_") != "a_b_c": return 13
+    printl("locale ok")
+    return 0

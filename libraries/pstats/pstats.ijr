@@ -1,0 +1,264 @@
+` ijr::pstats - statistics for profiled function calls (ported from the pure
+` report/aggregation parts of Python 3.14's pstats).  Profile data is supplied
+` by the caller; there is no profiler, marshal loading or interactive browser.
+` Names carry a pstats_ prefix because imported modules share one namespace.
+
+` A function key: file, line, name.
+class PstatsFuncKey():
+    Public str file = ""
+    Public int line = 0
+    Public str name = ""
+
+class PstatsCall():
+    Public PstatsFuncKey key
+    Public int count = 0
+
+` One function's accumulated statistics.
+class PstatsEntry():
+    Public PstatsFuncKey key
+    Public int cc = 0
+    Public int nc = 0
+    Public float tt = 0.0
+    Public float ct = 0.0
+    Public array[PstatsCall] callers
+
+func pstats_pad_left(str(s), int(width)) -> str:
+    str r = s
+    while r.size() < width:
+        r = " " + r
+    return r
+
+func pstats_pad_right(str(s), int(width)) -> str:
+    str r = s
+    while r.size() < width:
+        r = r + " "
+    return r
+
+` "%8.3f" (pstats.f8), built with int arithmetic on the fractional part.
+func pstats_fixed3(float(x)) -> str:
+    int whole = int(x)
+    float frac = x - float(whole)
+    int k = int(frac * 1000.0 + 0.5)
+    if k >= 1000:
+        whole = whole + 1
+        k = k - 1000
+    str f = str(k)
+    while f.size() < 3:
+        f = "0" + f
+    return str(whole) + "." + f
+
+func pstats_f8(float(x)) -> str:
+    return pstats_pad_left(pstats_fixed3(x), 8)
+
+` "file:line(name)".
+func pstats_std_string(PstatsFuncKey(k)) -> str:
+    return k.file + ":" + str(k.line) + "(" + k.name + ")"
+
+func pstats_basename(str(path)) -> str:
+    int slash = -1
+    for (int i = 0; i < path.size(); i++):
+        if path.substr(i, 1) == "/":
+            slash = i
+    if slash < 0:
+        return path
+    return path.substr(slash + 1, path.size() - slash - 1)
+
+func pstats_same_key(PstatsFuncKey(a), PstatsFuncKey(b)) -> bool:
+    return a.file == b.file and a.line == b.line and a.name == b.name
+
+func pstats_add_callers(ref array[PstatsCall](target), array[PstatsCall](source)) -> nothing:
+    for c in source:
+        int at = -1
+        for (int i = 0; i < target.size(); i++):
+            if pstats_same_key(target[i].key, c.key):
+                at = i
+                break
+        if at < 0:
+            target.push_back(c)
+        else:
+            PstatsCall cur = target[at]
+            cur.count = cur.count + c.count
+            target[at] = cur
+
+class Pstats():
+    Public array[PstatsEntry] entries
+    Public array[int] order
+    Public float total_tt = 0.0
+    Public int total_calls = 0
+    Public int prim_calls = 0
+    Public str sort_type = ""
+
+    Public func find(child: self, PstatsFuncKey(k)) -> int:
+        for (int i = 0; i < self.entries.size(); i++):
+            if pstats_same_key(self.entries[i].key, k):
+                return i
+        return -1
+
+    Public func add_entry(child: self, PstatsEntry(e)) -> nothing:
+        int at = self.find(e.key)
+        if at < 0:
+            self.entries.push_back(e)
+        else:
+            PstatsEntry cur = self.entries[at]
+            cur.cc = cur.cc + e.cc
+            cur.nc = cur.nc + e.nc
+            cur.tt = cur.tt + e.tt
+            cur.ct = cur.ct + e.ct
+            array[PstatsCall] cs = cur.callers
+            pstats_add_callers(cs, e.callers)
+            cur.callers = cs
+            self.entries[at] = cur
+        self.order.resize(0)
+
+    Public func add_call(child: self, str(file), int(line), str(name), int(cc), int(nc), float(tt), float(ct)) -> nothing:
+        PstatsEntry e
+        e.key.file = file
+        e.key.line = line
+        e.key.name = name
+        e.cc = cc
+        e.nc = nc
+        e.tt = tt
+        e.ct = ct
+        self.add_entry(e)
+
+    Public func add_caller(child: self, PstatsFuncKey(target), PstatsFuncKey(caller), int(count)) -> nothing:
+        int at = self.find(target)
+        if at < 0:
+            return
+        PstatsEntry cur = self.entries[at]
+        PstatsCall c
+        c.key = caller
+        c.count = count
+        array[PstatsCall] one = [c]
+        pstats_add_callers(cur.callers, one)
+        self.entries[at] = cur
+
+    Public func compute_totals(child: self) -> nothing:
+        self.total_tt = 0.0
+        self.total_calls = 0
+        self.prim_calls = 0
+        for e in self.entries:
+            self.total_tt = self.total_tt + e.tt
+            self.total_calls = self.total_calls + e.nc
+            self.prim_calls = self.prim_calls + e.cc
+
+    ` Numeric sort key (calls, pcalls, time, cumulative).
+    Public func num(child: self, PstatsEntry(e), str(field)) -> float:
+        if field == "calls" or field == "ncalls":
+            return float(e.nc)
+        if field == "pcalls":
+            return float(e.cc)
+        if field == "time" or field == "tottime":
+            return e.tt
+        if field == "cumulative" or field == "cumtime":
+            return e.ct
+        return 0.0
+
+    Public func numeric(child: self, str(field)) -> bool:
+        return field == "calls" or field == "ncalls" or field == "pcalls" or field == "time" or field == "tottime" or field == "cumulative" or field == "cumtime"
+
+    ` True when a should be listed before b.
+    Public func before(child: self, PstatsEntry(a), PstatsEntry(b), str(field)) -> bool:
+        if self.numeric(field):
+            float x = self.num(a, field)
+            float y = self.num(b, field)
+            if x != y:
+                return x > y
+        else if field == "filename" or field == "module":
+            if a.key.file != b.key.file:
+                return a.key.file < b.key.file
+        else if field == "line":
+            if a.key.line != b.key.line:
+                return a.key.line < b.key.line
+        else:
+            if a.key.name != b.key.name:
+                return a.key.name < b.key.name
+        return a.key.name < b.key.name
+
+    Public func sort_stats(child: self, str(field)) -> nothing:
+        self.sort_type = field
+        self.order.resize(0)
+        for (int i = 0; i < self.entries.size(); i++):
+            self.order.push_back(i)
+        for (int p = 1; p < self.order.size(); p++):
+            int cur = self.order[p]
+            int q = p - 1
+            while q >= 0 and self.before(self.entries[cur], self.entries[self.order[q]], field):
+                self.order[q + 1] = self.order[q]
+                q = q - 1
+            self.order[q + 1] = cur
+
+    Public func reverse_order(child: self) -> nothing:
+        int n = self.order.size()
+        for (int i = 0; i < n / 2; i++):
+            int t = self.order[i]
+            self.order[i] = self.order[n - 1 - i]
+            self.order[n - 1 - i] = t
+
+    Public func strip_dirs(child: self) -> nothing:
+        Pstats fresh
+        for e in self.entries:
+            PstatsEntry c = e
+            c.key.file = pstats_basename(c.key.file)
+            array[PstatsCall] callers
+            for cl in c.callers:
+                PstatsCall cc = cl
+                cc.key.file = pstats_basename(cc.key.file)
+                callers.push_back(cc)
+            c.callers = callers
+            fresh.add_entry(c)
+        self.entries = fresh.entries
+        self.order.resize(0)
+
+    Public func entry_at(child: self, int(pos)) -> PstatsEntry:
+        if self.order.size() == self.entries.size():
+            return self.entries[self.order[pos]]
+        return self.entries[pos]
+
+    Public func format_line(child: self, PstatsEntry(e)) -> str:
+        str c = str(e.nc)
+        if e.nc != e.cc:
+            c = c + "/" + str(e.cc)
+        str r = pstats_pad_left(c, 9) + " " + pstats_f8(e.tt) + " "
+        if e.nc == 0:
+            r = r + "        "
+        else:
+            r = r + pstats_f8(e.tt / float(e.nc))
+        r = r + " " + pstats_f8(e.ct) + " "
+        if e.cc == 0:
+            r = r + "        "
+        else:
+            r = r + pstats_f8(e.ct / float(e.cc))
+        return r + " " + pstats_std_string(e.key)
+
+    Public func print_stats(child: self, int(limit)) -> array[str]:
+        array[str] lines
+        str head = "          " + str(self.total_calls) + " function calls"
+        if self.total_calls != self.prim_calls:
+            head = head + " (" + str(self.prim_calls) + " primitive calls)"
+        head = head + " in " + pstats_fixed3(self.total_tt) + " seconds"
+        lines.push_back(head)
+        lines.push_back("")
+        lines.push_back("   ncalls  tottime  percall  cumtime  percall filename:lineno(function)")
+        int n = self.entries.size()
+        if self.order.size() == n and limit > 0 and limit < n:
+            n = limit
+        for (int i = 0; i < n; i++):
+            lines.push_back(self.format_line(self.entry_at(i)))
+        return lines
+
+    Public func print_callers(child: self, int(limit)) -> array[str]:
+        array[str] lines
+        lines.push_back("Function                               was called by...")
+        int n = self.entries.size()
+        if self.order.size() == n and limit > 0 and limit < n:
+            n = limit
+        for (int i = 0; i < n; i++):
+            PstatsEntry e = self.entry_at(i)
+            str line = pstats_pad_right(pstats_std_string(e.key), 38) + "<- "
+            if e.callers.size() == 0:
+                lines.push_back(line)
+            else:
+                for c in e.callers:
+                    lines.push_back(line + str(c.count) + " " + pstats_std_string(c.key))
+        return lines

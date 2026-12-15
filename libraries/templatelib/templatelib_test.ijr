@@ -1,0 +1,36 @@
+import ijr::templatelib
+
+func main() -> int:
+    TemplatelibInterpolation i
+    i.value = 42
+    i.expression = "x"
+    i.conversion = "s"
+    TemplatelibTemplate t
+    t.strings = ["a", "b"]
+    t.interpolations = [i]
+    array[Dyn] vs = t.values()
+    if vs.size() != 1: return 1
+    if vs[0] != 42: return 2
+    array[TemplatelibPart] ps = t.parts()
+    if ps.size() != 3: return 3
+    if ps[0].is_interp: return 4
+    if ps[0].text != "a": return 5
+    if not ps[1].is_interp: return 6
+    if ps[2].text != "b": return 7
+    TemplatelibConvertResult c = templatelib_convert(42, "s")
+    if not c.ok or c.value != "42": return 8
+    c = templatelib_convert(7, "")
+    if not c.ok or c.value != 7: return 9
+    c = templatelib_convert_str("hi", "r")
+    if not c.ok or c.value != "'hi'": return 10
+    c = templatelib_convert_str("hi", "")
+    if not c.ok or c.value != "hi": return 11
+    str raw
+    raw.push_back(195)
+    raw.push_back(169)
+    c = templatelib_convert_str(raw, "a")
+    if not c.ok or c.value != "\\xc3\\xa9": return 12
+    c = templatelib_convert_str("x", "q")
+    if c.ok: return 13
+    printl("templatelib ok")
+    return 0

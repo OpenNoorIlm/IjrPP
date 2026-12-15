@@ -1,0 +1,132 @@
+` ijr::glob - shell pathname pattern matching (ported from Python 3.14's glob).
+` This is the pure matching part: has_magic/escape and segment-wise matching
+` of names against a pattern, including recursive "**" and the hidden-file
+` rule.  The filesystem walk (iglob/glob) is not ported.
+` Public names carry a glob_ prefix because imported modules share one
+` namespace.
+
+func glob_has_magic(str(s)) -> bool:
+    for (int i = 0; i < s.size(); i++):
+        str c = s.substr(i, 1)
+        if c == "*" or c == "?" or c == "[":
+            return true
+    return false
+
+` Escape * ? [ by wrapping each in a bracket expression.
+func glob_escape(str(pathname)) -> str:
+    str r = ""
+    for (int i = 0; i < pathname.size(); i++):
+        str c = pathname.substr(i, 1)
+        if c == "*" or c == "?" or c == "[":
+            r += "[" + c + "]"
+        else:
+            r += c
+    return r
+
+func glob_ishidden(str(path)) -> bool:
+    return path.size() > 0 and path.substr(0, 1) == "."
+
+func glob_isrecursive(str(pattern)) -> bool:
+    return pattern == "**"
+
+` Split on '/' keeping empty fields (so "/a" -> ["", "a"]).
+func glob_split(str(s)) -> array[str]:
+    array[str] parts
+    int start = 0
+    for (int i = 0; i < s.size(); i++):
+        if s.substr(i, 1) == "/":
+            parts.push_back(s.substr(start, i - start))
+            start = i + 1
+    parts.push_back(s.substr(start, s.size() - start))
+    return parts
+
+` fnmatch-style match of one path segment; a leading dot is only matched
+` when include_hidden is set or the pattern itself starts with a dot.
+func glob_seg(str(name), str(pat), bool(include_hidden)) -> bool:
+    if name.size() > 0 and name.substr(0, 1) == ".":
+        if not include_hidden and (pat.size() == 0 or pat.substr(0, 1) != "."):
+            return false
+    return glob_seg_at(name, 0, pat, 0)
+
+func glob_seg_at(str(name), int(ni), str(pat), int(pi)) -> bool:
+    while pi < pat.size():
+        str pc = pat.substr(pi, 1)
+        if pc == "*":
+            while pi < pat.size() and pat.substr(pi, 1) == "*":
+                pi = pi + 1
+            if pi == pat.size():
+                return true
+            for (int k = ni; k <= name.size(); k++):
+                if glob_seg_at(name, k, pat, pi):
+                    return true
+            return false
+        if ni >= name.size():
+            return false
+        if pc == "?":
+            ni = ni + 1
+            pi = pi + 1
+            continue
+        if pc == "[":
+            int close = pat.find("]", pi + 1)
+            if close < 0:
+                if name.substr(ni, 1) != "[":
+                    return false
+                ni = ni + 1
+                pi = pi + 1
+                continue
+            str cls = pat.substr(pi + 1, close - pi - 1)
+            bool neg = false
+            if cls.size() > 0 and (cls.substr(0, 1) == "!" or cls.substr(0, 1) == "^"):
+                neg = true
+                cls = cls.substr(1, cls.size() - 1)
+            str c = name.substr(ni, 1)
+            bool hit = false
+            int ci = 0
+            while ci < cls.size():
+                if ci + 2 < cls.size() and cls.substr(ci + 1, 1) == "-":
+                    if c >= cls.substr(ci, 1) and c <= cls.substr(ci + 2, 1):
+                        hit = true
+                    ci = ci + 3
+                else:
+                    if c == cls.substr(ci, 1):
+                        hit = true
+                    ci = ci + 1
+            if hit == neg:
+                return false
+            ni = ni + 1
+            pi = close + 1
+            continue
+        if name.substr(ni, 1) != pc:
+            return false
+        ni = ni + 1
+        pi = pi + 1
+    return ni == name.size()
+
+` Match whole path segments; "**" spans zero or more segments when recursive.
+func glob_parts(array[str](np), int(ni), array[str](pp), int(pi), bool(recursive), bool(include_hidden)) -> bool:
+    if pi == pp.size():
+        return ni == np.size()
+    if recursive and pp[pi] == "**":
+        if pi + 1 == pp.size():
+            return true
+        for (int k = ni; k <= np.size(); k++):
+            if glob_parts(np, k, pp, pi + 1, recursive, include_hidden):
+                return true
+        return false
+    if ni >= np.size():
+        return false
+    if not glob_seg(np[ni], pp[pi], include_hidden):
+        return false
+    return glob_parts(np, ni + 1, pp, pi + 1, recursive, include_hidden)
+
+` Does path name match pattern?
+func glob_match(str(name), str(pat), bool(recursive = false), bool(include_hidden = false)) -> bool:
+    return glob_parts(glob_split(name), 0, glob_split(pat), 0, recursive, include_hidden)
+
+` Keep the names that match pattern.
+func glob_filter(array[str](names), str(pat), bool(recursive = false), bool(include_hidden = false)) -> array[str]:
+    array[str] r
+    for n in names:
+        if glob_match(n, pat, recursive, include_hidden):
+            r.push_back(n)
+    return r

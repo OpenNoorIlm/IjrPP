@@ -1,0 +1,50 @@
+import ijr::pstats
+
+func key(str(file), int(line), str(name)) -> PstatsFuncKey:
+    PstatsFuncKey k
+    k.file = file
+    k.line = line
+    k.name = name
+    return k
+
+func main() -> int:
+    Pstats s
+    s.add_call("a/ijr/main.ijr", 10, "main", 1, 1, 0.5, 1.0)
+    s.add_call("a/ijr/main.ijr", 20, "work", 2, 4, 0.25, 0.5)
+    s.add_call("b/lib.ijr", 5, "helper", 1, 1, 0.125, 0.125)
+    if s.entries.size() != 3: return 1
+    s.add_call("a/ijr/main.ijr", 10, "main", 1, 2, 0.25, 0.5)
+    if s.entries.size() != 3: return 2
+    PstatsFuncKey mk = key("a/ijr/main.ijr", 10, "main")
+    int at = s.find(mk)
+    if at < 0: return 3
+    if s.entries[at].nc != 3: return 4
+    if s.entries[at].cc != 2: return 5
+    s.compute_totals()
+    if s.total_calls != 8: return 6
+    if s.prim_calls != 5: return 7
+    if s.total_tt != 1.125: return 8
+    s.sort_stats("cumulative")
+    if s.entry_at(0).key.name != "main": return 9
+    if s.entry_at(2).key.name != "helper": return 10
+    s.sort_stats("calls")
+    if s.entry_at(0).key.name != "work": return 11
+    if pstats_std_string(mk) != "a/ijr/main.ijr:10(main)": return 12
+    if pstats_f8(1.5) != "   1.500": return 13
+    if pstats_fixed3(1.9999) != "2.000": return 14
+    PstatsFuncKey hk = key("b/lib.ijr", 5, "helper")
+    s.add_caller(mk, hk, 3)
+    at = s.find(mk)
+    if s.entries[at].callers.size() != 1: return 15
+    if s.entries[at].callers[0].count != 3: return 16
+    array[str] lines = s.print_stats(0)
+    if lines.size() != 3 + s.entries.size(): return 17
+    int pos = lines[2].find("ncalls")
+    if pos < 0: return 18
+    s.strip_dirs()
+    at = s.find(key("main.ijr", 10, "main"))
+    if at < 0: return 19
+    array[str] cl = s.print_callers(0)
+    if cl.size() != 1 + s.entries.size(): return 20
+    printl("pstats ok")
+    return 0

@@ -1,0 +1,28 @@
+import ijr::glob
+
+func main() -> int:
+    if not glob_has_magic("a*b"): return 1
+    if glob_has_magic("abc"): return 2
+    if glob_escape("a*b?[c]") != "a[*]b[?][[]c]": return 3
+    if not glob_match("foo.txt", "*.txt"): return 4
+    if glob_match("foo.md", "*.txt"): return 5
+    if not glob_match("a/b/c.ijr", "**/*.ijr", true, false): return 6
+    if not glob_match("c.ijr", "**/*.ijr", true, false): return 7
+    if glob_match(".hidden", "*", false, false): return 8
+    if not glob_match(".hidden", "*", false, true): return 9
+    if not glob_match(".hidden", ".*", false, false): return 10
+    if not glob_match("x/y", "x/*"): return 11
+    if glob_match("x/y/z", "x/*"): return 12
+    if not glob_match("abc", "a?c"): return 13
+    if not glob_match("a1c", "a[0-9]c"): return 14
+    if glob_match("axc", "a[0-9]c"): return 15
+    if not glob_match("abc", "a[!0-9]c"): return 16
+    array[str] names = ["a.ijr", "b.cpp", "c.ijr"]
+    array[str] got = glob_filter(names, "*.ijr")
+    if got.size() != 2: return 17
+    if got[0] != "a.ijr" or got[1] != "c.ijr": return 18
+    if not glob_ishidden(".x"): return 19
+    if glob_ishidden("x"): return 20
+    if not glob_isrecursive("**"): return 21
+    printl("glob ok")
+    return 0
