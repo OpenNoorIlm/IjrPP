@@ -116,14 +116,40 @@ Window {
         return rest
     }
 
+    // The cell keyboard commands act on (set when a cell's editor gets focus).
+    property int focusedCell: 0
+
+    function scrollToCell(i) {
+        if (i < 0 || i >= cells.count) return
+        cellList.positionViewAtIndex(i, ListView.Beginning)
+    }
+
     function runCell(i) {
         if (i < 0 || i >= cells.count) return
         var cell = cells.get(i)
         if (cell.kind === "markdown") return
-        var out = ijr.RunCellAs(cell.code, cell.kind)
+        // The tag lets the history entry find this cell again.
+        var out = ijr.RunCellAt(cell.code, cell.kind, i)
         cells.setProperty(i, "blocks", out.length > 0 ? JSON.stringify([{ "t": "text", "s": out }]) : "")
         var m = /^\[(\d+)\]/.exec(out)
         if (m) cells.setProperty(i, "exec", parseInt(m[1]))
+        refreshHistory()
+    }
+
+    function runAbove(i) {
+        for (var k = 0; k < i && k < cells.count; k++) runCell(k)
+    }
+
+    function runBelow(i) {
+        for (var k = i + 1; k < cells.count; k++) runCell(k)
+    }
+
+    // Shift+Enter: run the focused cell, then move to the next one.
+    function runAndAdvance(i) {
+        runCell(i)
+        var next = Math.min(i + 1, cells.count - 1)
+        focusedCell = next
+        scrollToCell(next)
     }
 
     function checkCell(i) {
@@ -136,6 +162,46 @@ Window {
 
     function runAll() {
         for (var i = 0; i < cells.count; i++) runCell(i)
+    }
+
+    // ---- executed-cell history (backed by the kernel) ----
+
+    function refreshHistory() {
+        historyModel.clear()
+        var n = ijr.HistorySize()
+        for (var i = 0; i < n; i++) {
+            historyModel.append({
+                "code": ijr.HistoryCode(i),
+                "kind": ijr.HistoryKind(i),
+                "exec": ijr.HistoryExec(i),
+                "tag": ijr.HistoryTag(i)
+            })
+        }
+    }
+
+    function firstLine(text) {
+        var ln = text.split("\n")[0]
+        return ln.length > 64 ? ln.substring(0, 64) + "…" : ln
+    }
+
+    // Clicking a history entry scrolls to the cell it ran. Older entries may
+    // have no (or a stale) tag: fall back to the first cell with that code.
+    function gotoHistory(i) {
+        if (i < 0 || i >= historyModel.count) return
+        var e = historyModel.get(i)
+        var target = e.tag
+        // A tag can go stale when cells were removed or edited: fall back to
+        // the first cell with the code the entry ran.
+        if (target < 0 || target >= cells.count || cells.get(target).code !== e.code) {
+            target = -1
+            for (var k = 0; k < cells.count; k++) {
+                if (cells.get(k).code === e.code) { target = k; break }
+            }
+        }
+        if (target >= 0) {
+            focusedCell = target
+            scrollToCell(target)
+        }
     }
 
     // Notebook file: "---cell--- <kind>[ exec=N]" then the code, followed by
@@ -239,6 +305,8 @@ Window {
         Component.onCompleted: addCell("\"hello from the Ijr kernel\"\n", "main")
     }
 
+    ListModel { id: historyModel }
+
     Timer {
         id: shotTimer
         interval: 400
@@ -262,7 +330,9 @@ Window {
         }
     }
 
-    Shortcut { sequence: "Ctrl+Return"; onActivated: root.runAll() }
+    // Shift+Enter / Ctrl+Enter are handled by the focused cell editor
+    // (see its Keys.onPressed), so they act on that cell.
+    Shortcut { sequence: "Ctrl+Shift+Return"; onActivated: root.runAll() }
     Shortcut { sequence: "Ctrl+N"; onActivated: root.addCell("") }
     Shortcut { sequence: "Ctrl+S"; onActivated: saveNote() }
 
@@ -277,6 +347,9 @@ Window {
             return
         }
         deserialize(text)
+        ijr.ClearHistory()
+        refreshHistory()
+        focusedCell = 0
         status.text = "loaded " + notebookPath.text
     }
 
@@ -344,9 +417,70 @@ Window {
             ActionButton { text: "Open"; onClicked: openNote() }
             ActionButton { text: "Save"; onClicked: saveNote() }
             ActionButton { text: "＋ Cell"; onClicked: root.addCell("") }
-            ActionButton { text: "Clear"; onClicked: { cells.clear(); root.addCell("") } }
-            ActionButton { text: "⟲ Restart"; onClicked: status.text = ijr.RestartKernel() }
+            ActionButton { text: "Clear"; onClicked: { cells.clear(); root.addCell(""); ijr.ClearHistory(); root.refreshHistory() } }
+            ActionButton { text: "⟲ Restart"; onClicked: { status.text = ijr.RestartKernel(); root.refreshHistory() } }
             ActionButton { text: "▶ Run all"; primary: true; onClicked: root.runAll() }
+        }
+
+        // ---- executed-cell history: newest first, click to jump to the cell ----
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? 64 : 0
+            visible: historyModel.count > 0
+            radius: 8
+            color: root.panel
+            border.width: 1
+            border.color: root.line
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 8
+                Text {
+                    text: "History"
+                    color: root.muted
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                }
+                ListView {
+                    id: historyList
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    orientation: ListView.Horizontal
+                    spacing: 6
+                    clip: true
+                    model: historyModel
+                    delegate: Rectangle {
+                        width: Math.min(230, histText.implicitWidth + 20)
+                        height: historyList.height
+                        radius: 6
+                        color: histMouse.containsMouse ? "#202737" : "#171d29"
+                        border.width: 1
+                        border.color: "#2a3042"
+                        Text {
+                            id: histText
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            text: "[" + model.exec + "] " + root.firstLine(model.code)
+                            color: root.txt
+                            font.pixelSize: 11
+                            font.family: "monospace"
+                            elide: Text.ElideRight
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        MouseArea {
+                            id: histMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            onClicked: root.gotoHistory(index)
+                        }
+                    }
+                }
+                ActionButton {
+                    text: "⌫"
+                    onClicked: { ijr.ClearHistory(); root.refreshHistory() }
+                }
+            }
         }
 
         // ---- cells ----
@@ -363,7 +497,7 @@ Window {
                 height: cellColumn.implicitHeight + 24
                 radius: 10
                 color: root.panel2
-                border.width: 1
+                border.width: root.focusedCell === index ? 2 : 1
                 border.color: model.kind === "main" ? root.accent
                             : (model.kind === "markdown" ? root.amber : root.accent2)
                 property int cellIndex: index
@@ -400,6 +534,20 @@ Window {
                             primary: model.kind === "markdown"
                             onClicked: cells.setProperty(index, "kind", "markdown")
                         }
+                        ActionButton {
+                            text: "↑"
+                            visible: index > 0
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Run all cells above"
+                            onClicked: { root.focusedCell = index; root.runAbove(index) }
+                        }
+                        ActionButton {
+                            text: "↓"
+                            visible: index < cells.count - 1
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Run all cells below"
+                            onClicked: { root.focusedCell = index; root.runBelow(index) }
+                        }
                         Item { Layout.fillWidth: true }
                         ActionButton {
                             text: model.collapsed ? "▸ out" : "▾ out"
@@ -412,7 +560,7 @@ Window {
                             onClicked: { cells.setProperty(index, "blocks", ""); cells.setProperty(index, "exec", 0) }
                         }
                         ActionButton { text: "Check"; visible: model.kind !== "markdown"; onClicked: root.checkCell(index) }
-                        ActionButton { text: "▶ Run"; primary: true; visible: model.kind !== "markdown"; onClicked: root.runCell(index) }
+                        ActionButton { text: "▶ Run"; primary: true; visible: model.kind !== "markdown"; onClicked: { root.focusedCell = index; root.runCell(index) } }
                         ActionButton {
                             text: "✕"
                             onClicked: {
@@ -448,6 +596,17 @@ Window {
                             border.color: model.kind === "markdown" ? root.amber : "#1c2230"
                         }
                         onTextChanged: if (model.code !== text) { model.code = text; cells.setProperty(index, "note", "") }
+                        onActiveFocusChanged: if (activeFocus) root.focusedCell = index
+                        Keys.onPressed: function (event) {
+                            if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
+                            if (event.modifiers & Qt.ShiftModifier) {
+                                root.runAndAdvance(index)
+                                event.accepted = true
+                            } else if (event.modifiers & Qt.ControlModifier) {
+                                root.runCell(index)
+                                event.accepted = true
+                            }
+                        }
                     }
 
                     // Markdown preview: Qt's Text.MarkdownText renders the
@@ -565,7 +724,7 @@ Window {
             Layout.fillWidth: true
             color: root.muted
             font.pixelSize: 11
-            text: "Main = body of main() - Normal = top-level - Markdown = shown, not run - Ctrl+Enter runs all - Ctrl+N adds a cell - Ctrl+S saves"
+            text: "Main = body of main() - Normal = top-level - Markdown = shown, not run - Shift+Enter runs and advances - Ctrl+Enter runs the focused cell - Ctrl+Shift+Enter runs all - Ctrl+N adds a cell - Ctrl+S saves"
             elide: Text.ElideRight
         }
     }

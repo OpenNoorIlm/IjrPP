@@ -108,6 +108,14 @@ func KernelFields(str(s)) -> array[str]:
 
 ` ---------------- the kernel client ----------------
 
+` One executed cell in the kernel history (newest first through HistoryAt).
+class HistoryEntry():
+    Public str code = ""
+    Public str kind = ""
+    Public int count = 0
+    Public str result = ""
+    Public int tag = -1          ` UI cell index, -1 when not given
+
 ` Owns the kernel process and the notebook-wide interpreter session.
 ` All state is static: one kernel per notebook process.
 class Kernel():
@@ -119,6 +127,9 @@ class Kernel():
     Public static int pid = 0
     Public static bool wedged = false
     Public static int timeoutMs = 60000
+    Public static int lastCount = 0
+    Public static int historyLimit = 50
+    Public static array[HistoryEntry] history
 
     ` The kernelspec file (notebook/kernel.json).
     Public static func SpecPath() -> str:
@@ -238,6 +249,7 @@ class Kernel():
 
     ` Kill the session and start an empty one (Jupyter's "restart kernel").
     Public static func Restart() -> str:
+        Kernel::history.clear()
         Kernel::Stop()
         str err = Kernel::Start()
         if err != "":
@@ -246,6 +258,10 @@ class Kernel():
 
     ` Run one cell. kind is "main" (body of main) or "normal" (top level).
     Public static func Exec(str(code), str(kind)) -> str:
+        return Kernel::ExecTagged(code, kind, -1)
+
+    ` Like Exec, but the history entry remembers `tag` (the UI cell index).
+    Public static func ExecTagged(str(code), str(kind), int(tag)) -> str:
         if kind == "markdown":
             return "(markdown cell - not executed)"
         str err = Kernel::Ensure()
@@ -253,13 +269,44 @@ class Kernel():
             return err
         int id = Kernel::nextId
         Kernel::nextId = Kernel::nextId + 1
+        Kernel::lastCount = 0
         str header = "EXEC " + std::to_string(id) + " " + kind + " " + std::to_string(code.size()) + "\n"
         fprintf(Kernel::pipe, "%s", header.c_str())
         fwrite(code.c_str(), 1, code.size(), Kernel::pipe)
         if fflush(Kernel::pipe) != 0:
             Kernel::Finish()
             return "[?] kernel died - press Restart"
-        return Kernel::ReadResult(id)
+        str result = Kernel::ReadResult(id)
+        Kernel::RecordHistory(code, kind, Kernel::lastCount, result, tag)
+        return result
+
+    ` Remember one executed cell, keeping only the last `historyLimit`.
+    Public static func RecordHistory(str(code), str(kind), int(count), str(result), int(tag)) -> nothing:
+        HistoryEntry e
+        e.code = code
+        e.kind = kind
+        e.count = count
+        e.result = result
+        e.tag = tag
+        Kernel::history.push_back(e)
+        while Kernel::history.size() > Kernel::historyLimit:
+            array[HistoryEntry] kept
+            for (int i = 1; i < Kernel::history.size(); i++):
+                kept.push_back(Kernel::history[i])
+            Kernel::history = kept
+
+    Public static func HistorySize() -> int:
+        return Kernel::history.size()
+
+    ` Entry i counted from the newest (0) to the oldest.
+    Public static func HistoryAt(int(i)) -> HistoryEntry:
+        HistoryEntry none
+        if i < 0 or i >= Kernel::history.size():
+            return none
+        return Kernel::history[Kernel::history.size() - 1 - i]
+
+    Public static func ClearHistory() -> nothing:
+        Kernel::history.clear()
 
     ` Wait for the RESULT block of request `id` and format it for the UI.
     Public static func ReadResult(int(id)) -> str:
@@ -286,6 +333,7 @@ class Kernel():
                         if part.size() >= need and part.substr(hdrEnd + 1 + len, 5) == "\nEND\n":
                             str payload = part.substr(hdrEnd + 1, len)
                             Kernel::offset = before + need
+                            Kernel::lastCount = std::stoi(f[2])
                             if f[3] == "ok":
                                 if payload == "":
                                     return "[" + f[2] + "] (no output)"

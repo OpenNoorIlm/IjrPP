@@ -62,6 +62,35 @@ $QML func RunCellAs(str(code), str(kind)) -> str:
 $QML func RunCell(str(code)) -> str:
     return Kernel::Exec(code, "normal")
 
+` Run a cell and remember which UI cell it was (for the history list).
+$QML func RunCellAt(str(code), str(kind), int(index)) -> str:
+    return Kernel::ExecTagged(code, kind, index)
+
+` ---------------- executed-cell history ----------------
+` Entries are newest first: index 0 is the most recently run cell.
+
+$QML func HistorySize() -> int:
+    return Kernel::HistorySize()
+
+$QML func HistoryCode(int(i)) -> str:
+    return Kernel::HistoryAt(i).code
+
+$QML func HistoryKind(int(i)) -> str:
+    return Kernel::HistoryAt(i).kind
+
+$QML func HistoryExec(int(i)) -> int:
+    return Kernel::HistoryAt(i).count
+
+$QML func HistoryResult(int(i)) -> str:
+    return Kernel::HistoryAt(i).result
+
+$QML func HistoryTag(int(i)) -> int:
+    return Kernel::HistoryAt(i).tag
+
+$QML func ClearHistory() -> str:
+    Kernel::ClearHistory()
+    return "history cleared"
+
 ` Parse + semantic check with the compiler (catches errors the
 ` interpreter would only hit at runtime). Main cells are wrapped in
 ` main() first so they check as the notebook runs them.

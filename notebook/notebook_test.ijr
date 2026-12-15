@@ -78,6 +78,26 @@ func main() -> int:
     if not Has(o4, "19"):
         return Fail(4, "state survives between main cells", o4)
 
+    ` --- executed-cell history: newest first, with kind, count and tag ---
+    if HistorySize() < 4:
+        return Fail(77, "history records executed cells", std::to_string(HistorySize()))
+    if HistoryCode(0) != "printl(y)\n" or HistoryKind(0) != "main":
+        return Fail(78, "history newest entry", HistoryCode(0) + " / " + HistoryKind(0))
+    if HistoryExec(0) <= 0 or HistoryExec(0) <= HistoryExec(1):
+        return Fail(79, "history exec counts grow", std::to_string(HistoryExec(0)) + " / " + std::to_string(HistoryExec(1)))
+    if HistoryCode(1) != "y := x + 10\nprintl(y)\n":
+        return Fail(80, "history keeps the previous cell", HistoryCode(1))
+    str tagged = RunCellAt("printl(\"tagged\")\n", "main", 7)
+    if not Has(tagged, "tagged") or HistoryTag(0) != 7:
+        return Fail(81, "history keeps the UI cell tag", std::to_string(HistoryTag(0)))
+    if not Has(HistoryResult(0), "tagged"):
+        return Fail(82, "history keeps the result", HistoryResult(0))
+    if not Has(ClearHistory(), "cleared") or HistorySize() != 0:
+        return Fail(83, "history can be cleared", std::to_string(HistorySize()))
+    RunCellAs("printl(\"after history clear\")\n", "main")
+    if HistorySize() != 1:
+        return Fail(84, "history restarts after clear", std::to_string(HistorySize()))
+
     ` --- errors are reported but do not kill the session ---
     str o5 = RunCellAs("printl(1 / 0)\n", "main")
     if not Has(o5, "division by zero"):
@@ -89,10 +109,20 @@ func main() -> int:
     if not Has(o6, "alive"):
         return Fail(6, "session survives an error", o6)
 
+    ` --- history is capped and keeps the newest entries ---
+    for (int i = 0; i < 50; i++):
+        RunCellAs("1\n", "main")
+    if HistorySize() != 50:
+        return Fail(86, "history is capped", std::to_string(HistorySize()))
+    if HistoryCode(0) != "1\n":
+        return Fail(87, "history cap keeps the newest", HistoryCode(0))
+
     ` --- restart clears every declaration and the execution count ---
     str r = RestartKernel()
     if not Has(r, "restarted"):
         return Fail(7, "restart message", r)
+    if HistorySize() != 0:
+        return Fail(85, "restart clears the history", std::to_string(HistorySize()))
     str o7 = RunCellAs("printl(x)\n", "main")
     if not Has(o7, "undefined name"):
         return Fail(8, "restart forgot old declarations", o7)
