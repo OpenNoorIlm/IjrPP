@@ -396,6 +396,13 @@ func GpuOutCount(str(kind), $const array[float](inA), $const array[int](args)) -
     if count < 1: count = 1
     return count
 
+` PGM_RSRC2's LDS_SIZE field: GRANULATED_LDS_SIZE at bit 15, width 9 (so bits
+` [23:15]), in units of 128 dwords on gfx9. Written as an explicit shift so the
+` field position is obvious; the old `units * 32768` was equivalent.
+func LdsRsrc2(int(dwords)) -> int:
+    if dwords <= 0: return 0
+    return ((dwords + 127) / 128) << 15
+
 ` One dispatch. kind selects the shader; see the kinds below.
 ` upA/upB: optional GEM userptr handles already mapped at upAVa/upBVa - when
 ` given, the GPU reads that caller memory directly and inA/inB are not copied.
@@ -410,6 +417,9 @@ func GpuMap(str(kind), $const array[float](inA), $const array[float](inB), $cons
     if IsF64Kind(kind): need = count * 8
     if inA.size() * 4 > need: need = inA.size() * 4
     if inB.size() * 4 > need: need = inB.size() * 4
+    ` the matmul shader carries both the tiled fast path and the scalar path
+    ` (~6 KiB), so the session buffers must be at least that big.
+    if kind == "matmul" and need < 8192: need = 8192
     if GpuEnsure(need) != 0:
         return Fail()
     if GpuOutMap(mtype) != 0:
@@ -603,10 +613,11 @@ func GpuMap(str(kind), $const array[float](inA), $const array[float](inB), $cons
     EmitSetSh(ib, 524, [int(shaderVa / 256), int(shaderVa / 1099511627776)])   ` PGM_LO/HI
     int rsrc2 = 0
     if kind == "reverse":
-        ` LDS_SIZE is in units of 128 dwords
-        rsrc2 = ((IsaLds_reverse() + 127) / 128) * 32768
+        rsrc2 = LdsRsrc2(IsaLds_reverse())
     int rsrc1 = 2097217
-    if kind == "matmul": rsrc1 = 2097226   ` 44 VGPRs: the k16 matmul uses v0..v41
+    if kind == "matmul":
+        rsrc1 = 2097226   ` 44 VGPRs: the k16 matmul uses v0..v41
+        rsrc2 = LdsRsrc2(IsaLds_matmul())   ` the tiled path tiles A and B through LDS
     if IsF64ReduceKind(kind) or kind == "matmul64": rsrc1 = 2097218   ` 12 VGPRs: the f64 kernels use v0..v10
     if kind == "softmax64" or kind == "exp64" or kind == "tanh64" or kind == "sigmoid64": rsrc1 = 2097475   ` 16 VGPRs + 48 SGPRs: the software exp64
     if kind == "mean64": rsrc1 = 2097282   ` 12 VGPRs + 16 SGPRs: the mean keeps n in s7
