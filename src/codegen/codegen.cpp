@@ -727,6 +727,43 @@ void CodeGen::emit_error_class(ErrorClassDecl& c) {
     for (auto& f : c.fields) {
         line((f->is_static ? "inline static " : std::string()) + type_to_str(f->type) + " " + f->name + (f->init ? " = " + expr_str(*f->init, false) : "") + ";");
     }
+    // The error's text: its own InMySelf(params...) when it defines one (the
+    // interpreter calls it too), otherwise the class name and the constructor
+    // arguments - the same fallback the interpreter uses.
+    FuncDecl* msgFn = nullptr;
+    for (auto& m : c.funcs)
+        if (m->name == "InMySelf") msgFn = m.get();
+    std::vector<std::string> argNames;
+    for (auto& p : c.params) {
+        if (p.kind == ParamKind::Self) continue;
+        if (p.kind == ParamKind::Grouped) { for (auto& g : p.group) argNames.push_back(g); }
+        else argNames.push_back(p.name);
+    }
+    std::string msgExpr;
+    if (msgFn) {
+        msgExpr = "InMySelf(";
+        for (size_t i = 0; i < argNames.size(); ++i) { if (i) msgExpr += ", "; msgExpr += argNames[i]; }
+        msgExpr += ")";
+    } else {
+        // Only arguments the runtime can print (a user type has no to_str).
+        static const std::set<std::string> printable = {
+            "std::string", "bool", "int", "long", "long long", "unsigned", "unsigned long",
+            "unsigned long long", "double", "float", "char"};
+        msgExpr = "std::string(\"" + c.name + "\")";
+        size_t at = 0;
+        bool any = false;
+        for (auto& p : c.params) {
+            if (p.kind == ParamKind::Self) continue;
+            size_t count = p.kind == ParamKind::Grouped ? p.group.size() : 1;
+            bool canPrint = printable.count(type_to_str(p.type)) != 0;
+            for (size_t i = 0; i < count; ++i, ++at) {
+                if (!canPrint) continue;
+                msgExpr += " + (" + std::string(any ? "\", \"" : "\"(\"") + ") + ijr::to_str(" + argNames[at] + ")";
+                any = true;
+            }
+        }
+        if (any) msgExpr += " + \")\"";
+    }
     // constructor from params
     if (!c.params.empty()) {
         std::string args, inits;
@@ -744,10 +781,10 @@ void CodeGen::emit_error_class(ErrorClassDecl& c) {
                 inits += (inits.empty() ? "" : ", ") + p.name + "(" + p.name + ")";
             }
         }
-        line(c.name + "(" + args + ") : " + (inits.empty() ? "" : inits) + " { }");
+        line(c.name + "(" + args + ") : " + (inits.empty() ? "" : inits) + " { msg = " + msgExpr + "; }");
     }
     // Error message + what() so `#error` / e.what() produce meaningful text.
-    line("std::string msg;");
+    line("std::string msg" + (c.params.empty() ? " = " + msgExpr : std::string()) + ";");
     if (c.inherits.empty())
         line("const char* what() const noexcept override { return msg.c_str(); }");
     else
@@ -1615,16 +1652,21 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
             std::string arm;
             {
                 FlagGuard no_auto_arm(no_auto_await_, true);
+                // A lone expression arm IS the fallback value (`else -1`); a
+                // trailing expression at the end of a longer arm is too, as
+                // in the interpreter's block value.
                 bool lone_expr = el->els.stmts.size() == 1 &&
                                  dynamic_cast<ExprStmt*>(el->els.stmts[0].get());
-                for (auto& st : el->els.stmts) {
+                for (size_t si = 0; si < el->els.stmts.size(); ++si) {
+                    auto& st = el->els.stmts[si];
+                    bool last = si + 1 == el->els.stmts.size();
                     if (auto* c = dynamic_cast<CallErrStmt*>(st.get()))
                         arm += "throw " + type_to_str(c->type) + "(" + exprs_csv(c->args) + "); ";
                     else if (auto* rs = dynamic_cast<ReturnStmt*>(st.get()))
                         arm += "co_return " + (rs->value ? expr_str(*rs->value, false) : ty + "{}") + "; ";
                     else if (auto* esx = dynamic_cast<ExprStmt*>(st.get())) {
                         std::string ax = expr_str(*esx->expr, false);
-                        if (lone_expr)   // the arm value (or {} when the arm is void)
+                        if (lone_expr || last)   // the arm value (or {} when the arm is void)
                             arm += "co_return ijr::arm_value<" + ty + ">([&]() { return " + ax + "; }); ";
                         else arm += ax + "; ";
                     }
@@ -1643,14 +1685,16 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         // statement to run before the default return.
         bool lone_expr = el->els.stmts.size() == 1 &&
                          dynamic_cast<ExprStmt*>(el->els.stmts[0].get());
-        for (auto& st : el->els.stmts) {
+        for (size_t si = 0; si < el->els.stmts.size(); ++si) {
+            auto& st = el->els.stmts[si];
+            bool last = si + 1 == el->els.stmts.size();
             if (auto* c = dynamic_cast<CallErrStmt*>(st.get()))
                 arm += "throw " + type_to_str(c->type) + "(" + exprs_csv(c->args) + "); ";
             else if (auto* rs = dynamic_cast<ReturnStmt*>(st.get()))
                 arm += "return " + (rs->value ? expr_str(*rs->value, false) : "") + "; ";
             else if (auto* esx = dynamic_cast<ExprStmt*>(st.get())) {
                 std::string ax = expr_str(*esx->expr, false);
-                if (lone_expr)   // the arm value (or {} when the arm is void)
+                if (lone_expr || last)   // the arm value (or {} when the arm is void)
                     arm += "return ijr::arm_value<decltype(" + av + ")>([&]() { return " + ax + "; }); ";
                 else arm += ax + "; ";
             }

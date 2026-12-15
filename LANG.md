@@ -458,6 +458,11 @@ func main() -> int:
 - Methods take exactly one `child: self` parameter (skipped in C++: it becomes
   `this`); static methods take none.
 - `inherits: A, B` supports multiple inheritance.
+- Class values have C++ value semantics: a derived object stored in a
+  base-typed variable, parameter, field, return or array is **sliced** - only
+  the base part is copied - and a method call on it dispatches statically on
+  the base class. There is no polymorphic container: to keep the derived
+  behaviour, store a pointer (`Shape*`) or use the derived type.
 - Constructors are `func InMySelf(child: self, ...)`, destructors
   `func Del(child: self)`, and `super()` calls the base implementation.
 - Members can have access modifiers `Public`, `Private`, `Protected`,

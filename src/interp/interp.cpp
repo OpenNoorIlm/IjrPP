@@ -675,6 +675,51 @@ struct InterpImpl {
         return v;
     }
 
+    // C++ slices: storing a derived object into a base-typed location copies
+    // only the base subobject, and a method on it dispatches statically. The
+    // interpreter keeps whole objects, so it slices explicitly at every
+    // statically typed store - otherwise a Shape variable could hold a
+    // Square and call Square::area, which compiled code can never do.
+    Value sliceTo(const Value& v, const std::string& to) {
+        auto o = newObject(to, {}, nullptr);
+        for (auto& kv : o->fields) {
+            auto src = v.obj->fields.find(kv.first);
+            if (src == v.obj->fields.end()) continue;
+            if (fieldIsPointer(*v.obj, kv.first)) *kv.second = *src->second;   // pointer: keep the alias
+            else *kv.second = cloneValue(*src->second);
+        }
+        Value out;
+        out.k = VK::Object;
+        out.obj = o;
+        return out;
+    }
+
+    // Coerce a value to a declared type: class objects (and the elements of an
+    // array of them) are sliced to the base the type names.
+    Value coerceToType(const TypeNode& t, Value v) {
+        if (t.pointer) return v;   // pointers keep the object
+        if (v.k == VK::Array && v.arr && !v.ptr && !t.names.empty() && t.names[0] == "array" &&
+            !t.generics.empty()) {
+            for (auto& el : *v.arr) el = coerceToType(*t.generics[0], el);
+            return v;
+        }
+        if (v.k != VK::Object || !v.obj || v.ptr || t.names.empty()) return v;
+        const std::string& to = t.names[0];
+        if (v.obj->cls == to || !classes.count(to) || !isOrInherits(v.obj->cls, to)) return v;
+        return sliceTo(v, to);
+    }
+
+    // The same rule for an assignment into an existing cell: the class of the
+    // value the storage already holds is its static type (a base-typed
+    // variable was initialized as a base object).
+    Value sliceToHeld(const Value& held, Value v) {
+        if (v.k != VK::Object || !v.obj || v.ptr) return v;
+        if (held.k != VK::Object || !held.obj || held.ptr) return v;
+        const std::string& to = held.obj->cls;
+        if (v.obj->cls == to || !classes.count(to) || !isOrInherits(v.obj->cls, to)) return v;
+        return sliceTo(v, to);
+    }
+
     // Is this field (or class parameter) declared as a pointer? Copying a
     // pointer copies the address, not the pointee - keep the alias.
     bool fieldIsPointer(const Object& o, const std::string& name) {
@@ -1115,7 +1160,7 @@ struct InterpImpl {
         // layout; everything else is stored by value like the compiled backend.
         bool aliases = v.is_simd || v.type.pointer;
         if (v.type.pointer) val.ptr = true;   // the cell now holds a pointer
-        env->declare(v.name, aliases ? val : cloneValue(val));
+        env->declare(v.name, aliases ? val : coerceToType(v.type, cloneValue(val)));
         return mkNull();
     }
 
@@ -1568,7 +1613,7 @@ struct InterpImpl {
                     if (ai < args.size() || !p.default_value) ai++;
                     if (p.is_ref && v.k == VK::Ref && v.ref) env->vars[g] = v.ref;
                     else if (p.type.pointer) { v.ptr = true; env->declare(g, v); }
-                    else env->declare(g, cloneValue(v));
+                    else env->declare(g, coerceToType(p.type, cloneValue(v)));
                 }
                 continue;
             }
@@ -1592,7 +1637,7 @@ struct InterpImpl {
                 v.ptr = true;
                 env->declare(p.name, v);    // pointer: alias the pointee
             } else {
-                env->declare(p.name, cloneValue(v));
+                env->declare(p.name, coerceToType(p.type, cloneValue(v)));
             }
         }
         for (auto& nr : f.named_rets) env->declare(nr.name, defaultForType(nr.type));
@@ -1611,7 +1656,7 @@ struct InterpImpl {
         }
         if (didReturn) {
             if (f.ret.pointer) { returned.ptr = true; return returned; }
-            return cloneValue(returned);
+            return coerceToType(f.ret, cloneValue(returned));
         }
         if (!f.named_rets.empty()) {
             Value tup = mkArray();
@@ -1905,14 +1950,20 @@ struct InterpImpl {
                 } catch (...) {}
             }
         }
-        // fall back: class name + field values
+        // fall back: class name + constructor arguments, in declaration order
+        // (the compiled backend's what() builds the same text)
         std::string r = o->cls;
         bool first = true;
-        for (auto& kv : o->fields) {
-            if (kv.first == "msg") continue;
-            r += first ? "(" : ", ";
-            first = false;
-            r += toStr(*kv.second);
+        for (auto& p : o->edecl->params) {
+            if (p.kind == ParamKind::Self) continue;
+            std::vector<std::string> names = p.kind == ParamKind::Grouped ? p.group : std::vector<std::string>{p.name};
+            for (auto& n : names) {
+                auto it = o->fields.find(n);
+                if (it == o->fields.end()) continue;
+                r += first ? "(" : ", ";
+                first = false;
+                r += toStr(*it->second);
+            }
         }
         if (!first) r += ")";
         return r;
@@ -2741,7 +2792,7 @@ struct InterpImpl {
                 env->declare(id->name, cloneValue(v));
                 return;
             }
-            *c = cloneValue(v);
+            *c = sliceToHeld(*c, cloneValue(v));
             return;
         }
         if (auto* m = as<MemberExpr>(&target)) {
@@ -2751,12 +2802,15 @@ struct InterpImpl {
                     auto e = child(globals);
                     e->declare("self", obj);
                     if (pr->type.pointer) { v.ptr = true; e->declare(pr->set_param, v); }
-                    else e->declare(pr->set_param, cloneValue(v));
+                    else e->declare(pr->set_param, coerceToType(pr->type, cloneValue(v)));
                     { ExitScope scope(*this); execBlock(pr->set_body, e); }
                     return;
                 }
                 if (fieldIsPointer(*obj.obj, m->member)) { v.ptr = true; *obj.obj->field(m->member) = v; }
-                else *obj.obj->field(m->member) = cloneValue(v);
+                else {
+                    Cell fc = obj.obj->field(m->member);
+                    *fc = sliceToHeld(*fc, cloneValue(v));
+                }
                 return;
             }
             fail("cannot assign member on this value");
@@ -2784,7 +2838,7 @@ struct InterpImpl {
             if (obj.k == VK::Array && obj.arr) {
                 long long i = asInt(idx);
                 if (i < 0 || (size_t)i >= obj.arr->size()) fail("array assignment out of range");
-                (*obj.arr)[(size_t)i] = cloneValue(v);
+                (*obj.arr)[(size_t)i] = sliceToHeld((*obj.arr)[(size_t)i], cloneValue(v));
                 return;
             }
             if (obj.k == VK::Str) {
@@ -2799,7 +2853,7 @@ struct InterpImpl {
         }
         if (auto* d = as<DerefExpr>(&target)) {
             Value pv = eval(*d->operand, env);
-            if (pv.k == VK::Ref && pv.ref) { *pv.ref = cloneValue(v); return; }
+            if (pv.k == VK::Ref && pv.ref) { *pv.ref = sliceToHeld(*pv.ref, cloneValue(v)); return; }
             // *p where p points at an object: C++ copy-assigns into the
             // pointee, keeping its identity, so other aliases of p observe it.
             if (pv.k == VK::Object && pv.obj && v.k == VK::Object && v.obj) {

@@ -1,0 +1,37 @@
+` slicing.ijr - class values have C++ value semantics: storing a derived object
+` into a base-typed variable, parameter, return or array slices it, and calls
+` then dispatch on the base class. Both backends must agree.
+class Shape:
+    Public int sides = 0
+    Public func area(child: self) -> int:
+        return 0
+    Public func name(child: self) -> str:
+        return "shape"
+
+class Square(int(n), inherits: Shape):
+    Public func area(child: self) -> int:
+        return self.n * self.n
+    Public func name(child: self) -> str:
+        return "square"
+
+func describe(Shape(s)) -> str:
+    return s.name()
+
+func make() -> Shape:
+    Square sq = Square(5)
+    return sq
+
+func main() -> int:
+    Square sq = Square(4)
+    printl(sq.name(), ":", sq.area())
+    Shape sh = sq                       ` sliced by the declaration
+    printl(sh.name(), ":", sh.area())
+    array[Shape] xs = [sq, Shape()]      ` and array elements
+    printl(xs[0].name(), ":", xs[0].area(), " ", xs[1].name(), ":", xs[1].area())
+    printl(describe(sq))                ` and parameters
+    printl(make().name(), ":", make().area())   ` and returns
+    sh = sq                             ` and assignment into a base-typed cell
+    printl(sh.name(), ":", sh.area())
+    xs[0] = sq
+    printl(xs[0].name(), ":", xs[0].area())
+    return 0

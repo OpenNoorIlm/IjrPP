@@ -346,6 +346,10 @@ interpreter-test: ijr-compile host-await-test coop-await-test debug-api-test
 	/tmp/ijr_div_zero; \
 	./ijr-compile tests/interp/ptr_arith.ijr -o /tmp/ijr_ptr_arith >/dev/null; \
 	/tmp/ijr_ptr_arith; \
+	./ijr-compile tests/interp/slicing.ijr -o /tmp/ijr_slicing >/dev/null; \
+	/tmp/ijr_slicing; \
+	./ijr-compile tests/interp/else_value.ijr -o /tmp/ijr_else_value >/dev/null; \
+	/tmp/ijr_else_value; \
 	./ijr-compile tests/interp/await.ijr -o /tmp/ijr_await >/dev/null; \
 	/tmp/ijr_await; \
 	./ijr-compile tests/interp/await_user.ijr -o /tmp/ijr_await_user >/dev/null; \

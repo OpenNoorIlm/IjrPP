@@ -1,0 +1,17 @@
+` else_value.ijr - the value of an else-guarded expression: a lone arm
+` expression is the fallback value, and so is a trailing expression of a longer
+` arm (the interpreter's block value). Both backends must agree.
+func main() -> int:
+    int z = 0
+    int a = (10 / z) else 7
+    printl(a)
+    int b = (10 / z) else (7)
+    printl(b)
+    int c = (10 / z) else (printl("arm"); 8)
+    printl(c)
+    int d = (10 / 2) else 99
+    printl(d)
+    ` the caught error is #error inside the arm
+    int e = (10 / z) else (printl(#error); 5)
+    printl(e)
+    return 0
