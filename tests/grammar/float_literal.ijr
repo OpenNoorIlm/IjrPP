@@ -7,5 +7,11 @@ func main() -> int:
     if int(e * 1000000.0) != 2718281: return 2
     array[float] a = [1.0, 2.5]
     if a[1] != 2.5: return 3
+    float sci = 1.5e3
+    if sci != 1500.0: return 4
+    float tiny = 2.5e-2
+    if tiny < 0.0249 or tiny > 0.0251: return 5
+    int big = 1e9
+    if big != 1000000000: return 6
     printl("float literal ok")
     return 0

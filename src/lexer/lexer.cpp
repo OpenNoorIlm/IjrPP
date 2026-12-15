@@ -67,12 +67,25 @@ Token Lexer::lex_number() {
         return make(TokenKind::INT_LIT, std::to_string(v), ln, cl);
     }
     while (!eof() && isdigit((unsigned char)peek())) s += advance();
+    bool is_float = false;
     if (!eof() && peek() == '.' && isdigit((unsigned char)peek(1))) {
         s += advance();
         while (!eof() && isdigit((unsigned char)peek())) s += advance();
-        return make(TokenKind::FLOAT_LIT, s, ln, cl);
+        is_float = true;
     }
-    return make(TokenKind::INT_LIT, s, ln, cl);
+    // Exponent: 1e9, 1.5e-3, 2E+10 (only when digits follow, so `x e2`
+    // stays an identifier).
+    if (!eof() && (peek() == 'e' || peek() == 'E')) {
+        int k = 1;
+        if (peek(k) == '+' || peek(k) == '-') k++;
+        if (isdigit((unsigned char)peek(k))) {
+            s += advance();              // e
+            if (peek() == '+' || peek() == '-') s += advance();
+            while (!eof() && isdigit((unsigned char)peek())) s += advance();
+            is_float = true;
+        }
+    }
+    return make(is_float ? TokenKind::FLOAT_LIT : TokenKind::INT_LIT, s, ln, cl);
 }
 
 Token Lexer::lex_ident() {
