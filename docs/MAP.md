@@ -120,7 +120,8 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
 - **Defines:** `main()`, `print_usage()`, and in an anonymous namespace
   `CompileOpts` (all compile flags), `dir_of`, `base_name`, `strip_ext`,
   `shell_quote`, `fnv1a`, `hex64`, `file_exists`, `cache_root`, `emit_cpp`,
-  `run_sanitized`, `do_compile`, `parse_file`, `print_diagnostic`.
+  `build_native_objects`, `run_sanitized`, `do_compile`, `parse_file`,
+  `print_diagnostic`.
 - **Uses:** every front-end module (`lexer/lexer.hpp`, `parser/parser.hpp`,
   `sema/sema.hpp`, `codegen/codegen.hpp`, `module/module.hpp`,
   `qt/qtproject.hpp`, `interp/interp.hpp`, `interp/kernel.hpp`, `diag.hpp`).
@@ -130,7 +131,10 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
   user asked for (`ijr-parse --emit-cpp`, `ijr-compile compile`, ...), turns
   the source file into a syntax tree, runs the requested stage, and for real
   compilation writes the generated C++ into a cache directory (keyed by a
-  hash), calls `g++`, and copies the resulting binary next to the user.
+  hash), calls `g++`, and copies the resulting binary next to the user. For
+  native imports (`asm::`, `rust::`, `zig::`, `d::`, `go::`) it also builds the
+  imported source into an object/archive and appends it to the link line, and
+  it folds the native source text into the cache key.
 
 ### src/diag.hpp
 - **Purpose:** the structured compiler error type.
@@ -187,7 +191,8 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
 - **Defines:** `TypeNode`, `ParamNode`/`ParamKind`, `BinOp`, `UnOp`,
   `EKind` + `Expr` and ~28 expression nodes (`IntLit`, `BinaryExpr`,
   `CallExpr`, `LambdaExpr`, `AwaitExpr`, ...), `SKind` + `Stmt` and statement
-  nodes (`VarDecl`, `IfStmt`, `ForStmt`, ...), `ElseArm`, `ElseExpr`,
+  nodes (`VarDecl`, `IfStmt`, `ForStmt`, ...), `BlockStmt` (a same-scope
+  statement group), `ElseArm`, `ElseExpr`,
   `FuncDecl`, `FieldDecl`, `PropertyDecl`, `ClassDecl`, `ErrorClassDecl`,
   `DataDecl`, `ImportDecl`, `UsingDecl`, `IncludeDecl`, `TemplateParam`,
   `TypeConstraint`, `Access`, and `Program`.
@@ -204,8 +209,8 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
 ### src/parser/ast.cpp
 - **Purpose:** `dump()` implementations that pretty-print the AST as indented
   S-expressions, plus `TypeNode::to_str()`.
-- **Defines:** `binop_str`, `indent`, every node's `dump`, `TypeNode::to_str`,
-  `Program::dump`.
+- **Defines:** `binop_str`, `indent`, every node's `dump` (including
+  `BlockStmt::dump`), `TypeNode::to_str`, `Program::dump`.
 - **Uses:** `ast.hpp`.
 - **Used by:** `main.cpp` (`--dump-ast`).
 - **Inheritance:** none.
@@ -232,13 +237,17 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
   `parse_class`, `parse_error_class`, `parse_data`, `parse_func`,
   `parse_field`, `parse_property`, `parse_statement_inner` (all `$`-statements,
   loops, declarations, await, threads...), and the precedence chain
-  `parse_expr` -> ... -> `parse_primary`.
+  `parse_expr` -> ... -> `parse_primary`; plus the file-local `cloneType`
+  (deep-copies a `TypeNode`, which holds `unique_ptr` generics).
 - **Uses:** `parser.hpp`, `ast.hpp`, `lexer/token.hpp`.
 - **Used by:** `main.cpp`.
 - **Inheritance:** none.
 - **Plain language:** the most detailed part of the front end. It reads
   tokens and decides "this is a class declaration", "this is a for loop", "this
   is `a + b * c` with multiplication first", and so on, producing the AST.
+  Recent additions: a class scope so fields/properties are known inside method
+  bodies, `int x, y` multi-name declarations (desugared to a same-scope
+  `BlockStmt`), and type-first parameters (`func f(int x)`).
 
 ### src/sema/sema.hpp
 - **Purpose:** declaration of the semantic checker.
@@ -266,10 +275,10 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
 
 ### src/codegen/codegen.hpp
 - **Purpose:** declaration of the C++ emitter.
-- **Defines:** `class CodeGen` (emit, preamble includes, SIMD/QML settings,
-  type/expression/statement emitters, coroutine helpers, runtime emitters for
-  Dyn/Any/IjrBig/Signal/SIMD/Await, QML bridge) and the free
-  `emit_gpu_kernels(Program&)`.
+- **Defines:** `class CodeGen` (emit, preamble includes/declarations,
+  SIMD/QML settings, type/expression/statement emitters, coroutine helpers,
+  runtime emitters for Dyn/Any/IjrBig/Signal/SIMD/Await, QML bridge) and the
+  free `emit_gpu_kernels(Program&)`.
 - **Uses:** `parser/ast.hpp`, `<string>`, `<sstream>`, `<vector>`, `<set>`,
   `<map>`.
 - **Used by:** `codegen.cpp`, `main.cpp`.
@@ -281,11 +290,12 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
   compilable C++.
 - **Defines:** every `CodeGen::` method: `emit` (async-propagation fixpoint,
   variadic/template indexes, preamble, program-wide runtime selection),
-  `emit_data`, `emit_class`, `emit_error_class`, `emit_func`, `stmts_str`,
-  `expr_str`, `fstring_str`, `parseSubExpr`, `emit_dyn_runtime`,
-  `emit_any_runtime`, `emit_big_runtime`, `emit_signal_runtime`,
-  `emit_simd_runtime`, `emit_await_runtime`, `emit_qml_bridge`, plus
-  `emit_gpu_kernels` (lowers `$kernel` functions to GCN/AMD GPU ISA).
+  `set_preamble_declarations`, `emit_data`, `emit_class`, `emit_error_class`,
+  `emit_func`, `stmts_str`, `expr_str`, `fstring_str`, `parseSubExpr`,
+  `emit_dyn_runtime`, `emit_any_runtime`, `emit_big_runtime`,
+  `emit_signal_runtime`, `emit_simd_runtime`, `emit_await_runtime`,
+  `emit_qml_bridge`, plus `emit_gpu_kernels` (lowers `$kernel` functions to
+  GCN/AMD GPU ISA).
 - **Uses:** `codegen.hpp`, `parser/ast.hpp` (indirectly the lexer/parser for
   f-string sub-expressions).
 - **Used by:** `main.cpp`.
@@ -295,10 +305,16 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
   `catch`, and special features (`Dyn`, `Any`, big integers, signals, SIMD,
   `await`) get a small runtime prelude emitted only when the program uses
   them. `$kernel` functions can instead be lowered to raw GPU instructions.
+  The emitted preamble also defines `operator<<` for `std::vector` and
+  `std::pair` so `printl` prints containers readably, and it can contain
+  `extern "C"` declarations extracted from imported native sources.
 
 ### src/module/module.hpp
 - **Purpose:** declarations for import resolution and module merging.
-- **Defines:** `enum class ImportRoot { Ijr, Cpp, C, Ext }`, `ResolvedImport`,
+- **Defines:** `enum class ImportRoot { Ijr, Cpp, C, Ext, Native }`,
+  `ResolvedImport` (with `language` and `is_native()`), `NativeImportKind`,
+  the native API (`native_import_kinds`, `find_native_import_kind`,
+  `native_compiler_available`, `native_declarations`, `native_build_command`),
   `class ModuleResolver`, `class ModuleLoader`.
 - **Uses:** `parser/ast.hpp`, `<set>`, `<string>`, `<vector>`.
 - **Used by:** `module.cpp`, `main.cpp`, `interp/kernel.cpp`.
@@ -307,20 +323,32 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
   header) an import names, and glue imported modules into one program.
 
 ### src/module/module.cpp
-- **Purpose:** resolves `ijr::`, `cpp::`, `c::`, `ext::` imports and merges
-  `ijr::` modules transitively (cycle-safe).
-- **Defines:** `join_path`, `ModuleResolver::resolve/_import/_ijr/_cpp/_ext`,
-  `file_exists`, `find_ijr_file`, `ModuleLoader::load`, `rename_decl`,
-  `merge_file`, `merge_program`, `dir_of`.
+- **Purpose:** resolves `ijr::`, `cpp::`, `c::`, `ext::` and native
+  (`asm::`, `rust::`, `zig::`, `d::`, `go::`) imports and merges `ijr::`
+  modules transitively (cycle-safe).
+- **Defines:** `join_path`, the native-import table and helpers
+  (`starts_with`, `ends_with`, `trim_str`, `shell_quote`, `have_command`,
+  `native_import_kinds`, `find_native_import_kind`,
+  `native_compiler_available`, `read_text_file`, `split_top_level`,
+  `rust_type_to_cpp`/`parse_rust_sig`/`extract_rust`,
+  `zig_type_to_cpp`/`extract_zig`, `d_type_to_cpp`/`extract_d`,
+  `go_type_to_cpp`/`extract_go`, `native_declarations`,
+  `native_build_command`), `ModuleResolver::resolve/_import/_ijr/_cpp/_ext/
+  _native`, `file_exists`, `find_ijr_file`, `ModuleLoader::load`,
+  `rename_decl`, `merge_file`, `merge_program`, `dir_of`.
 - **Uses:** `module.hpp`, `lexer/lexer.hpp`, `parser/parser.hpp`,
-  `<fstream>`, `<sstream>`, `<set>`, `<cstdio>`, `<cctype>`, `<stdexcept>`.
+  `<fstream>`, `<sstream>`, `<set>`, `<map>`, `<cstdio>`, `<cstdlib>`,
+  `<cctype>`, `<stdexcept>`.
 - **Used by:** `main.cpp`, `interp/kernel.cpp`.
 - **Inheritance:** none.
 - **Plain language:** when a program says `import ijr::json`, this searches
   `stdlib/`, `libs/ijr/`, the source directory and `--module-path` roots for
   `json.ijr`, parses it, and folds its declarations into the main program.
   `cpp::`/`c::` imports become `#include` lines; `ext::` imports become
-  `.ijrh` binding headers.
+  `.ijrh` binding headers. A native import finds e.g. `mathlib.rs`, reads its
+  exported C functions and writes matching `extern "C"` declarations into the
+  C++, then builds the file with `rustc` and links the object. The language
+  table is data: adding a language is one row plus an optional extractor.
 
 ### src/interp/interp.hpp
 - **Purpose:** public interface of the tree-walking interpreter.
@@ -341,10 +369,10 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
 - **Purpose:** the interpreter implementation (~3.8k lines).
 - **Defines:** `VK` value tags, `Value`/`ValuePayload`, `VarTable`, `Env`,
   `Object`, `AwaitState`, `FuncVal`, `Fiber`, `RuntimeErr`, `CoutCapture`,
-  `InterpImpl` (index, cloning/coercion, statement & expression evaluation,
-  operator overloading, l-values/assignment, calls, builtins, await/fibers,
-  cooperative runs, kernel sessions), and the `Interpreter`/`CoopRun`/
-  `HostAwaitable` method bodies behind the pimpl.
+  `InterpImpl` (index, cloning/coercion, `bindSelf`, statement & expression
+  evaluation, operator overloading, l-values/assignment, calls, builtins,
+  await/fibers, cooperative runs, kernel sessions), and the `Interpreter`/
+  `CoopRun`/`HostAwaitable` method bodies behind the pimpl.
 - **Uses:** `interp/interp.hpp`, `lexer/lexer.hpp`, `parser/parser.hpp`,
   `parser/ast.hpp`, standard library containers.
 - **Used by:** `main.cpp`, `kernel.cpp`, `embed/ijr_embed.cpp`.
@@ -353,6 +381,8 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
 - **Plain language:** walks the syntax tree and performs each operation
   directly - adding numbers, calling functions, creating objects, suspending
   on `await` - so a program runs in milliseconds instead of waiting for g++.
+  `bindSelf` makes a method's fields and class parameters visible by name
+  (aliasing the real storage), so `value = 0` inside a method writes the field.
 
 ### src/interp/kernel.hpp
 - **Purpose:** the in-process notebook kernel server.
@@ -449,6 +479,504 @@ embedding API, the Qt project generator, the CLI driver and `jip`.
 
 ---
 
+## 2b. `src/` deep dive - per function
+
+The per-file entries above say what each file is for. This part goes one level
+deeper: every function in the pipeline files, then a walkthrough and a
+"where do I add X?" guide. `file:function` references are clickable by search.
+
+### 2b.1 How a source file flows through the compiler
+
+```
+main.cpp:main
+  -> main.cpp:parse_file
+       -> Lexer::tokenize                      (src/lexer/lexer.cpp)
+       -> Parser::parse_program                (src/parser/parser.cpp)
+  -> ModuleLoader::load                        (src/module/module.cpp)
+       -> ModuleResolver::resolve -> resolve_ijr / resolve_cpp / resolve_ext / resolve_native
+       -> ModuleLoader::merge_file -> merge_program   (for every ijr:: module)
+  -> SemanticChecker::check                    (src/sema/sema.cpp)
+  -> main.cpp:emit_cpp
+       -> ModuleResolver::resolve              (again, for includes/native declarations)
+       -> CodeGen::emit                        (src/codegen/codegen.cpp)
+            -> emit_class / emit_error_class / emit_data / emit_func
+                 -> stmts_str -> expr_str
+            -> emit_*_runtime (only for features the program uses)
+  -> main.cpp:do_compile
+       -> build_native_objects (for asm/rust/zig/d/go imports)
+       -> std::system("g++ ...") -> cached native binary
+```
+
+Step by step:
+
+1. **Entry.** `main.cpp:main` reads `argv`, decides an `Action`
+   (`Parse`, `Check`, `EmitCpp`, `Resolve`, `Compile`, `Test`, `Run`, `Repl`,
+   `Kernel`, `EmitGpu`), and notices whether it was invoked as
+   `ijr-compile` / `ijr-interpreter` (same binary, different defaults).
+2. **Read + lex + parse.** `main.cpp:parse_file` reads the file, constructs
+   `Lexer` and calls `Lexer::tokenize`, which produces a `Token` vector with
+   `INDENT`/`DEDENT` markers. `Parser::parse_program` consumes it into an
+   `Ijr::Program`.
+3. **Merge imports.** `ModuleLoader::load` resolves each `ijr::` import with
+   `ModuleResolver::resolve` and recursively merges the imported programs
+   (`merge_file` -> `merge_program`), so later stages see one program.
+   `cpp::`/`c::` imports are recorded as includes; `ext::` as quoted binding
+   headers; native imports as `ResolvedImport` rows with a language.
+4. **Check.** `SemanticChecker::check` walks data/class/function declarations
+   and bodies, throwing the first semantic error.
+5. **Generate C++.** `CodeGen::emit` writes the preamble (includes, native
+   `extern "C"` declarations, print helpers), then each declaration through
+   `emit_class`/`emit_error_class`/`emit_data`/`emit_func`. Statements go
+   through `stmts_str`, expressions through `expr_str`; feature-specific
+   runtimes (`emit_await_runtime`, `emit_simd_runtime`, ...) are appended only
+   when used.
+6. **Compile + cache.** `main.cpp:do_compile` hashes the generated C++ plus
+   flags plus native source text into a cache key, builds native objects,
+   invokes `g++`, and atomically moves the binary into the cache and then to
+   the requested output path.
+
+The **interpreter** replaces steps 5-6: `main.cpp` `Action::Run` ->
+`Interpreter::run` -> `InterpImpl::index` + `startCoop` -> `callFunc` ->
+`execBlock`/`eval`. The **notebook** wraps that in `Kernel::serve` ->
+`Kernel::exec` -> `Interpreter::execCell` -> `InterpImpl::runSnippet`.
+The **embedding API** is `ijr_embed_run` -> lexer/parser -> `Interpreter::run`.
+
+### 2b.2 Lexer (`src/lexer/lexer.cpp`)
+
+- `Lexer::Lexer(source)` - stores the source text, position 0, line/col 1.
+- `Lexer::peek(ahead)` - the character `ahead` positions on, or `'\0'` at EOF.
+- `Lexer::advance()` - consumes one character, tracking line/column.
+- `Lexer::eof()` - true when the position reached the end.
+- `Lexer::make(kind, text, line, col)` - builds a `Token`.
+- `Lexer::skip_inline_whitespace()` - skips spaces/tabs/`\r` and backtick
+  comments (comment runs to end of line).
+- `Lexer::lex_number()` - decimal, `0x` hex (normalized to decimal) and
+  scientific notation; returns `INT_LIT` or `FLOAT_LIT`.
+- `Lexer::lex_ident()` - an identifier/keyword; `b'` becomes `BIT_WIDTH`.
+- `Lexer::lex_string()` - a `"..."` string with escapes.
+- `Lexer::lex_fstring()` - an `f"..."` interpolated string.
+- `Lexer::lex_op()` - every punctuation/operator token, including multi-char
+  (`->&`, `::`, `<<`, `$alloc`, `#error`, ...).
+- `Lexer::tokenize()` - the loop that dispatches to the above and then inserts
+  `INDENT`/`DEDENT` around each newline by comparing indentation, ending with
+  `EOF_TOK`.
+
+### 2b.3 Parser (`src/parser/parser.cpp`)
+
+**Token/scope helpers**
+- `Parser::Parser(tokens)` - stores the token vector.
+- `Parser::push_scope()` / `pop_scope()` - enter/leave a name scope.
+- `Parser::is_declared(name)` - is a name known in any open scope?
+- `Parser::declare(name)` - record a name in the current scope.
+- `peek(ahead)`, `advance()`, `check(kind[, ahead])`, `match(kind)` -
+  look at/consume tokens.
+- `expect(kind, what)` / `expect_ident(what)` - consume or throw a syntax error.
+- `skip_newlines()` - consume any `NEWLINE` tokens.
+
+**Types and parameters**
+- `parse_type_ref(allow_union)` - a type: `int`, `array[T]`, `Foo[a,b]`,
+  pointers, C qualifiers, `$volatile`, unions.
+- `parse_param()` / `parse_param_base()` - one parameter in all its forms
+  (`int(x)`, `x : int`, `int x`, grouped `int@(a,b)`, `self`, `ref`, `out`,
+  `$const`, variadic, default value).
+- `parse_constraints(out)` - `where T: Base, U: Other`.
+- `cloneType(t)` (file-local) - deep-copies a `TypeNode`.
+
+**Top level**
+- `parse_program()` - loop over declarations until EOF; creates `Program`.
+- `parse_import()` - `import a::b <ext>` and `from a::b import x as y`.
+- `parse_using()` - `using @std`.
+- `parse_include()` - `include <x.h>` / `include "x.h"`.
+- `parse_top_decl()` - decorators (`@name`, `$alloc`, `$balloc`, `$move`,
+  `$SIMD`, `$QML`, `$kernel`, `$naked`, `$cc(...)`, `$export`, `$section(...)`,
+  `$packed`, `$align(N)`, `Risk Try/Except`, generics) then dispatch to
+  class/error/func/data.
+
+**Classes and data**
+- `parse_class(decors, template_params)` - class header, constraints, body;
+  now pushes a class scope and declares parameters before the body.
+- `parse_class_body(cls)` - members: functions, nested class placeholders,
+  properties, fields (declared as they are parsed).
+- `parse_error_class()` / `parse_error_body(cls)` - `ERROR class` form.
+- `parse_field(acc)` - a field with type, name, `=` initializer, `signal`,
+  `$align`, `$bits`, `$section`.
+- `parse_property(cls)` - `property x: T get: ... set(v): ...`.
+- `parse_data()` - `data Name(type@(fields)) $b'N -> out`.
+
+**Functions and bodies**
+- `parse_func(acc, decors, risk_try, risk_except)` - function header
+  (generics, params, return type, named returns, constraints, body, await
+  tracking).
+- `parse_block()` - an indented block until `DEDENT`.
+- `parse_block_or_inline()` - indented block *or* a same-line `;` list.
+- `parse_inline_list()` - same-line statements separated by `;`.
+- `parse_error_arm_list()` - statements inside `( ... )` after `else`.
+- `parse_else_arm(el)` - the arm after `else`.
+- `parse_statement()` / `parse_statement_inner()` - every statement:
+  `$SIMD`, `$comptime`, `$volatile`, `$fence`, `$atomic`, `$thread`, `$join`,
+  declarations, `if/while/for/foreach`, `return/break/continue`, `scoped`,
+  `ref`, `emit`, `delete`, error calls...
+- `parse_bit_suffix(v)` - `b'N` / `b'IDK` after an initializer.
+
+**Expressions** (lowest to highest precedence)
+- `parse_expr()` - full expression including `else` fallback.
+- `parse_assign()` / `parse_compound(left)` - `=`, `:=`, `+=`, ...
+- `parse_ternary()` - `cond ? a : b`.
+- `parse_or()` / `parse_and()` - `or` / `and`.
+- `parse_bitor()` / `parse_bitxor()` / `parse_bitand()` - `| ^ &`.
+- `parse_shift()` - `<< >>`.
+- `parse_equality()` - `== !=`.
+- `parse_relational()` - `< > <= >=`.
+- `parse_additive()` - `+ -`.
+- `parse_multiplicative()` - `* / // %`.
+- `parse_unary()` - `- not & ~ *` and `$`-intrinsics.
+- `parse_postfix()` - calls, indexes, members `.`, `->`, `->&`.
+- `parse_call_args(call)` - arguments and keyword arguments.
+- `parse_callerr_args(args)` - the argument list of `call @ERROR ...`.
+- `parse_primary()` - literals, identifiers, `self`, `(expr)`, tuples,
+  lambdas, `alloc`, `new`, arrays, `$syscall`, `$insn`, `$typename`,
+  `$fields`, `#error`, `await`.
+
+### 2b.4 Semantic checker (`src/sema/sema.cpp`)
+
+- `SemanticChecker::check(prog)` - runs every rule over data, classes, error
+  classes and free functions.
+- `check_data(d)` - data must have fields; `$b'` width must fit its kind.
+- `check_func(f, in_class)` - constructor return type, self-parameter policy,
+  variadic placement, walks the body.
+- `check_class(c)` - valid class kind, known `$`-decorators,
+  `$alloc`/`$balloc` exclusivity, duplicate functions/fields.
+- `check_error_class(c)` - duplicate detection + function rules for
+  `ERROR class`.
+- `check_stmt(s)` - recurse statements; tracks loop depth for break/continue.
+- `check_expr(e)` - recurse expressions; finds `ElseExpr`.
+- `check_for(f)` - non-zero increment amount + recurse.
+- `check_else(els)` - an else arm must contain a statement; recurse.
+- `line_msg(line)` - formats " (line N)".
+- `func_signature(f)` - name + parameter types, for overload detection.
+
+### 2b.5 Code generator (`src/codegen/codegen.cpp`)
+
+**Setup/output**
+- `CodeGen::pad()` / `line(s)` - indentation and one output line.
+- `set_preamble_includes(v)` / `set_preamble_quoted_includes(v)` /
+  `set_preamble_declarations(v)` - configure the generated preamble.
+- `set_simd_sdk(sdk)` / `set_qml_bridge(on)` - feature switches.
+
+**Types and templates**
+- `type_to_str(t)` - an Ijr type as its C++ spelling.
+- `template_str(tps)` - `template<...>` header for generic declarations.
+- `template_arg_str(e)` - one template argument as C++.
+- `func_cname(f)` - the C++ name of a function (mangling/overloads).
+- `param_list(f, with_defaults)` - the C++ parameter list.
+- `func_return_type(f)` - return type, including coroutine `Task<T>`.
+- `can_be_coroutine(f)` / `is_async_func(f)` - coroutine eligibility and async
+  propagation.
+- `emit_constraint_asserts(f)` and the constraint-vector overload - C++
+  `static_assert`s for `where` clauses.
+
+**Top-level emitters**
+- `emit(prog)` - the whole program: async fixpoint, variadic/template
+  indexes, preamble, runtimes, declarations.
+- `emit_data(d)` - a `data` declaration (packed field struct).
+- `emit_class(c)` / `emit_error_class(c)` - classes and error classes.
+- `emit_func(f, classname)` - one function/method/constructor.
+- `emit_qml_bridge(prog)` - the `$QML` object exposed to Qt Quick.
+
+**Statements and expressions**
+- `stmts_str(stmts)` - a list of statements as C++ (handles scoping,
+  `BlockStmt` without braces, comptime, await...).
+- `expr_str(e, as_stmt_position)` - one expression as C++.
+- `exprs_csv(args)` - comma-separated call arguments.
+- `fstring_str(text)` - lowers an f-string to C++ concatenation.
+- `parseSubExpr(code)` - parses an embedded f-string expression.
+
+**Runtime preludes** (emitted only when used)
+- `emit_dyn_runtime()` - `ijr::Dyn` variant value.
+- `emit_any_runtime()` - `ijr::Any` (`std::any`) value.
+- `emit_big_runtime()` - `IjrBig` arbitrary-width integer.
+- `emit_signal_runtime()` - `ijr::Signal<T>`.
+- `emit_simd_runtime()` - the `SIMD<T>` lane type and operators.
+- `emit_await_runtime()` - `Awaitable<T>`, `Task<T>`, `AwaitSource`.
+
+**GPU lowering**
+- `emit_gpu_kernels(prog)` - walks `$kernel` functions and emits AMD GCN ISA
+  for the patterns it understands. Its helpers include `sameIdent`,
+  `isFloatArray`/`isDoubleArray`/`isFloat`/`isDouble`/`isInt`, `inList`,
+  `pname`, `isMulIdents`, `matchKernel`, `matchKernel64`, `matchMatmul`,
+  `matchMatmul64`, `matchWorkgroup`, `isExpOf`, `isExp64Of`, `matchSoftmax`,
+  `matchSoftmax64`, `matchReduce`, `matchReduce64`, `prologue`,
+  `buildElementwise`, `emitExp64` and the `GpuAsm` assembler helpers.
+
+### 2b.6 Module resolver/loader (`src/module/module.cpp`)
+
+**Native import helpers** (one table + one extractor per language)
+- `starts_with(s,p)` / `ends_with(s,p)` / `trim_str(s)` - small string helpers.
+- `shell_quote(s)` - quotes a path for a shell command.
+- `have_command(cmd)` - is a tool on `PATH`?
+- `native_import_kinds()` - the language table (`asm`/`rust`/`zig`/`d`/`go`
+  with extensions and required compiler).
+- `find_native_import_kind(language)` - one table row.
+- `native_compiler_available(language)` - checks the compiler (for D, `ldc2`
+  or `dmd`).
+- `read_text_file(path)` - loads a source file for extraction.
+- `split_top_level(s, sep)` - splits on a separator outside `()[]{}<>` and
+  strings (parameter lists).
+- `rust_type_to_cpp(t)` - maps Rust types (`i32` -> `int32_t`, `&mut T` ->
+  `T*`, ...).
+- `parse_rust_sig(sig)` - turns `extern "C" fn` text into a C++ declaration.
+- `extract_rust(text)` - finds `#[no_mangle]` exported functions.
+- `zig_type_to_cpp(t)` / `extract_zig(text)` - the same for Zig `export fn`.
+- `d_type_to_cpp(t)` / `extract_d(text)` - the same for D `extern (C)`.
+- `go_type_to_cpp(t)` / `extract_go(text)` - the same for Go `//export`.
+- `native_declarations(language, source_path)` - the `extern "C"` block for a
+  native source (empty for asm).
+- `native_build_command(language, source, object)` - the compiler command that
+  produces an object/archive, or `""` when the compiler is missing.
+
+**Resolution**
+- `ModuleResolver::file_exists(path)` - does the file exist?
+- `ModuleResolver::resolve(prog, source_dir, search_paths)` - resolves every
+  import/using and stores `ResolvedImport` rows.
+- `ModuleResolver::resolve_import(im)` - dispatches on the root
+  (`ijr`/`cpp`/`c`/`ext`/native language).
+- `ModuleResolver::resolve_native(im, kind)` - finds e.g. `mathlib.rs` by the
+  same source-dir / `--module-path` rules, including nested paths and an
+  explicit extension.
+- `ModuleResolver::find_ijr_file(base, ext)` - `.ijr` then `.rsijr` (or an
+  explicit extension).
+- `ModuleResolver::resolve_ijr(im)` - searches `stdlib/`, `libs/ijr/`, source
+  dir and module paths.
+- `ModuleResolver::resolve_cpp(im)` - `cpp::`/`c::` -> `#include <...>`.
+- `ModuleResolver::resolve_ext(im)` - `ext::` -> `bindings/<name>.ijrh`.
+
+**Merging**
+- `dir_of(path)` - the directory part of a path.
+- `ModuleLoader::load(prog, source_dir, search_paths)` - merges every
+  top-level `ijr::` import (and applies from-import aliases).
+- `ModuleLoader::rename_decl(prog, from, to)` - renames a merged declaration
+  for `from ... import x as y`.
+- `ModuleLoader::merge_file(prog, path, dir)` - reads/parses a module,
+  recurses into its imports, then merges it (cycle-safe via `visited_`).
+- `ModuleLoader::merge_program(dst, src)` - moves declarations and ORs the
+  feature flags.
+
+### 2b.7 Interpreter (`src/interp/interp.cpp`)
+
+**Value model and helpers**
+- `as<T>(p)` - fast type-id checked cast (used instead of `dynamic_cast` in
+  hot paths).
+- `ValuePayload` / `Value` - a tagged runtime value (`VK`: Null, Int, Float,
+  Bool, Str, Char, Array, Object, Func, Error, Ref, Await) with cheap copies.
+- `VarTable` - a flat name -> cell table (linear search, faster than a hash
+  map for small scopes).
+- `Env` - a scope: variable table + parent.
+- `FrameRecord` - one call-stack frame for the debugger.
+- `Object` - a class instance (class name, fields).
+- `AwaitState` - a pending awaitable.
+- `FuncVal` - a callable (function/lambda, closure, self, template args).
+- `Fiber` - a resumable execution stack for `await`.
+- `BreakSig` / `ContinueSig` / `TimeoutSig` / `InterruptSig` / `RuntimeErr` -
+  non-local control-flow and error carriers.
+- `fiberEntry()` - starts a fiber.
+- `Value` accessors (`payload`, `s`, `arr`, `obj`, `fn`, `ref`, `aw`) and the
+  `VarTable`/`Env` container methods (`begin`, `end`, `size`, `clear`, `find`,
+  `emplace`, `erase`, `declare`, `field`) - plumbing for the value model.
+- `wrap32(v)` - 32-bit wrapping arithmetic (the language's `int`).
+- `mkInt`, `mkFloat`, `mkBool`, `mkStr`, `mkChar`, `mkNull`, `mkArray`,
+  `mkError`, `mkFunc` - value constructors.
+- `decodeEscapes(raw)` - C-style string escapes.
+- `valueTypeName(v)` - the Ijr type name of a value.
+- `hostToValue(HostValue)` - converts a host callback result.
+- `truthy(v)`, `asInt(v)`, `asFloat(v)`, `isNum(v)` - coercion helpers.
+- `fmtFloat(d)` / `toStr(v)` - the language's value formatting.
+- `defaultForType(t)` - a zero value for a type.
+- `CoutCapture` - redirects stdout while a cell runs (also streams chunks).
+- `joinLines`, `blankLine`, `indentedLine`, `parsesAsDecls` - cell parsing
+  helpers.
+
+**`InterpImpl` - state and indexing**
+- `injectHostBindings()` - installs host awaitables as Ijr globals.
+- `index(prog)` - builds the function/class/error/data lookup tables.
+- `checkDeadline()` - aborts an over-time cell.
+- `child(env)` - a nested scope.
+- `getVar(env, name, line)` - variable lookup through scopes/globals.
+- `debugEval(frame, code)` - evaluate an expression in a paused frame.
+
+**Values and types**
+- `cloneValue(v, depth)` - value-semantics copy (arrays/objects).
+- `sliceTo(v, to)` - slices a derived object into a base type.
+- `coerceToType(t, v)` / `sliceToHeld(held, v)` - implicit conversions.
+- `fieldIsPointer(o, name)` - is a field declared as a pointer?
+- `isOrInherits(have, want)` / `matchesConstraint(v, want)` /
+  `matchesConstraintType(have, want)` / `checkConstraints(fn, args)` -
+  `where`-constraint checks.
+
+**Statements**
+- `execBlock(body, env)` - runs statements in one scope until a non-local
+  exit.
+- `execScoped(body, env)` - runs them in a child scope.
+- `execStmt(s, env)` - one statement (all `SKind`s, including `BlockStmt`).
+- `execVarDecl(v, env)` - a declaration with initializer/coercion.
+- `evalWithElse(e, env, els)` - evaluates an expression with an else arm.
+
+**Await and fibers**
+- `completeAwait(aw, v)` - marks an awaitable ready.
+- `pruneAwaitables()` - drops dead handles.
+- `awaitTurn()` - polls host sources for one turn.
+- `driveAwait(aw)` - advances an awaitable.
+- `callCallback(fn)` - calls a host/Ijr callback.
+- `awaitWait(aw)` / `awaitValue(v)` - suspend until ready / await a value.
+- `runFiber(body)` - runs a body on a resumable fiber.
+
+**Cooperative (host-driven) runs**
+- `findCoop(id)`, `unwindCoop(run)`, `closeCoop(id)`, `closeAllCoops()`,
+  `finishCoop(run)`, `resumeCoop(run)`, `stepCoop(id, poll)` - lifecycle and
+  stepping.
+- `startFiber(run, fv, args)` / `startCoop(prog, args)` / `startCall(baseId,
+  function, args)` - begin a run or a nested call.
+- `bindCoop(id, name)` - bind an awaitable to an Ijr global of one run.
+
+**Calls and objects**
+- `callFunc(fv, args, kwargs, line)` - calls a function/lambda: binds
+  parameters, runs the body on a fiber if it can await.
+- `bindSelf(env, sv)` - binds `self` plus every field/class-param name
+  (aliasing their real cells) so method bodies can use them bare.
+- `prepareRefArgs(f, c, env, args)` - materializes lvalue arguments for
+  `ref`/`out` parameters.
+- `callValue(callee, args, kwargs, line)` - dispatches a call to a function,
+  method, builtin or operator.
+- `defaultMemberValue(t, env)` - a default field value.
+- `inheritFields(o, base)` - copies base-class fields into an object.
+- `typeArgNames(t)` / `exprTypeArg(e)` - template argument names.
+- `runConstructor(o, args, line)` - runs `InMySelf`.
+- `findMethod(cls, name)` / `findProp(cls, name)` - member lookup through the
+  inheritance chain.
+- `makeErrorValue(type, args, env, warning)` / `formatErrorObject(o, ov)` -
+  `ERROR` values.
+- `nativeMember(obj, name, args, hasArgs)` - built-in members (size, push_back,
+  substr, ...).
+
+**Builtins and expressions**
+- `isBuiltin(n)` / `callBuiltin(n, args)` - the built-in function set
+  (`printl`, `int`, `str`, `len`, `input`, ...).
+- `parseSubExpr(code)` - parses an embedded expression (f-string holes).
+- `evalFString(text, env)` - evaluates an f-string.
+- `eval(e, env)` - evaluates any expression node.
+- `evalBinary(b, env)` - a binary operator (with overload lookup).
+- `overloadName(op)` - the Ijr method name for an operator symbol.
+- `tryOperator(a, b, op, out)` - user-defined operator dispatch.
+- `applyBinary(op, l, r)` - the built-in operator semantics.
+- `equals(a,b)` / `less(a,b)` - comparisons.
+- `ptrAddress(v, isPtr)` / `isElemPtr(v)` / `elemPtrShift(p, n)` - pointer
+  arithmetic.
+- `is_lvalue(e)` / `lvalueSlot(e, env)` - can an expression be assigned to,
+  and where does it live?
+- `strCharSlot(base, s, i)` - the writable slot of `s[i]`.
+- `assignThrough(target, v)` / `readThrough(target)` - write/read a slot.
+- `assign(target, v, env)` - assignment (plain and through fields/indexes).
+- `compoundAssign(target, op, rhs, env)` - `+=` etc. with the target evaluated
+  once.
+- `compoundOp(op)` - the `BinOp` for a compound operator.
+- `evalCall(c, env)` - a call expression.
+
+**Persistent sessions**
+- `parseProgram(src)` - lex+parse one snippet.
+- `mergeDecls(sub, skipFunc)` - registers a cell's declarations and keeps the
+  snippet alive.
+- `cellLine(n)` / `adjustLineMentions(msg)` - map wrapped error lines back to
+  what the user typed.
+- `startSession(p)` / `restartSession()` - start/reset a session.
+- `runSnippet(code, mainCell, capture, timeout, onOutput)` - the heart of a
+  cell: split declarations from statements, merge, run, catch every error.
+
+**Public `Interpreter` / `CoopRun` / `HostAwaitable` methods**
+- `Interpreter()` / `~Interpreter()` - create/destroy (closes runs).
+- `HostAwaitable::ready()` / `complete(v)` - host side of an awaitable.
+- `create_host_awaitable(name)` / `release_host_awaitable(name)` /
+  `add_host_source(poll)` - host integration.
+- `run(prog, args)` - run `main`.
+- `runCooperative(prog, args)` - start a host-driven run.
+- `index(prog)` - pre-index a program.
+- `callInRun(run, function, args)` - call a function inside a live run.
+- `bindAwaitable(run, name)` - private run binding.
+- `stepRun(id, poll)` / `runStatus(id)` / `runExitCode(id)` / `runError(id)` /
+  `closeRun(id)` - private run backing.
+- `CoopRun::bindAwaitable(name)` / `step()` / `resume()` / `status()` /
+  `exitCode()` / `errorMessage()` / `close()` - the public handle.
+- `repl(prog)` - persistent interactive session.
+- `startSession(prog)` / `restartSession()` / `execCell(code, kind, timeout,
+  onOutput)` - notebook session.
+- `setModuleLoader(fn)` / `setModulePaths(paths)` - imports inside cells.
+- `setInterruptCheck(fn)` - the Stop button hook.
+- `setSourceName(name)` / `callStack()` / `frameLocals(frame)` /
+  `evalInFrame(frame, expr)` / `setPauseHook(hook)` / `clearPauseHook()` -
+  debugger surface.
+
+### 2b.8 Where do I add X?
+
+**A new keyword**
+1. `src/lexer/token.hpp`: add the name to `TokenKind`.
+2. `src/lexer/lexer.cpp`: add `{"word", TokenKind::WORD_KW}` to `KEYWORDS`.
+3. `src/parser/parser.cpp`: use it in the production that should accept it
+   (and in `parse_top_decl` if it starts a declaration).
+4. `docs/LANG.md`: document it. Add a `tests/grammar/<feature>.ijr` (and an
+   interpreter twin in `tests/interp/` when the interpreter supports it).
+5. Update `docs/MAP.md` (token.hpp/lexer.cpp/parser.cpp entries + index).
+
+**A new binary operator**
+1. `src/lexer/token.hpp`: a `TokenKind` for the symbol.
+2. `src/lexer/lexer.cpp`: `lex_op()` recognizes it (multi-char first).
+3. `src/parser/ast.hpp`: add it to `enum class BinOp`.
+4. `src/parser/parser.cpp`: add it at the right precedence level (e.g.
+   `parse_additive` for `+`).
+5. `src/parser/ast.cpp`: `binop_str()` for `--dump-ast`.
+6. `src/sema/sema.cpp`: any static rule (`check_expr`).
+7. `src/codegen/codegen.cpp`: `expr_str()` emits the C++ operator (or an
+   overload call).
+8. `src/interp/interp.cpp`: `applyBinary()`, `overloadName()`,
+   `compoundOp()` if it supports `op=`.
+9. Test it in `tests/grammar/` and `tests/interp/`, then update this map.
+
+**A new builtin function**
+1. `src/interp/interp.cpp`: `isBuiltin(name)` and `callBuiltin(name, args)`.
+2. If compiled code must have it too: `src/codegen/codegen.cpp` (a helper in
+   the preamble or a runtime emitter) and possibly a `Program::uses_*` flag
+   in `src/parser/ast.hpp` set by the parser.
+3. `docs/LANG.md` + a test. Update this map.
+
+**A new runtime helper (emitted C++ prelude)**
+1. `src/codegen/codegen.hpp`: declare `emit_<feature>_runtime()` and any
+   `CodeGen` state.
+2. `src/codegen/codegen.cpp`: implement it and call it from `emit()` when the
+   feature is used.
+3. `src/parser/ast.hpp`: add `Program::uses_<feature>`; set it in the parser
+   where the construct is parsed.
+4. `docs/runtime_abi.md`: bump `kRuntimeAbi` in `codegen.cpp` if the surface
+   changes, and document the symbols; `tests/runtime_abi/main.ijr` +
+   `check_runtime_abi.py` verify it.
+5. Update this map.
+
+**A new test**
+1. Pick the suite: `tests/grammar/` (must compile+run), `tests/interp/`
+   (interpreter), `tests/e2e/` (whole program), `tests/module/` (imports),
+   `tests/sema/` (must be rejected), `tests/compile_fail/` (C++ rejects),
+   `tests/tb/` (testbench), `tests/brute/` (feature coverage).
+2. Add the file; if it needs a new Makefile target, add one.
+3. For a standard-library test, put `<pkg>_test.ijr` next to the module.
+4. Run `make test sema codegen module e2e` (or the matching target), then add
+   the file's entry to this map and its declarations to the index.
+
+**A new native import language** (bonus)
+1. `src/module/module.cpp`: add one row to `native_import_kinds()` (language,
+   extensions, compiler) plus, if it exports C functions, an extractor
+   (`<lang>_type_to_cpp` / `extract_<lang>`) and a build command case in
+   `native_build_command`.
+2. Add `tests/module/native_<lang>.ijr` + a source file, and a Makefile check.
+3. Document it in `docs/LANG.md` and here.
+
+---
+
 ## 3. `sdk/` - IjrSDK, memory helpers and the raw AMD GPU backend
 
 The SDK is the AI-compute layer: one backend-agnostic API (`Device`, `Tensor`,
@@ -458,10 +986,12 @@ The SDK is the AI-compute layer: one backend-agnostic API (`Device`, `Tensor`,
 ### sdk/sdk.ijr
 - **Purpose:** the IjrSDK core: portable tensors and compute ops across backends.
 - **Defines:** `ERROR class SdkError`, math helpers (`sdk_exp`, `sdk_sqrt`,
-  `sdk_log`, `sdk_abs`, `sdk_floor`, `sdk_ceil`, `sdk_trunc`, `sdk_round`,
-  `sdk_sin`, ...), the `Device`/`Tensor` API and the elementwise, matmul,
-  reduction, softmax and relu operations (79 top-level declarations).
-- **Uses:** `import ijr::memory` and C++ headers for math/allocation.
+  `sdk_log`, `sdk_abs`, `sdk_floor`, `sdk_ceil`, `sdk_round` - floor-based,
+  ties-to-even - `sdk_sin`, ...), the `Device`/`Tensor` API and the
+  elementwise, matmul, reduction, softmax and relu operations (79 top-level
+  declarations). `trunc` is no longer an SDK op: rounding toward zero falls
+  back to the CPU kernels.
+- **Uses:** no Ijr++ imports; it uses built-in C++ math/allocation.
 - **Used by:** `sdk/sdk_test.ijr`, `sdk/ai_demo.ijr`, `sdk/ai_1k.ijr`,
   `torch/torch.ijr`, `torch_ijrsdk/bridge.ijr`, `sdk/amd_gpu.ijr`.
 - **Inheritance:** `SdkError` is an `ERROR class`.
@@ -728,13 +1258,17 @@ The SDK is the AI-compute layer: one backend-agnostic API (`Device`, `Tensor`,
   `BridgeGpuSoftmax`, `BridgeGpuReduce`, `BridgeDevElt`, `BridgeDevMatmul`,
   ...). Uses `ijr::sdk`/`ijr::amd_gpu`; compiled as
   `torch_ijrsdk/libijrsdk.so`. Used by every Python module above and
-  `torch_ijrsdk/test_bridge.py`.
+  `torch_ijrsdk/test_bridge.py`. The GPU elementwise kinds are now 6-13
+  (arithmetic, relu, exp/log/sqrt/abs/tanh/sigmoid); `div_` with a rounding
+  mode divides natively and rounds through the CPU kernel.
 - **`torch_ijrsdk/csrc/ijr_device.cpp`** - the C++ half of the device: a
   `c10::Allocator`, a `DeviceGuardImpl` and the PyTorch extension glue. Built
   into the `torch_ijrsdk` extension; used by `torch_ijrsdk/real_device.py`.
+  The bulk-op helper no longer takes a rounding kernel, matching the ABI.
 - **`torch_ijrsdk/test_bridge.py`** - tests the C ABI from Python (no torch).
 - **`torch_ijrsdk/test_device.py`** - tests the wrapper-subclass device.
-- **`torch_ijrsdk/test_real_device.py`** - tests the `PrivateUse1` device.
+- **`torch_ijrsdk/test_real_device.py`** - tests the `PrivateUse1` device
+  (updated for the CPU-side `div_` rounding).
 - **`torch_ijrsdk/test_torch_ext.py`** - tests the registered extension ops.
 - **`torch_ijrsdk/train_demo.py`** - trains a small MLP in Torch using IjrSDK
   compute.
@@ -755,8 +1289,12 @@ All Python files are plain Python 3 (PyTorch optional for the device ones).
 
 ### notebook/main.qml
 - **Purpose:** the Qt Quick UI (window, cells, editor, output, toolbar).
-- **Defines:** the `Window`, properties (colors), and UI components.
-- **Uses:** `lib.ijr`'s `$QML` backend functions through the `ijr` bridge.
+- **Defines:** the `Window`, properties (colors, `streamChunkLimit`,
+  `streamByteLimit`, `streamBytes`, `streamTruncated`), functions
+  (`resetStream`, `appendStreamChunk`) and UI components. Streamed output is
+  bounded: old chunks are dropped and a truncation marker is shown.
+- **Uses:** `lib.ijr`'s `$QML` backend functions through the `ijr` bridge,
+  including the streaming ANSI renderer (`ijr.AnsiStreamReset/Html`).
 - **Used by:** `notebook/app.ijr` (loaded at runtime).
 - **Inheritance:** QML `Window`.
 - **Plain language:** the notebook window the user sees.
@@ -798,7 +1336,10 @@ All Python files are plain Python 3 (PyTorch optional for the device ones).
 
 ### notebook/ipynb.ijr
 - **Purpose:** Jupyter `.ipynb` nbformat 3/4 import/export, mapping cells,
-  outputs and attachments.
+  outputs and attachments. JSON `null` payloads are kept as real
+  `application/json` output, markdown prose that looks like `---out---` /
+  `---img---` markers stays text, and a missing MIME key is distinguished from
+  a null value with `json_has`.
 - **Defines:** `NbBlock`, `NbAttachment`, `NbCell`, `TrimSpace`, `SplitSpace`,
   `IpynbSourceText`, `IpynbSourceLines`, `IpynbMimeText`, `MimePayloadText`,
   `ParseNotebookCells`, ... (23 declarations).
@@ -810,13 +1351,19 @@ All Python files are plain Python 3 (PyTorch optional for the device ones).
 ### notebook/ansi.ijr
 - **Purpose:** strip ANSI escape codes or render them as Qt rich-text colors.
 - **Defines:** `AnsiEsc`, `AnsiFinal`, `StripAnsi`, `AnsiHtmlEscape`,
-  `AnsiHex`, `AnsiColor`, `Ansi256`, `AnsiSplit`, `AnsiSgr`, `AnsiSpan`, ...
-- **Used by:** `lib.ijr` (output display).
+  `AnsiHex`, `AnsiColor`, `Ansi256`, `AnsiSplit`, `AnsiSgr`, `AnsiSpan`,
+  `class AnsiStream` (carries the active SGR style across chunk boundaries and
+  buffers a split escape sequence), `$QML` entry points `AnsiStreamReset`,
+  `AnsiStreamHtml`, ...
+- **Used by:** `lib.ijr` (output display); `main.qml` calls the streamed
+  variants while a cell is running.
 - **Inheritance:** none.
 - **Plain language:** makes colored terminal output safe and pretty in the UI.
 
 ### notebook/notebook_test.ijr
-- **Purpose:** headless test of the notebook backend and kernel.
+- **Purpose:** headless test of the notebook backend and kernel, including
+  streamed ANSI styling across chunks, split escape sequences, JSON-null
+  outputs and markdown marker lines.
 - **Defines:** `Has`, `Fail`, `IpynbFingerprint`, `main`.
 - **Uses:** notebook modules + kernel process.
 - **Used by:** `make notebook-test`.
@@ -985,11 +1532,15 @@ would write for the same algorithm?".
 - **`Makefile`** - every build and test target (`all`, `jip`, `test`, `sema`,
   `codegen`, `module`, `e2e`, `brute`, `libraries-test`, `interpreter-test`,
   `notebook-test`, `sdk-test`, `qt-test`, `installer`, `teacher`, `embed-test`,
-  ...). **`Makefile.e2e`** - a standalone e2e recipe used by the Makefile.
+  ...). The `module` target also resolves/builds the native-language imports
+  under `tests/module/native_*`. **`Makefile.e2e`** - a standalone e2e recipe
+  used by the Makefile.
 - **`README.md`**, **`CONTRIBUTING.md`**, **`CHANGELOG.md`**, **`NEW.md`**,
   **`LANG.md`**, **`CONTROL.md`** - project overview, contribution guide,
   history, recent changes, the full language reference and the language
-  design contract.
+  design contract. `LANG.md` also documents native imports
+  (`asm::`/`rust::`/`zig::`/`d::`/`go::`) and how their exported C ABI
+  functions become callable from Ijr++.
 - **`test.cpp`**, **`test.py`**, **`test.ijr`** - a tiny "print 0..100000"
   comparison used to illustrate the speed difference between C++, Python and
   Ijr++; not part of the build.
@@ -2398,6 +2949,21 @@ directory determines the `make` target (`test`, `sema`, `codegen`, `module`,
 - **`tests/module/header_ext_qt.ijr`** - `ext::Qt` resolves `bindings/Qt.ijrh`; defines `main`.
 - **`tests/module/header_link_zlib.ijr`** - a system header whose symbols need `--link -lz`; defines `main`.
 - **`tests/module/bindings/Qt.ijrh`** - the C++ binding header for `ext::Qt` (a `.ijrh` file is included as quoted C++).
+- **`tests/module/native_asm.ijr`** - imports `asm::native_asm` plus an `ext::` binding; calls `asm_add(2, 3)`. Defines `main`.
+- **`tests/module/native_asm.s`** - x86-64 System V assembly exporting `asm_add` (`movl %edi,%eax; addl %esi,%eax; ret`).
+- **`tests/module/bindings/native_asm.ijrh`** - `extern "C" int asm_add(int, int);` - assembly has no declarations, so its ABI is declared by hand.
+- **`tests/module/native_rust.ijr`** - imports `rust::native_rust`; calls `rust_add` and `rust_mul`. Defines `main`.
+- **`tests/module/native_rust.rs`** - Rust source with `#[no_mangle] pub extern "C"` functions `rust_add` (i32) and `rust_mul` (i64), plus a non-exported `hidden`.
+- **`tests/module/native_zig.ijr`** - imports `zig::native_zig`; calls `zig_add`. Defines `main`.
+- **`tests/module/native_zig.zig`** - Zig `export fn zig_add`.
+- **`tests/module/native_d.ijr`** - imports `d::native_d`; calls `d_add`. Defines `main`.
+- **`tests/module/native_d.d`** - D `extern (C) int d_add(...)`.
+- **`tests/module/native_go.ijr`** - imports `go::native_go`; calls `go_add`. Defines `main`.
+- **`tests/module/native_go.go`** - Go `//export go_add` in a cgo file.
+- **`tests/module/native_modpath.ijr`** - imports `rust::mod_helper`, found through `--module-path tests/module/native_pkg`; calls `path_add`. Defines `main`.
+- **`tests/module/native_pkg/mod_helper.rs`** - the Rust module used by `native_modpath.ijr` (`path_add`).
+- **`tests/module/native_missing.ijr`** - expects failure: `import rust::nope` has no source; `main` is never reached.
+- **Used by:** all of the above are run by the Makefile's `module` target (`--resolve`, `--emit-cpp`, and `--compile` when the language's compiler is installed); each declares `main` except the fragments.
 
 ### tests/runtime_abi - generated runtime must match the docs
 - **`tests/runtime_abi/main.ijr`** - a program using every runtime feature so the emitted C++ contains the whole documented surface; defines `class Btn`, `class Point`, `AbiError`, `main`.
@@ -2435,11 +3001,11 @@ directory determines the `make` target (`test`, `sema`, `codegen`, `module`,
 | `src/diag.hpp` | `Diagnostic` | - |
 | `src/lexer/token.hpp` | `TokenKind`, `Token` | - |
 | `src/lexer/lexer.hpp/.cpp` | `Lexer` | `tokenize`, `lex_number`, `lex_ident`, `lex_string`, `lex_fstring`, `lex_op` |
-| `src/parser/ast.hpp/.cpp` | `TypeNode`, `ParamNode`, `ParamKind`, `Expr` + `IntLit`, `FloatLit`, `BoolLit`, `StrLit`, `NullLit`, `IdentExpr`, `SelfExpr`, `ErrorLit`, `BinaryExpr`, `TernaryExpr`, `UnaryExpr`, `AssignExpr`, `AwaitExpr`, `MemberExpr`, `DerefExpr`, `IndexExpr`, `CallExpr`, `AllocExpr`, `NewExpr`, `ArrayLit`, `CallErrExpr`, `TupleExpr`, `LambdaExpr`, `SyscallExpr`, `InsnExpr`, `TypeNameExpr`, `FieldNamesExpr`, `ElseExpr`; `Stmt` + `ReturnStmt`, `ExprStmt`, `CommentStmt`, `BindDecl`, `VarDecl`, `ScopedDecl`, `RefDecl`, `CallErrStmt`, `DeleteStmt`, `BreakStmt`, `ContinueStmt`, `FenceStmt`, `AtomicStmt`, `ThreadStmt`, `JoinStmt`, `ComptimeBlockStmt`, `IfStmt`, `ForEachStmt`, `WhileStmt`, `ForStmt`; `ElseArm`, `FuncDecl`, `FieldDecl`, `PropertyDecl`, `ClassDecl`, `ErrorClassDecl`, `DataDecl`, `ImportDecl`, `UsingDecl`, `IncludeDecl`, `TemplateParam`, `TypeConstraint`, `Access`, `BinOp`, `UnOp`, `EKind`, `SKind`, `IncOp`, `Program` | every node's `dump`, `TypeNode::to_str` |
+| `src/parser/ast.hpp/.cpp` | `TypeNode`, `ParamNode`, `ParamKind`, `Expr` + `IntLit`, `FloatLit`, `BoolLit`, `StrLit`, `NullLit`, `IdentExpr`, `SelfExpr`, `ErrorLit`, `BinaryExpr`, `TernaryExpr`, `UnaryExpr`, `AssignExpr`, `AwaitExpr`, `MemberExpr`, `DerefExpr`, `IndexExpr`, `CallExpr`, `AllocExpr`, `NewExpr`, `ArrayLit`, `CallErrExpr`, `TupleExpr`, `LambdaExpr`, `SyscallExpr`, `InsnExpr`, `TypeNameExpr`, `FieldNamesExpr`, `ElseExpr`; `Stmt` + `ReturnStmt`, `ExprStmt`, `CommentStmt`, `BindDecl`, `VarDecl`, `ScopedDecl`, `RefDecl`, `CallErrStmt`, `DeleteStmt`, `BreakStmt`, `ContinueStmt`, `FenceStmt`, `AtomicStmt`, `ThreadStmt`, `JoinStmt`, `ComptimeBlockStmt`, `BlockStmt`, `IfStmt`, `ForEachStmt`, `WhileStmt`, `ForStmt`; `ElseArm`, `FuncDecl`, `FieldDecl`, `PropertyDecl`, `ClassDecl`, `ErrorClassDecl`, `DataDecl`, `ImportDecl`, `UsingDecl`, `IncludeDecl`, `TemplateParam`, `TypeConstraint`, `Access`, `BinOp`, `UnOp`, `EKind`, `SKind`, `IncOp`, `Program` | every node's `dump`, `TypeNode::to_str` |
 | `src/parser/parser.hpp/.cpp` | `Parser`, `FatalParse` | `parse_program`, `parse_top_decl`, `parse_class`, `parse_func`, `parse_statement`, `parse_expr` and the whole precedence chain |
 | `src/sema/sema.hpp/.cpp` | `SemanticChecker` | `check`, `check_data`, `check_func`, `check_class`, `check_error_class`, `check_stmt`, `check_expr`, `check_for`, `check_else`, `func_signature` |
 | `src/codegen/codegen.hpp/.cpp` | `CodeGen`; `GpuAsm` (local) | `emit`, `emit_data`, `emit_class`, `emit_error_class`, `emit_func`, `expr_str`, `stmts_str`, `emit_dyn_runtime`, `emit_any_runtime`, `emit_big_runtime`, `emit_signal_runtime`, `emit_simd_runtime`, `emit_await_runtime`, `emit_qml_bridge`, `emit_gpu_kernels` |
-| `src/module/module.hpp/.cpp` | `ImportRoot`, `ResolvedImport`, `ModuleResolver`, `ModuleLoader` | `resolve`, `resolve_ijr`, `resolve_cpp`, `resolve_ext`, `load`, `merge_file`, `merge_program`, `rename_decl` |
+| `src/module/module.hpp/.cpp` | `ImportRoot`, `ResolvedImport`, `NativeImportKind`, `ModuleResolver`, `ModuleLoader` | `resolve`, `resolve_ijr`, `resolve_cpp`, `resolve_ext`, `resolve_native`, `native_import_kinds`, `find_native_import_kind`, `native_compiler_available`, `native_declarations`, `native_build_command`, `load`, `merge_file`, `merge_program`, `rename_decl` |
 | `src/interp/interp.hpp/.cpp` | `Interpreter`, `CoopRun`, `HostAwaitable`, `HostValue`, `FrameInfo`, `FrameValue`, `EvalResult`, `CellKind`, `CellResult`, `AwaitStep`, `ModuleLoaderFn`, `HostSourceFn`; internal `InterpImpl`, `Value`, `ValuePayload`, `VarTable`, `Env`, `Object`, `FuncVal`, `Fiber`, `AwaitState`, `RuntimeErr`, `CoutCapture`, `VK` | the `Interpreter` methods (`run`, `repl`, `startSession`, `execCell`, `runCooperative`, `callInRun`, `callStack`, `frameLocals`, `evalInFrame`, ...) |
 | `src/interp/kernel.hpp/.cpp` | `Kernel` | `exec`, `restart`, `serve` |
 | `src/embed/ijr_embed.h/.cpp` | `IjrEmbed` (opaque), `StderrCapture` (local) | `ijr_embed_new`, `ijr_embed_runtime_abi`, `ijr_embed_run`, `ijr_embed_last_error`, `ijr_embed_free` |
@@ -2454,23 +3020,15 @@ are described in their class's file entry above. `main` is omitted: every test
 and example declares one. Names appear once per declaring file.
 
 
-- `a` - tests/e2e/await_suspend.ijr
 - `A` - tests/e2e/multi_inherit.ijr, tests/sema/no_self.ijr
 - `AbiError` - tests/runtime_abi/main.ijr
-- `abs` - tests/grammar/kernel.ijr
-- `abs64` - tests/grammar/kernel.ijr
-- `absf` - libraries/math/math.ijr
-- `absi` - libraries/math/math.ijr
-- `add` - libraries/functools/functools_test.ijr, tests/module/mathlib.ijr
 - `AddToPath` - installer/core.ijr
 - `AlignUp` - sdk/memory.ijr
-- `alphabet` - libraries/base64/base64.ijr
 - `AlpnResult` - libraries/web/web_test.ijr
 - `AlpnSelect` - libraries/web/web.ijr
 - `AlpnSlot` - libraries/web/web.ijr
 - `AlpnState` - libraries/web/web.ijr
 - `Animal` - tests/brute/brute.ijr, tests/compile_fail/where_unsatisfied.ijr, tests/grammar/generic_where.ijr, tests/interp/generic_where.ijr
-- `ann_features` - tests/brute/brute.ijr
 - `Ansi256` - notebook/ansi.ijr
 - `AnsiColor` - notebook/ansi.ijr
 - `AnsiEsc` - notebook/ansi.ijr
@@ -2480,46 +3038,19 @@ and example declares one. Names appear once per declaring file.
 - `AnsiSgr` - notebook/ansi.ijr
 - `AnsiSpan` - notebook/ansi.ijr
 - `AnsiSplit` - notebook/ansi.ijr
+- `AnsiStream` - notebook/ansi.ijr
 - `AnsiToHtml` - notebook/ansi.ijr
 - `ApiEcho` - libraries/web/web_app.ijr
 - `ApiHello` - libraries/web/web_app.ijr
 - `Apply` - tests/grammar/funcref.ijr
 - `Argparse` - libraries/argparse/argparse.ijr
-- `argparse_append` - libraries/argparse/argparse.ijr
 - `ArgparseArg` - libraries/argparse/argparse.ijr
-- `argparse_choice` - libraries/argparse/argparse.ijr
-- `argparse_count` - libraries/argparse/argparse.ijr
-- `argparse_dest` - libraries/argparse/argparse.ijr
-- `argparse_flag` - libraries/argparse/argparse.ijr
-- `argparse_has_choice` - libraries/argparse/argparse.ijr
-- `argparse_int` - libraries/argparse/argparse.ijr
-- `argparse_positional` - libraries/argparse/argparse.ijr
-- `argparse_store` - libraries/argparse/argparse.ijr
-- `arms` - tests/interp/else_value.ijr
 - `ArrTensor64` - sdk/amd_gpu_test.ijr
 - `Assets` - libraries/web/web_app.ijr
 - `AwaitError` - tests/interp/await.ijr
-- `b` - tests/e2e/await_suspend.ijr
 - `B` - tests/e2e/multi_inherit.ijr
-- `b64decode` - libraries/base64/base64.ijr
-- `b64encode` - libraries/base64/base64.ijr
 - `Bad` - tests/interp/errors.ijr
-- `base` - tests/interp/await_chain.ijr
 - `Base` - tests/interp/classes.ijr
-- `big_features` - tests/brute/brute.ijr
-- `binascii_a2b_base64` - libraries/binascii/binascii.ijr
-- `binascii_b2a_base64` - libraries/binascii/binascii.ijr
-- `binascii_b64char` - libraries/binascii/binascii.ijr
-- `binascii_b64val` - libraries/binascii/binascii.ijr
-- `binascii_crc32` - libraries/binascii/binascii.ijr
-- `binascii_crc_hqx` - libraries/binascii/binascii.ijr
-- `binascii_hex` - libraries/binascii/binascii.ijr
-- `binascii_hexlify` - libraries/binascii/binascii.ijr
-- `binascii_hexval` - libraries/binascii/binascii.ijr
-- `binascii_is_hex` - libraries/binascii/binascii.ijr
-- `binascii_unhexlify` - libraries/binascii/binascii.ijr
-- `bisect_left` - libraries/bisect/bisect.ijr
-- `bisect_right` - libraries/bisect/bisect.ijr
 - `Block` - tests/e2e/delete.ijr
 - `Boom` - tests/brute/brute.ijr, tests/interp/await_else.ijr
 - `Box` - examples/generics.ijr, tests/brute/brute.ijr, tests/compile_fail/where_class_unsatisfied.ijr, tests/e2e/generic.ijr, tests/interp/classes.ijr, tests/interp/refs.ijr
@@ -2539,33 +3070,12 @@ and example declares one. Names appear once per declaring file.
 - `BridgeOut` - torch_ijrsdk/bridge.ijr
 - `BridgeOut64` - torch_ijrsdk/bridge.ijr
 - `Btn` - tests/brute/brute.ijr, tests/runtime_abi/main.ijr
-- `bump` - tests/grammar/compound_assign.ijr, tests/grammar/generic_where.ijr, tests/interp/compound_assign.ijr, tests/interp/generic_where.ijr, tests/interp/refs.ijr
 - `Bump` - tests/grammar/thread.ijr
-- `by_len` - libraries/functools/functools_test.ijr
-- `_byte` - libraries/base64/base64.ijr
-- `byte_at` - tests/grammar/c_types.ijr
 - `BytesHex` - libraries/web/web_test.ijr
 - `C` - tests/e2e/multi_inherit.ijr
 - `CacheLineSize` - sdk/memory.ijr
 - `CachePolicy` - sdk/memory.ijr
-- `calendar_center` - libraries/calendar/calendar.ijr
-- `calendar_formatday` - libraries/calendar/calendar.ijr
-- `calendar_formatmonth` - libraries/calendar/calendar.ijr
-- `calendar_formatweek` - libraries/calendar/calendar.ijr
-- `calendar_formatweekheader` - libraries/calendar/calendar.ijr
-- `calendar_monthcalendar` - libraries/calendar/calendar.ijr
-- `calendar_pad_left` - libraries/calendar/calendar.ijr
-- `calendar_prmonth` - libraries/calendar/calendar.ijr
-- `calendar_repeat` - libraries/calendar/calendar.ijr
-- `calendar_rstrip` - libraries/calendar/calendar.ijr
-- `capwords` - libraries/string/string.ijr
-- `ceil` - tests/grammar/kernel.ijr
-- `ceil64` - tests/grammar/kernel.ijr
 - `CellsToNotebook` - notebook/ipynb.ijr
-- `center` - libraries/textwrap/textwrap.ijr
-- `cfg_indent` - libraries/configparser/configparser.ijr
-- `cfg_strip` - libraries/configparser/configparser.ijr
-- `ch` - libraries/hmac/hmac_test.ijr, libraries/json/json_test.ijr, libraries/plistlib/plistlib_test.ijr, libraries/quopri/quopri_test.ijr
 - `Check` - sdk/amd_gpu_test.ijr, sdk/amd_userptr_bench.ijr
 - `CheckD` - sdk/amd_gpu_test.ijr
 - `CheckNear` - sdk/amd_gpu_test.ijr
@@ -2573,91 +3083,24 @@ and example declares one. Names appear once per declaring file.
 - `CheckRaw64` - sdk/amd_gpu_test.ijr
 - `CheckTol` - sdk/amd_gpu_test.ijr
 - `CheckUpdate` - installer/core.ijr
-- `choice` - libraries/random/random.ijr
 - `Chunk` - tests/grammar/01_pointers.ijr
-- `_clamp01` - libraries/colorsys/colorsys.ijr
-- `clampi` - libraries/math/math.ijr
-- `classify` - tests/brute/brute.ijr
-- `cmath_abs` - libraries/cmath/cmath.ijr
-- `cmath_cos` - libraries/cmath/cmath.ijr
-- `cmath_cosh` - libraries/cmath/cmath.ijr
-- `cmath_exp` - libraries/cmath/cmath.ijr
-- `cmath_fmt` - libraries/cmath/cmath.ijr
-- `cmath_is_finite` - libraries/cmath/cmath.ijr
-- `cmath_isinf` - libraries/cmath/cmath.ijr
-- `cmath_isnan` - libraries/cmath/cmath.ijr
-- `cmath_log` - libraries/cmath/cmath.ijr
-- `cmath_log10` - libraries/cmath/cmath.ijr
-- `cmath_phase` - libraries/cmath/cmath.ijr
-- `cmath_polar` - libraries/cmath/cmath.ijr
-- `cmath_rect` - libraries/cmath/cmath.ijr
-- `cmath_sin` - libraries/cmath/cmath.ijr
-- `cmath_sinh` - libraries/cmath/cmath.ijr
-- `cmath_sqrt` - libraries/cmath/cmath.ijr
-- `cmath_tan` - libraries/cmath/cmath.ijr
 - `Cmd` - libraries/cmd/cmd.ijr
-- `cmd_split` - libraries/cmd/cmd.ijr
-- `cmd_strip` - libraries/cmd/cmd.ijr
-- `cmp_len` - libraries/functools/functools_test.ijr
-- `codecs_alias` - libraries/codecs/codecs.ijr
-- `codecs_BOM_UTF16_BE` - libraries/codecs/codecs.ijr
-- `codecs_BOM_UTF16_LE` - libraries/codecs/codecs.ijr
-- `codecs_BOM_UTF32_BE` - libraries/codecs/codecs.ijr
-- `codecs_BOM_UTF32_LE` - libraries/codecs/codecs.ijr
-- `codecs_BOM_UTF8` - libraries/codecs/codecs.ijr
-- `codecs_bytes` - libraries/codecs/codecs.ijr
-- `codecs_codepoints_utf8` - libraries/codecs/codecs.ijr
-- `codecs_decode` - libraries/codecs/codecs.ijr
-- `codecs_detect_bom` - libraries/codecs/codecs.ijr
-- `codecs_encode` - libraries/codecs/codecs.ijr
-- `codecs_err` - libraries/codecs/codecs.ijr
-- `codecs_hex_decode` - libraries/codecs/codecs.ijr
-- `codecs_hex_encode` - libraries/codecs/codecs.ijr
-- `codecs_hexval` - libraries/codecs/codecs.ijr
-- `codecs_isalnum` - libraries/codecs/codecs.ijr
-- `codecs_isascii` - libraries/codecs/codecs.ijr
-- `codecs_is_known` - libraries/codecs/codecs.ijr
-- `codecs_lookup` - libraries/codecs/codecs.ijr
-- `codecs_lower` - libraries/codecs/codecs.ijr
-- `codecs_normalize_encoding` - libraries/codecs/codecs.ijr
-- `codecs_ok` - libraries/codecs/codecs.ijr
-- `codecs_punycode_decode` - libraries/codecs/codecs.ijr
-- `codecs_punycode_encode` - libraries/codecs/codecs.ijr
 - `CodecsResult` - libraries/codecs/codecs.ijr
-- `codecs_rot13` - libraries/codecs/codecs.ijr
-- `codecs_starts` - libraries/codecs/codecs.ijr
-- `codecs_utf8_codepoints` - libraries/codecs/codecs.ijr
-- `codecs_utf8_seqlen` - libraries/codecs/codecs.ijr
-- `codecs_utf8_valid` - libraries/codecs/codecs.ijr
-- `collatz` - tests/brute/brute.ijr
 - `CompilerPath` - notebook/lib.ijr, teacher/lib.ijr
 - `Complex` - libraries/cmath/cmath.ijr
-- `complex_make` - libraries/cmath/cmath.ijr
 - `ConfigParser` - libraries/configparser/configparser.ijr
 - `Connect` - libraries/web/web_test.ijr
-- `contains` - libraries/collections/collections.ijr
 - `ContentType` - libraries/web/web_app.ijr
 - `Context` - libraries/decimal/decimal.ijr
 - `ContextlibCloser` - libraries/contextlib/contextlib.ijr
 - `ContextlibContext` - libraries/contextlib/contextlib.ijr
 - `ContextlibEntry` - libraries/contextlib/contextlib.ijr
 - `ContextlibExitStack` - libraries/contextlib/contextlib.ijr
-- `contextlib_nullcontext` - libraries/contextlib/contextlib.ijr
-- `contexts` - tests/interp/await_chain.ijr
 - `ContinueClient` - libraries/web/web_test.ijr
-- `conv_features` - tests/brute/brute.ijr
 - `Cookie` - libraries/web/web.ijr
 - `CookieOptions` - libraries/web/web.ijr
-- `copy_array_float` - libraries/copy/copy.ijr
-- `copy_array_int` - libraries/copy/copy.ijr
-- `copy_array_str` - libraries/copy/copy.ijr
-- `copy_deep` - libraries/copy/copy.ijr
 - `CopyFile` - installer/core.ijr
-- `copy_nested_int` - libraries/copy/copy.ijr
-- `copy_shallow` - libraries/copy/copy.ijr
 - `CopyTree` - installer/core.ijr
-- `cos` - tests/grammar/kernel.ijr
-- `count_char` - libraries/str/str.ijr
 - `Counter` - tests/brute/brute.ijr, tests/e2e/static_member.ijr, tests/grammar/atomic.ijr, tests/grammar/compound_assign.ijr, tests/interp/classes.ijr, tests/interp/compound_assign.ijr, tests/interp/object_semantics.ijr, tests/interp/refs.ijr, tests/tb/counter.ijr
 - `Cpu64Abs` - sdk/sdk.ijr
 - `Cpu64Div` - sdk/sdk.ijr
@@ -2684,101 +3127,24 @@ and example declares one. Names appear once per declaring file.
 - `CpuSum` - sdk/sdk.ijr
 - `CpuVecadd` - sdk/sdk.ijr
 - `Crate` - tests/grammar/generic_where.ijr, tests/interp/generic_where.ijr
-- `csv_contains` - libraries/csv/csv.ijr
-- `csv_join` - libraries/csv/csv.ijr
-- `csv_parse` - libraries/csv/csv.ijr
-- `csv_quote` - libraries/csv/csv.ijr
-- `ctx_id` - libraries/gettext/gettext_test.ijr
 - `CycleA` - tests/module/cycle_a.ijr
 - `CycleB` - tests/module/cycle_b.ijr
 - `CythonizePy` - src/jip/jip.ijr
 - `Date` - libraries/datetime/datetime.ijr
 - `DateTime` - libraries/datetime/datetime.ijr
-- `datetime_byte` - libraries/datetime/datetime.ijr
-- `datetime_civil_from_days` - libraries/datetime/datetime.ijr
-- `datetime_days_from_civil` - libraries/datetime/datetime.ijr
-- `datetime_days_in_month` - libraries/datetime/datetime.ijr
-- `datetime_days_in_year` - libraries/datetime/datetime.ijr
-- `datetime_epoch` - libraries/datetime/datetime.ijr
-- `datetime_from_timestamp` - libraries/datetime/datetime.ijr
-- `datetime_from_timestamp_tz` - libraries/datetime/datetime.ijr
-- `datetime_int` - libraries/datetime/datetime.ijr
-- `datetime_is_leap` - libraries/datetime/datetime.ijr
-- `datetime_is_space` - libraries/datetime/datetime.ijr
-- `datetime_make` - libraries/datetime/datetime.ijr
-- `datetime_match_name` - libraries/datetime/datetime.ijr
-- `datetime_max` - libraries/datetime/datetime.ijr
-- `datetime_min` - libraries/datetime/datetime.ijr
-- `datetime_month_abbr` - libraries/datetime/datetime.ijr
-- `datetime_month_names` - libraries/datetime/datetime.ijr
-- `datetime_now` - libraries/datetime/datetime.ijr
-- `datetime_now_tz` - libraries/datetime/datetime.ijr
-- `datetime_parse_tz` - libraries/datetime/datetime.ijr
-- `datetime_read_int` - libraries/datetime/datetime.ijr
-- `datetime_scan` - libraries/datetime/datetime.ijr
-- `datetime_time` - libraries/datetime/datetime.ijr
-- `datetime_today` - libraries/datetime/datetime.ijr
-- `datetime_two` - libraries/datetime/datetime.ijr
-- `datetime_utcnow` - libraries/datetime/datetime.ijr
-- `datetime_weekday_abbr` - libraries/datetime/datetime.ijr
-- `datetime_weekday_names` - libraries/datetime/datetime.ijr
-- `day_abbr` - libraries/calendar/calendar.ijr
-- `day_name` - libraries/calendar/calendar.ijr
-- `dbl` - libraries/functools/functools_test.ijr
 - `Decimal` - libraries/decimal/decimal.ijr
-- `decimal_abs` - libraries/decimal/decimal.ijr
-- `decimal_atanh` - libraries/decimal/decimal.ijr
-- `decimal_digit_count` - libraries/decimal/decimal.ijr
-- `decimal_exp` - libraries/decimal/decimal.ijr
-- `decimal_int` - libraries/decimal/decimal.ijr
-- `decimal_is_digit` - libraries/decimal/decimal.ijr
-- `decimal_ln` - libraries/decimal/decimal.ijr
-- `decimal_ln_m` - libraries/decimal/decimal.ijr
-- `decimal_log10` - libraries/decimal/decimal.ijr
-- `decimal_parse` - libraries/decimal/decimal.ijr
-- `decimal_reduce10` - libraries/decimal/decimal.ijr
-- `decimal_round_ceiling` - libraries/decimal/decimal.ijr
-- `decimal_round_default` - libraries/decimal/decimal.ijr
-- `decimal_round_down` - libraries/decimal/decimal.ijr
-- `decimal_round_floor` - libraries/decimal/decimal.ijr
-- `decimal_round_half_down` - libraries/decimal/decimal.ijr
-- `decimal_round_half_even` - libraries/decimal/decimal.ijr
-- `decimal_round_half_up` - libraries/decimal/decimal.ijr
-- `decimal_round_name` - libraries/decimal/decimal.ijr
-- `decimal_round_up` - libraries/decimal/decimal.ijr
-- `decimal_sqrt` - libraries/decimal/decimal.ijr
-- `decimal_sum` - libraries/decimal/decimal.ijr
-- `decimal_ten_pow` - libraries/decimal/decimal.ijr
-- `decimal_work` - libraries/decimal/decimal.ijr
-- `decimal_zero` - libraries/decimal/decimal.ijr
-- `decl_features` - tests/brute/brute.ijr
-- `_decode` - libraries/base64/base64.ijr
-- `dedent` - libraries/textwrap/textwrap.ijr
 - `DefaultDest` - src/jip/jip.ijr
 - `DefinesMain` - notebook/lib.ijr
 - `Demo` - libraries/web/web_app.ijr
 - `Derived` - tests/interp/classes.ijr
-- `describe` - tests/compile_fail/where_unsatisfied.ijr, tests/grammar/generic_where.ijr, tests/interp/generic_where.ijr, tests/interp/slicing.ijr
+- `DevInfo` - sdk/amd_probe.ijr
 - `Device` - sdk/sdk.ijr
 - `Device64` - sdk/sdk.ijr
-- `DevInfo` - sdk/amd_probe.ijr
 - `Dict` - libraries/dict/dict.ijr
-- `dict_from` - libraries/dict/dict.ijr
-- `difflib_context_diff` - libraries/difflib/difflib.ijr
-- `difflib_flatten` - libraries/difflib/difflib.ijr
-- `difflib_format_range_context` - libraries/difflib/difflib.ijr
-- `difflib_get_close_matches` - libraries/difflib/difflib.ijr
-- `difflib_get_grouped_opcodes` - libraries/difflib/difflib.ijr
 - `DifflibIntMap` - libraries/difflib/difflib.ijr
-- `difflib_joinlines` - libraries/difflib/difflib.ijr
 - `DifflibLine` - libraries/difflib/difflib.ijr
-- `difflib_ndiff` - libraries/difflib/difflib.ijr
 - `DifflibOp` - libraries/difflib/difflib.ijr
-- `difflib_restore` - libraries/difflib/difflib.ijr
 - `DifflibSeqMatcher` - libraries/difflib/difflib.ijr
-- `difflib_splitlines` - libraries/difflib/difflib.ijr
-- `difflib_unified_diff` - libraries/difflib/difflib.ijr
-- `divmod` - tests/brute/brute.ijr
 - `Dog` - tests/brute/brute.ijr, tests/grammar/generic_where.ijr, tests/interp/generic_where.ijr
 - `DomElement` - libraries/xml/xml.ijr
 - `DomException` - libraries/xml/xml.ijr
@@ -2786,210 +3152,52 @@ and example declares one. Names appear once per declaring file.
 - `Doubler` - tests/interp/classes.ijr
 - `Drawable` - tests/grammar/generic_where.ijr, tests/interp/generic_where.ijr
 - `Dtest` - libraries/doctest/doctest.ijr
-- `dtest_apply_blankline` - libraries/doctest/doctest.ijr
 - `DtestChecker` - libraries/doctest/doctest.ijr
-- `dtest_comment_line` - libraries/doctest/doctest.ijr
-- `dtest_ellipsis_match` - libraries/doctest/doctest.ijr
-- `dtest_ends_with` - libraries/doctest/doctest.ijr
 - `DtestExample` - libraries/doctest/doctest.ijr
-- `dtest_expandtabs` - libraries/doctest/doctest.ijr
-- `dtest_find_range` - libraries/doctest/doctest.ijr
-- `dtest_flag_by_name` - libraries/doctest/doctest.ijr
-- `dtest_flag_name` - libraries/doctest/doctest.ijr
-- `dtest_hex` - libraries/doctest/doctest.ijr
-- `dtest_is_blank` - libraries/doctest/doctest.ijr
-- `dtest_is_blank_or_comment` - libraries/doctest/doctest.ijr
-- `dtest_join_range` - libraries/doctest/doctest.ijr
-- `dtest_join_ws` - libraries/doctest/doctest.ijr
-- `dtest_leading_spaces` - libraries/doctest/doctest.ijr
-- `dtest_make_example` - libraries/doctest/doctest.ijr
-- `dtest_min_indent` - libraries/doctest/doctest.ijr
 - `DtestOpt` - libraries/doctest/doctest.ijr
 - `DtestParser` - libraries/doctest/doctest.ijr
 - `DtestPiece` - libraries/doctest/doctest.ijr
-- `dtest_repeat` - libraries/doctest/doctest.ijr
-- `dtest_script_from_examples` - libraries/doctest/doctest.ijr
-- `dtest_split_lines` - libraries/doctest/doctest.ijr
-- `dtest_split_str` - libraries/doctest/doctest.ijr
-- `dtest_split_ws` - libraries/doctest/doctest.ijr
-- `dtest_starts_with` - libraries/doctest/doctest.ijr
-- `dtest_strip_blank_spaces` - libraries/doctest/doctest.ijr
-- `dtest_strip_exception_details` - libraries/doctest/doctest.ijr
-- `dtest_strip_indent` - libraries/doctest/doctest.ijr
-- `dtest_to_ascii` - libraries/doctest/doctest.ijr
-- `dtest_trim_right` - libraries/doctest/doctest.ijr
 - `Duck` - tests/brute/brute.ijr
-- `dyn_features` - tests/brute/brute.ijr
-- `early` - tests/interp/else_value.ijr
 - `EchoListen` - libraries/web/web_test.ijr
 - `EchoServe` - libraries/web/web_test.ijr
-- `elseif_features` - tests/brute/brute.ijr
-- `email_addresses` - libraries/email/email.ijr
-- `email_formataddr` - libraries/email/email.ijr
-- `email_getaddresses` - libraries/email/email.ijr
-- `email_header_items` - libraries/email/email.ijr
-- `email_header_value` - libraries/email/email.ijr
-- `email_lower` - libraries/email/email.ijr
-- `email_parseaddr` - libraries/email/email.ijr
-- `email_parse_header` - libraries/email/email.ijr
-- `email_quote` - libraries/email/email.ijr
-- `email_split_lines` - libraries/email/email.ijr
-- `email_split_list` - libraries/email/email.ijr
-- `email_strip` - libraries/email/email.ijr
-- `email_unfold` - libraries/email/email.ijr
-- `email_unquote` - libraries/email/email.ijr
 - `EmitDispatch` - sdk/amd_dispatch.ijr, sdk/amd_gpu.ijr, sdk/amd_vecadd.ijr
 - `EmitSetSh` - sdk/amd_dispatch.ijr, sdk/amd_gpu.ijr, sdk/amd_vecadd.ijr
-- `empty_list` - tests/grammar/arrow_member.ijr
-- `_encode` - libraries/base64/base64.ijr
-- `ends_with` - libraries/str/str.ijr
 - `EndsWith` - src/jip/jip.ijr
 - `Enum` - libraries/enum/enum.ijr
 - `EnumSet` - libraries/enum/enum.ijr
 - `Environ` - libraries/wsgiref/wsgiref.ijr
-- `errno_describe` - libraries/errno/errno.ijr
-- `errno_e2big` - libraries/errno/errno.ijr
-- `errno_eacces` - libraries/errno/errno.ijr
-- `errno_eaddrinuse` - libraries/errno/errno.ijr
-- `errno_eaddrnotavail` - libraries/errno/errno.ijr
-- `errno_eagain` - libraries/errno/errno.ijr
-- `errno_ebadf` - libraries/errno/errno.ijr
-- `errno_ebusy` - libraries/errno/errno.ijr
-- `errno_echild` - libraries/errno/errno.ijr
-- `errno_econnrefused` - libraries/errno/errno.ijr
-- `errno_edom` - libraries/errno/errno.ijr
-- `errno_eexist` - libraries/errno/errno.ijr
-- `errno_efault` - libraries/errno/errno.ijr
-- `errno_efbig` - libraries/errno/errno.ijr
-- `errno_eintr` - libraries/errno/errno.ijr
-- `errno_einval` - libraries/errno/errno.ijr
-- `errno_eio` - libraries/errno/errno.ijr
-- `errno_eisdir` - libraries/errno/errno.ijr
-- `errno_eloop` - libraries/errno/errno.ijr
-- `errno_emfile` - libraries/errno/errno.ijr
-- `errno_enametoolong` - libraries/errno/errno.ijr
-- `errno_enfile` - libraries/errno/errno.ijr
-- `errno_enodev` - libraries/errno/errno.ijr
-- `errno_enoent` - libraries/errno/errno.ijr
-- `errno_enoexec` - libraries/errno/errno.ijr
-- `errno_enomem` - libraries/errno/errno.ijr
-- `errno_enospc` - libraries/errno/errno.ijr
-- `errno_enosys` - libraries/errno/errno.ijr
-- `errno_enotdir` - libraries/errno/errno.ijr
-- `errno_enotempty` - libraries/errno/errno.ijr
-- `errno_enotty` - libraries/errno/errno.ijr
-- `errno_enxio` - libraries/errno/errno.ijr
-- `errno_eperm` - libraries/errno/errno.ijr
-- `errno_epipe` - libraries/errno/errno.ijr
-- `errno_erange` - libraries/errno/errno.ijr
-- `errno_erofs` - libraries/errno/errno.ijr
-- `errno_espipe` - libraries/errno/errno.ijr
-- `errno_esrch` - libraries/errno/errno.ijr
-- `errno_etimedout` - libraries/errno/errno.ijr
-- `errno_ewouldblock` - libraries/errno/errno.ijr
-- `errno_exdev` - libraries/errno/errno.ijr
-- `errno_name` - libraries/errno/errno.ijr
-- `errno_str` - libraries/errno/errno.ijr
 - `Error` - src/jip/jip.ijr
-- `escape` - libraries/html/html.ijr
 - `Exec` - teacher/lib.ijr
 - `Exists` - installer/core.ijr, notebook/kernel.ijr, src/jip/jip.ijr, teacher/lib.ijr
-- `exp64` - tests/grammar/kernel.ijr
-- `expr_features` - tests/brute/brute.ijr
-- `f` - tests/grammar/arrow_member.ijr
-- `fadd` - libraries/fractions/fractions.ijr
 - `Fail` - notebook/notebook_test.ijr, sdk/amd_gpu.ijr, tests/e2e/main.ijr
-- `fcmp` - libraries/fractions/fractions.ijr
-- `fdiv` - libraries/fractions/fractions.ijr
 - `Fence` - sdk/memory.ijr
 - `Fetch` - src/jip/jip.ijr
-- `fib` - tests/interp/basics.ijr
 - `FieldAlign` - tests/grammar/layout.ijr
 - `FifoQueue` - libraries/queue/queue.ijr
 - `File` - tests/e2e/raii.ijr
-- `fill` - libraries/textwrap/textwrap.ijr
 - `FillFloats` - sdk/amd_userptr_bench.ijr
-- `filter_str` - libraries/fnmatch/fnmatch.ijr
-- `first_len` - tests/grammar/c_types.ijr
 - `Fixed` - tests/brute/brute.ijr
 - `Flags` - tests/grammar/layout.ijr
-- `floor` - tests/grammar/kernel.ijr
-- `floor64` - tests/grammar/kernel.ijr
 - `Flyer` - tests/brute/brute.ijr
-- `fmul` - libraries/fractions/fractions.ijr
-- `fnmatch` - libraries/fnmatch/fnmatch.ijr
-- `foreach_features` - tests/brute/brute.ijr
 - `Formatter` - libraries/logging/logging.ijr
 - `FromSdk` - torch/torch.ijr
-- `fsub` - libraries/fractions/fractions.ijr
-- `ft_all_int` - libraries/functools/functools.ijr
-- `ft_any_int` - libraries/functools/functools.ijr
 - `FtCache` - libraries/functools/functools.ijr
-- `ft_filter_int` - libraries/functools/functools.ijr
-- `ft_filter_str` - libraries/functools/functools.ijr
 - `FtLru` - libraries/functools/functools.ijr
-- `ft_map_int` - libraries/functools/functools.ijr
-- `ft_map_str` - libraries/functools/functools.ijr
-- `ft_max_int` - libraries/functools/functools.ijr
-- `ft_min_int` - libraries/functools/functools.ijr
-- `ft_reduce` - libraries/functools/functools.ijr
-- `ft_reduce_init` - libraries/functools/functools.ijr
-- `ft_sorted_cmp` - libraries/functools/functools.ijr
-- `ft_sorted_key` - libraries/functools/functools.ijr
 - `Fuzz` - libraries/web/web_fuzz.ijr
 - `FuzzHome` - libraries/web/web_fuzz.ijr
-- `fz_check_chunked` - libraries/web/web_fuzz.ijr
-- `fz_check_h2` - libraries/web/web_fuzz.ijr
-- `fz_check_hpack` - libraries/web/web_fuzz.ijr
-- `fz_check_multipart` - libraries/web/web_fuzz.ijr
-- `fz_check_request` - libraries/web/web_fuzz.ijr
-- `fz_check_ws` - libraries/web/web_fuzz.ijr
-- `fz_fail` - libraries/web/web_fuzz.ijr
-- `fz_h2_conn` - libraries/web/web_fuzz.ijr
-- `fz_hex` - libraries/web/web_fuzz.ijr
-- `fz_mutate` - libraries/web/web_fuzz.ijr
-- `fz_next` - libraries/web/web_fuzz.ijr
-- `fz_pair` - libraries/web/web_fuzz.ijr
-- `fz_range` - libraries/web/web_fuzz.ijr
-- `fz_read_request` - libraries/web/web_fuzz.ijr
-- `fz_repeat` - libraries/web/web_fuzz.ijr
-- `fz_run` - libraries/web/web_fuzz.ijr
-- `fz_seed` - libraries/web/web_fuzz.ijr
-- `fz_ws_conn` - libraries/web/web_fuzz.ijr
-- `g` - tests/sema/free_self.ijr
 - `G` - tests/e2e/await_suspend.ijr
 - `Game` - examples/snake.ijr
-- `_gcd` - libraries/fractions/fractions.ijr
-- `gcd` - libraries/math/math.ijr
-- `gcd_all` - libraries/math/math.ijr
 - `GemClose` - sdk/amd_gpu.ijr
 - `GemCreate` - sdk/amd_dispatch.ijr, sdk/amd_gpu.ijr, sdk/amd_vecadd.ijr
 - `GemUserptr` - sdk/amd_gpu.ijr
 - `GemVa` - sdk/amd_dispatch.ijr, sdk/amd_gpu.ijr, sdk/amd_vecadd.ijr
-- `geometric_mean` - libraries/statistics/statistics.ijr
-- `getopt_get` - libraries/getopt/getopt.ijr
-- `getopt_has` - libraries/getopt/getopt.ijr
-- `getopt_long_spec` - libraries/getopt/getopt.ijr
 - `GetoptResult` - libraries/getopt/getopt.ijr
-- `getopt_short_takes_arg` - libraries/getopt/getopt.ijr
-- `getopt_value` - libraries/getopt/getopt.ijr
 - `Gettext` - libraries/gettext/gettext.ijr
-- `gettext_word` - libraries/gettext/gettext.ijr
-- `glob_escape` - libraries/glob/glob.ijr
-- `glob_filter` - libraries/glob/glob.ijr
-- `glob_has_magic` - libraries/glob/glob.ijr
-- `glob_ishidden` - libraries/glob/glob.ijr
-- `glob_isrecursive` - libraries/glob/glob.ijr
-- `glob_match` - libraries/glob/glob.ijr
-- `glob_parts` - libraries/glob/glob.ijr
-- `glob_seg` - libraries/glob/glob.ijr
-- `glob_seg_at` - libraries/glob/glob.ijr
-- `glob_split` - libraries/glob/glob.ijr
+- `GpuAVa` - sdk/amd_gpu.ijr
 - `GpuAbs64T` - sdk/amd_gpu.ijr
 - `GpuAbsT` - sdk/amd_gpu.ijr
 - `GpuAmax64T` - sdk/amd_gpu.ijr
 - `GpuAmaxT` - sdk/amd_gpu.ijr
-- `GpuAVa` - sdk/amd_gpu.ijr
 - `GpuBVa` - sdk/amd_gpu.ijr
 - `GpuCeil64T` - sdk/amd_gpu.ijr
 - `GpuCeilT` - sdk/amd_gpu.ijr
@@ -3051,13 +3259,9 @@ and example declares one. Names appear once per declaring file.
 - `GpuVecadd64T` - sdk/amd_gpu.ijr
 - `GpuVecaddT` - sdk/amd_gpu.ijr
 - `GradCheck` - torch/autograd_test.ijr
-- `graphlib_index` - libraries/graphlib/graphlib.ijr
 - `GraphlibTopo` - libraries/graphlib/graphlib.ijr
-- `greet` - tests/e2e/default_arg.ijr
 - `Greeter` - tests/e2e/overload.ijr
 - `GuardAdmin` - libraries/web/web_test.ijr
-- `guarded_await` - tests/interp/await_else.ijr
-- `guarded_call` - tests/interp/await_else.ijr
 - `H2Client` - libraries/web/web_test.ijr
 - `H2ConnectClient` - libraries/web/web_test.ijr
 - `H2ExpectClient` - libraries/web/web_test.ijr
@@ -3082,12 +3286,753 @@ and example declares one. Names appear once per declaring file.
 - `HandleHome` - libraries/web/web_test.ijr
 - `HandleIndex` - libraries/web/web_test.ijr
 - `HandlePing` - libraries/web/web_test.ijr
-- `Handler` - libraries/logging/logging.ijr
 - `HandleStyle` - libraries/web/web_test.ijr
 - `HandleTrailer` - libraries/web/web_test.ijr
 - `HandleUser` - libraries/web/web_test.ijr
-- `harmonic_mean` - libraries/statistics/statistics.ijr
+- `Handler` - libraries/logging/logging.ijr
 - `Has` - notebook/notebook_test.ijr, teacher/lib.ijr
+- `Have` - src/jip/jip.ijr
+- `Headers` - libraries/wsgiref/wsgiref.ijr
+- `HexBytes` - libraries/web/web_test.ijr
+- `HistoryEntry` - notebook/kernel.ijr
+- `Holder` - tests/compile_fail/await_field_init.ijr, tests/interp/classes.ijr, tests/interp/object_semantics.ijr
+- `Home` - libraries/web/web_app.ijr
+- `HpackContext` - libraries/web/web.ijr
+- `Http2Conn` - libraries/web/web.ijr
+- `Http2Frame` - libraries/web/web.ijr
+- `Http2Stream` - libraries/web/web.ijr
+- `HttpCookie` - libraries/http/http.ijr
+- `HttpGet` - libraries/web/web_test.ijr
+- `HttpRequest` - libraries/web/web.ijr
+- `HttpResponse` - libraries/web/web.ijr
+- `HttpsGet` - libraries/web/web_test.ijr
+- `HttpsGetCert` - libraries/web/web_test.ijr
+- `HugePages` - sdk/memory.ijr
+- `IbDwords` - sdk/amd_cs.ijr
+- `IbMap` - sdk/amd_dispatch.ijr, sdk/amd_gpu.ijr, sdk/amd_vecadd.ijr
+- `IjrCheck` - installer/core.ijr
+- `IjrInstall` - installer/core.ijr
+- `IjrRemove` - installer/core.ijr
+- `Info` - installer/core.ijr
+- `Init` - src/jip/jip.ijr
+- `Inner` - tests/interp/classes.ijr, tests/interp/object_semantics.ijr
+- `Install` - src/jip/jip.ijr
+- `Integral` - libraries/numbers/numbers.ijr
+- `InterpreterPath` - notebook/kernel.ijr
+- `IpV4Result` - libraries/ipaddress/ipaddress.ijr
+- `IpV6Result` - libraries/ipaddress/ipaddress.ijr
+- `IpynbCellAttachments` - notebook/ipynb.ijr
+- `IpynbCellBlocks` - notebook/ipynb.ijr
+- `IpynbCellExec` - notebook/ipynb.ijr
+- `IpynbCellKind` - notebook/ipynb.ijr
+- `IpynbCellSource` - notebook/ipynb.ijr
+- `IpynbFingerprint` - notebook/notebook_test.ijr
+- `IpynbMimeText` - notebook/ipynb.ijr
+- `IpynbSourceLines` - notebook/ipynb.ijr
+- `IpynbSourceText` - notebook/ipynb.ijr
+- `IsDir` - src/jip/jip.ijr
+- `IsF64Kind` - sdk/amd_gpu.ijr
+- `IsF64ReduceKind` - sdk/amd_gpu.ijr
+- `IsImageMime` - notebook/ipynb.ijr
+- `IsPageAligned` - sdk/amd_gpu.ijr
+- `IsWindows` - installer/core.ijr, notebook/kernel.ijr, src/jip/jip.ijr, teacher/lib.ijr
+- `ItGroup` - libraries/itertools/itertools.ijr
+- `Join` - installer/core.ijr
+- `JsonEscape` - libraries/web/web_app.ijr
+- `JsonParser` - libraries/json/json.ijr
+- `JsonResult` - libraries/json/json.ijr
+- `JsonRichMime` - notebook/ipynb.ijr
+- `JsonValue` - libraries/json/json.ijr
+- `Kennel` - tests/grammar/generic_where.ijr, tests/interp/generic_where.ijr
+- `Kernel` - notebook/kernel.ijr
+- `KernelFields` - notebook/kernel.ijr
+- `Keyword` - libraries/keyword/keyword.ijr
+- `KnownTextMime` - notebook/ipynb.ijr
+- `L` - teacher/lib.ijr, tests/e2e/await_suspend.ijr
+- `LdsRsrc2` - sdk/amd_gpu.ijr
+- `LibsRemote` - src/jip/jip.ijr
+- `LifoQueue` - libraries/queue/queue.ijr
+- `ListPkgs` - src/jip/jip.ijr
+- `Load` - libraries/web/web_load.ijr
+- `LoadClient` - libraries/web/web_load.ijr
+- `LoadConnect` - libraries/web/web_load.ijr
+- `LoadDb` - src/jip/jip.ijr
+- `LoadH2Tls` - libraries/web/web_load.ijr
+- `LoadHandler` - libraries/web/web_load.ijr
+- `LoadMakeCert` - libraries/web/web_load.ijr
+- `LoadNowMs` - libraries/web/web_load.ijr
+- `LoadReadResponse` - libraries/web/web_load.ijr
+- `LoadRegistry` - src/jip/jip.ijr
+- `LoadSslClose` - libraries/web/web_load.ijr
+- `LoadSslConnect` - libraries/web/web_load.ijr
+- `LoadWsEcho` - libraries/web/web_load.ijr
+- `LoadWsTls` - libraries/web/web_load.ijr
+- `LocaleConv` - libraries/locale/locale.ijr
+- `LocaleGroupResult` - libraries/locale/locale.ijr
+- `Lock` - sdk/memory.ijr
+- `Log` - installer/core.ijr
+- `LogRecord` - libraries/logging/logging.ijr
+- `LogRequest` - libraries/web/web_app.ijr
+- `Logger` - libraries/logging/logging.ijr
+- `Logging` - libraries/logging/logging.ijr
+- `MakeCert` - libraries/web/web_test.ijr
+- `MakeClientCerts` - libraries/web/web_test.ijr
+- `MakeDirs` - installer/core.ijr, src/jip/jip.ijr
+- `MakeImageBlock` - notebook/ipynb.ijr
+- `MakeSrc` - installer/core.ijr
+- `Math` - tests/e2e/vecmath.ijr, tests/module/stdlib/Math.ijr
+- `MemInfo` - sdk/amd_probe.ijr
+- `MemSpace` - sdk/memory.ijr
+- `MimeGuess` - libraries/mimetypes/mimetypes.ijr
+- `MimePayloadText` - notebook/ipynb.ijr
+- `MimeTypes` - libraries/mimetypes/mimetypes.ijr
+- `MultipartPart` - libraries/web/web.ijr
+- `NbAttachment` - notebook/ipynb.ijr
+- `NbBlock` - notebook/ipynb.ijr
+- `NbCell` - notebook/ipynb.ijr
+- `Near` - sdk/amd_gpu_test.ijr, sdk/amd_matmul_bench.ijr
+- `Need` - src/jip/jip.ijr
+- `Nested` - tests/grammar/member_order.ijr
+- `Net` - sdk/ai_1k.ijr
+- `Netrc` - libraries/netrc/netrc.ijr
+- `NetrcEntry` - libraries/netrc/netrc.ijr
+- `NetrcLexer` - libraries/netrc/netrc.ijr
+- `NoGpu` - sdk/sdk.ijr
+- `Node` - tests/interp/object_semantics.ijr
+- `NotFound` - tests/grammar/02_errors.ijr
+- `NowMs` - libraries/web/web_test.ijr
+- `NowNs` - sdk/amd_matmul_bench.ijr, sdk/amd_userptr_bench.ijr
+- `NullDev` - installer/core.ijr, notebook/kernel.ijr, src/jip/jip.ijr, teacher/lib.ijr
+- `Num` - tests/brute/brute.ijr, tests/interp/operators.ijr
+- `Number` - libraries/numbers/numbers.ijr
+- `NumberComplex` - libraries/numbers/numbers.ijr
+- `Numbers` - libraries/numbers/numbers.ijr
+- `OptAction` - libraries/optparse/optparse.ijr
+- `OptType` - libraries/optparse/optparse.ijr
+- `Option` - libraries/optparse/optparse.ijr
+- `OptionParser` - libraries/optparse/optparse.ijr
+- `OptionValues` - libraries/optparse/optparse.ijr
+- `Opts` - src/jip/jip.ijr
+- `Outer` - tests/interp/object_semantics.ijr
+- `P` - tests/grammar/compound_assign.ijr, tests/interp/compound_assign.ijr, tests/interp/ptr_arith.ijr
+- `PageAlloc` - sdk/memory.ijr
+- `PageFree` - sdk/memory.ijr
+- `PageSize` - sdk/memory.ijr
+- `ParseNotebookCells` - notebook/ipynb.ijr
+- `ParseResult` - libraries/optparse/optparse.ijr
+- `ParseSpec` - src/jip/jip.ijr
+- `Path` - libraries/pathlib/pathlib.ijr
+- `Pick` - installer/app.ijr
+- `PickleDis` - libraries/pickletools/pickletools.ijr
+- `PickleOp` - libraries/pickletools/pickletools.ijr
+- `PickleParser` - libraries/pickle/pickle.ijr
+- `PickleResult` - libraries/pickle/pickle.ijr
+- `PickleValue` - libraries/pickle/pickle.ijr
+- `Pkg` - src/jip/jip.ijr
+- `Pkt3` - sdk/amd_dispatch.ijr, sdk/amd_gpu.ijr, sdk/amd_vecadd.ijr
+- `Plain` - tests/interp/classes.ijr
+- `PlistParser` - libraries/plistlib/plistlib.ijr
+- `PlistResult` - libraries/plistlib/plistlib.ijr
+- `PlistTag` - libraries/plistlib/plistlib.ijr
+- `PlistValue` - libraries/plistlib/plistlib.ijr
+- `Point` - libraries/copy/copy_test.ijr, tests/grammar/fields.ijr, tests/grammar/typename.ijr, tests/runtime_abi/main.ijr
+- `PosixPath` - libraries/posixpath/posixpath.ijr
+- `PosixPathPair` - libraries/posixpath/posixpath.ijr
+- `PosixPathSplitRoot` - libraries/posixpath/posixpath.ijr
+- `Prefetch` - sdk/memory.ijr
+- `PrettyPrinter` - libraries/pprint/pprint.ijr
+- `PrintHelp` - libraries/web/web_app.ijr
+- `PriorityQueue` - libraries/queue/queue.ijr
+- `Pstats` - libraries/pstats/pstats.ijr
+- `PstatsCall` - libraries/pstats/pstats.ijr
+- `PstatsEntry` - libraries/pstats/pstats.ijr
+- `PstatsFuncKey` - libraries/pstats/pstats.ijr
+- `Pt` - tests/brute/brute.ijr
+- `PunyDecoded` - libraries/codecs/codecs.ijr
+- `PunySegregated` - libraries/codecs/codecs.ijr
+- `PushImageBlock` - notebook/ipynb.ijr
+- `PushRichBlock` - notebook/ipynb.ijr
+- `PushTextBlock` - notebook/ipynb.ijr
+- `Q` - installer/core.ijr, notebook/kernel.ijr, src/jip/jip.ijr, teacher/lib.ijr
+- `Queue` - libraries/collections/collections.ijr
+- `Rational` - libraries/numbers/numbers.ijr
+- `Re` - libraries/re/re.ijr
+- `ReInst` - libraries/re/re.ijr
+- `ReMatch` - libraries/re/re.ijr
+- `ReNode` - libraries/re/re.ijr
+- `ReOp` - libraries/re/re.ijr
+- `ReParser` - libraries/re/re.ijr
+- `ReState` - libraries/re/re.ijr
+- `ReVm` - libraries/re/re.ijr
+- `ReadAll` - libraries/web/web_test.ijr, notebook/kernel.ijr, src/jip/jip.ijr, teacher/lib.ijr
+- `ReadFile` - libraries/web/web_app.ijr, libraries/web/web_test.ijr
+- `ReadLine` - installer/core.ijr, notebook/lib.ijr
+- `ReadLock` - src/jip/jip.ijr
+- `ReadN` - libraries/web/web_test.ijr
+- `ReadProgress` - installer/app.ijr
+- `ReadResponse` - libraries/web/web_test.ijr
+- `ReadSource` - src/jip/jip.ijr
+- `Real` - libraries/numbers/numbers.ijr
+- `RefInts` - tests/interp/operator_index_write.ijr
+- `Regex` - libraries/re/re.ijr
+- `RemovePkg` - src/jip/jip.ijr
+- `Repeat` - libraries/web/web_test.ijr
+- `Repr` - libraries/reprlib/reprlib.ijr
+- `Res` - tests/brute/brute.ijr
+- `ResetLog` - installer/core.ijr
+- `Rng` - libraries/random/random.ijr
+- `Rock` - tests/compile_fail/where_class_unsatisfied.ijr, tests/compile_fail/where_unsatisfied.ijr
+- `RoundTrip` - sdk/amd_memspace.ijr
+- `Route` - libraries/web/web.ijr
+- `Router` - libraries/web/web.ijr
+- `Run` - installer/core.ijr, src/jip/jip.ijr
+- `RunInstall` - installer/app.ijr
+- `RunTo` - notebook/lib.ijr, teacher/lib.ijr
+- `RunWithProgress` - installer/app.ijr
+- `S` - tests/grammar/arrow_member.ijr
+- `SchedEvent` - libraries/sched/sched.ijr
+- `Scheduler` - libraries/sched/sched.ijr
+- `SdkError` - sdk/sdk.ijr
+- `SdkRecommendation` - teacher/lib.ijr
+- `Search` - src/jip/jip.ijr
+- `Sep` - installer/core.ijr
+- `ServeStatic` - libraries/web/web_app.ijr
+- `Server` - libraries/web/web.ijr
+- `Session` - libraries/web/web.ijr
+- `Shape` - tests/compile_fail/where_class_unsatisfied.ijr, tests/grammar/member_order.ijr, tests/interp/slicing.ijr
+- `Shared` - tests/grammar/thread.ijr
+- `Show` - sdk/gpu_regs.ijr
+- `ShutilArchiveFormat` - libraries/shutil/shutil.ijr
+- `ShutilFormats` - libraries/shutil/shutil.ijr
+- `ShutilResult` - libraries/shutil/shutil.ijr
+- `ShutilUnpackFormat` - libraries/shutil/shutil.ijr
+- `Simd64Abs` - sdk/sdk.ijr
+- `Simd64Binary` - sdk/sdk.ijr
+- `Simd64Div` - sdk/sdk.ijr
+- `Simd64Dot` - sdk/sdk.ijr
+- `Simd64Exp` - sdk/sdk.ijr
+- `Simd64Log` - sdk/sdk.ijr
+- `Simd64Matmul` - sdk/sdk.ijr
+- `Simd64Max` - sdk/sdk.ijr
+- `Simd64Min` - sdk/sdk.ijr
+- `Simd64Mul` - sdk/sdk.ijr
+- `Simd64Neg` - sdk/sdk.ijr
+- `Simd64Relu` - sdk/sdk.ijr
+- `Simd64Scale` - sdk/sdk.ijr
+- `Simd64Softmax` - sdk/sdk.ijr
+- `Simd64Sqrt` - sdk/sdk.ijr
+- `Simd64Sub` - sdk/sdk.ijr
+- `Simd64Sum` - sdk/sdk.ijr
+- `Simd64Unary` - sdk/sdk.ijr
+- `Simd64Vecadd` - sdk/sdk.ijr
+- `SimdDot` - sdk/sdk.ijr
+- `SimdMatmul` - sdk/sdk.ijr
+- `SimdRelu` - sdk/sdk.ijr
+- `SimdScale` - sdk/sdk.ijr
+- `SimdSum` - sdk/sdk.ijr
+- `SimdVecadd` - sdk/sdk.ijr
+- `SimpleCookie` - libraries/http/http.ijr
+- `SimpleNamespace` - libraries/types/types.ijr
+- `Sized` - tests/interp/classes.ijr
+- `Spec` - src/jip/jip.ijr
+- `SplitSpace` - notebook/ipynb.ijr
+- `SplitWords` - src/jip/jip.ijr
+- `Sqrt64` - sdk/amd_gpu_test.ijr
+- `Square` - tests/interp/slicing.ijr
+- `Sre` - libraries/sre/sre.ijr
+- `SreError` - libraries/sre/sre.ijr
+- `SreNode` - libraries/sre/sre.ijr
+- `SreParser` - libraries/sre/sre.ijr
+- `SrePattern` - libraries/sre/sre.ijr
+- `Stack` - libraries/collections/collections.ijr
+- `StartsWith` - src/jip/jip.ijr
+- `StaticFile` - libraries/web/web_app.ijr
+- `StatusText` - installer/app.ijr
+- `Step` - installer/core.ijr
+- `Store` - tests/grammar/section.ijr
+- `StringConst` - libraries/string/string.ijr
+- `StripAnsi` - notebook/ansi.ijr
+- `Style` - installer/app.ijr
+- `Swimmer` - tests/brute/brute.ijr
+- `TAbsVal` - torch/autograd_test.ijr
+- `TAdam` - torch/optim.ijr
+- `TAddEl` - torch/torch.ijr
+- `TCrossEntropy` - torch/nn.ijr
+- `TDivEl` - torch/torch.ijr
+- `TDot` - torch/torch.ijr
+- `TFillOf` - torch/torch.ijr
+- `TFromData` - torch/torch.ijr
+- `TFull` - torch/torch.ijr
+- `TGadd` - torch/torch.ijr
+- `TGrad` - torch/torch.ijr
+- `TGraph` - torch/torch.ijr
+- `TLeaf` - torch/torch.ijr
+- `TLinear` - torch/nn.ijr
+- `TLog` - torch/torch.ijr
+- `TMLP` - torch/nn.ijr
+- `TMatmul` - torch/torch.ijr
+- `TMm` - torch/torch.ijr
+- `TMse` - torch/nn.ijr
+- `TMulEl` - torch/torch.ijr
+- `TNegEl` - torch/torch.ijr
+- `TNode` - torch/torch.ijr
+- `TOnes` - torch/torch.ijr
+- `TPow` - torch/optim.ijr
+- `TProp` - torch/torch.ijr
+- `TRand` - torch/torch.ijr
+- `TRelu` - torch/torch.ijr
+- `TReset` - torch/torch.ijr
+- `TSgd` - torch/optim.ijr
+- `TSoftmax` - torch/torch.ijr
+- `TSqrt` - torch/optim.ijr
+- `TSubEl` - torch/torch.ijr
+- `TSum` - torch/torch.ijr
+- `TTensor` - torch/torch.ijr
+- `TTrans` - torch/torch.ijr
+- `TZeros` - torch/torch.ijr
+- `TabnannyNag` - libraries/tabnanny/tabnanny.ijr
+- `TabnannyToken` - libraries/tabnanny/tabnanny.ijr
+- `TabnannyWhitespace` - libraries/tabnanny/tabnanny.ijr
+- `TabnannyWitness` - libraries/tabnanny/tabnanny.ijr
+- `TarEntry` - libraries/tarfile/tarfile.ijr
+- `TarInfo` - libraries/tarfile/tarfile.ijr
+- `Temp` - tests/interp/classes.ijr
+- `TempDir` - notebook/kernel.ijr, teacher/lib.ijr
+- `TempFile` - src/jip/jip.ijr
+- `Template` - libraries/string/string.ijr
+- `TemplateContext` - libraries/web/web.ijr
+- `TemplatelibConvertResult` - libraries/templatelib/templatelib.ijr
+- `TemplatelibInterpolation` - libraries/templatelib/templatelib.ijr
+- `TemplatelibPart` - libraries/templatelib/templatelib.ijr
+- `TemplatelibTemplate` - libraries/templatelib/templatelib.ijr
+- `Tensor` - sdk/sdk.ijr
+- `Tensor64` - sdk/sdk.ijr
+- `TestCase` - libraries/unittest/unittest.ijr
+- `TestModule` - tests/module/imports.ijr
+- `Time` - libraries/datetime/datetime.ijr
+- `Timedelta` - libraries/datetime/datetime.ijr
+- `Timezone` - libraries/datetime/datetime.ijr
+- `ToArr` - sdk/amd_gpu_test.ijr
+- `ToArr64` - sdk/amd_gpu_test.ijr
+- `ToSdk` - torch/torch.ijr
+- `TokenInfo` - libraries/tokenize/tokenize.ijr
+- `Tokenizer` - libraries/tokenize/tokenize.ijr
+- `TomlDoc` - libraries/tomllib/tomllib.ijr
+- `TomlEntry` - libraries/tomllib/tomllib.ijr
+- `TomlParser` - libraries/tomllib/tomllib.ijr
+- `TopoVisit` - torch/torch.ijr
+- `TorchError` - torch/torch.ijr
+- `TraceFrame` - libraries/traceback/traceback.ijr
+- `TraceSummary` - libraries/traceback/traceback.ijr
+- `TrainXor` - torch/nn_test.ijr
+- `TrimSpace` - notebook/ipynb.ijr
+- `TypeRef` - libraries/typing/typing.ijr
+- `UHolder` - tests/brute/brute.ijr
+- `UUID` - libraries/uuid/uuid.ijr
+- `Unlock` - sdk/memory.ijr
+- `UrlName` - src/jip/jip.ijr
+- `UrlParts` - libraries/urllib/urllib.ijr
+- `Usage` - src/jip/jip.ijr
+- `UserptrMap` - sdk/amd_gpu.ijr
+- `UserptrUnmap` - sdk/amd_gpu.ijr
+- `Vec` - tests/grammar/operator_overload.ijr
+- `Vec3` - tests/e2e/const.ijr, tests/e2e/operator.ijr
+- `VersionDir` - installer/core.ijr
+- `WSGIRequest` - libraries/wsgiref/wsgiref.ijr
+- `WSGIResponse` - libraries/wsgiref/wsgiref.ijr
+- `WSGIServer` - libraries/wsgiref/wsgiref.ijr
+- `WarningMessage` - libraries/warnings/warnings.ijr
+- `Warnings` - libraries/warnings/warnings.ijr
+- `Wave` - libraries/wave/wave.ijr
+- `WebSocket` - libraries/web/web.ijr
+- `WebSocketFrame` - libraries/web/web.ijr
+- `WriteAll` - notebook/kernel.ijr, src/jip/jip.ijr, teacher/lib.ijr
+- `WriteEnv` - installer/core.ijr
+- `WriteFile` - libraries/web/web_test.ijr
+- `WriteLock` - src/jip/jip.ijr
+- `WriteVer` - installer/core.ijr
+- `WsEcho` - libraries/web/web_app.ijr, libraries/web/web_test.ijr
+- `WsRoute` - libraries/web/web.ijr
+- `XmlNamespaces` - libraries/xml/xml.ijr
+- `XmlNode` - libraries/xml/xml.ijr
+- `XmlStep` - libraries/xml/xml.ijr
+- `XmlTree` - libraries/xml/xml.ijr
+- `Zero` - sdk/memory.ijr
+- `ZipEntry` - libraries/zipfile/zipfile.ijr
+- `ZipInfo` - libraries/zipfile/zipfile.ijr
+- `_byte` - libraries/base64/base64.ijr
+- `_clamp01` - libraries/colorsys/colorsys.ijr
+- `_decode` - libraries/base64/base64.ijr
+- `_encode` - libraries/base64/base64.ijr
+- `_gcd` - libraries/fractions/fractions.ijr
+- `_index` - libraries/base64/base64.ijr
+- `_it_comb` - libraries/itertools/itertools.ijr
+- `_it_comb_rep` - libraries/itertools/itertools.ijr
+- `_it_perm` - libraries/itertools/itertools.ijr
+- `_match` - libraries/fnmatch/fnmatch.ijr
+- `_sift_down` - libraries/heapq/heapq.ijr
+- `_sift_up` - libraries/heapq/heapq.ijr
+- `_split_lines` - libraries/textwrap/textwrap.ijr
+- `_v` - libraries/colorsys/colorsys.ijr
+- `a` - tests/e2e/await_suspend.ijr
+- `abs` - tests/grammar/kernel.ijr
+- `abs64` - tests/grammar/kernel.ijr
+- `absf` - libraries/math/math.ijr
+- `absi` - libraries/math/math.ijr
+- `add` - libraries/functools/functools_test.ijr, tests/module/mathlib.ijr
+- `alphabet` - libraries/base64/base64.ijr
+- `ann_features` - tests/brute/brute.ijr
+- `argparse_append` - libraries/argparse/argparse.ijr
+- `argparse_choice` - libraries/argparse/argparse.ijr
+- `argparse_count` - libraries/argparse/argparse.ijr
+- `argparse_dest` - libraries/argparse/argparse.ijr
+- `argparse_flag` - libraries/argparse/argparse.ijr
+- `argparse_has_choice` - libraries/argparse/argparse.ijr
+- `argparse_int` - libraries/argparse/argparse.ijr
+- `argparse_positional` - libraries/argparse/argparse.ijr
+- `argparse_store` - libraries/argparse/argparse.ijr
+- `arms` - tests/interp/else_value.ijr
+- `b` - tests/e2e/await_suspend.ijr
+- `b64decode` - libraries/base64/base64.ijr
+- `b64encode` - libraries/base64/base64.ijr
+- `base` - tests/interp/await_chain.ijr
+- `big_features` - tests/brute/brute.ijr
+- `binascii_a2b_base64` - libraries/binascii/binascii.ijr
+- `binascii_b2a_base64` - libraries/binascii/binascii.ijr
+- `binascii_b64char` - libraries/binascii/binascii.ijr
+- `binascii_b64val` - libraries/binascii/binascii.ijr
+- `binascii_crc32` - libraries/binascii/binascii.ijr
+- `binascii_crc_hqx` - libraries/binascii/binascii.ijr
+- `binascii_hex` - libraries/binascii/binascii.ijr
+- `binascii_hexlify` - libraries/binascii/binascii.ijr
+- `binascii_hexval` - libraries/binascii/binascii.ijr
+- `binascii_is_hex` - libraries/binascii/binascii.ijr
+- `binascii_unhexlify` - libraries/binascii/binascii.ijr
+- `bisect_left` - libraries/bisect/bisect.ijr
+- `bisect_right` - libraries/bisect/bisect.ijr
+- `bump` - tests/grammar/compound_assign.ijr, tests/grammar/generic_where.ijr, tests/interp/compound_assign.ijr, tests/interp/generic_where.ijr, tests/interp/refs.ijr
+- `by_len` - libraries/functools/functools_test.ijr
+- `byte_at` - tests/grammar/c_types.ijr
+- `calendar_center` - libraries/calendar/calendar.ijr
+- `calendar_formatday` - libraries/calendar/calendar.ijr
+- `calendar_formatmonth` - libraries/calendar/calendar.ijr
+- `calendar_formatweek` - libraries/calendar/calendar.ijr
+- `calendar_formatweekheader` - libraries/calendar/calendar.ijr
+- `calendar_monthcalendar` - libraries/calendar/calendar.ijr
+- `calendar_pad_left` - libraries/calendar/calendar.ijr
+- `calendar_prmonth` - libraries/calendar/calendar.ijr
+- `calendar_repeat` - libraries/calendar/calendar.ijr
+- `calendar_rstrip` - libraries/calendar/calendar.ijr
+- `capwords` - libraries/string/string.ijr
+- `ceil` - tests/grammar/kernel.ijr
+- `ceil64` - tests/grammar/kernel.ijr
+- `center` - libraries/textwrap/textwrap.ijr
+- `cfg_indent` - libraries/configparser/configparser.ijr
+- `cfg_strip` - libraries/configparser/configparser.ijr
+- `ch` - libraries/hmac/hmac_test.ijr, libraries/json/json_test.ijr, libraries/plistlib/plistlib_test.ijr, libraries/quopri/quopri_test.ijr
+- `choice` - libraries/random/random.ijr
+- `clampi` - libraries/math/math.ijr
+- `classify` - tests/brute/brute.ijr
+- `cmath_abs` - libraries/cmath/cmath.ijr
+- `cmath_cos` - libraries/cmath/cmath.ijr
+- `cmath_cosh` - libraries/cmath/cmath.ijr
+- `cmath_exp` - libraries/cmath/cmath.ijr
+- `cmath_fmt` - libraries/cmath/cmath.ijr
+- `cmath_is_finite` - libraries/cmath/cmath.ijr
+- `cmath_isinf` - libraries/cmath/cmath.ijr
+- `cmath_isnan` - libraries/cmath/cmath.ijr
+- `cmath_log` - libraries/cmath/cmath.ijr
+- `cmath_log10` - libraries/cmath/cmath.ijr
+- `cmath_phase` - libraries/cmath/cmath.ijr
+- `cmath_polar` - libraries/cmath/cmath.ijr
+- `cmath_rect` - libraries/cmath/cmath.ijr
+- `cmath_sin` - libraries/cmath/cmath.ijr
+- `cmath_sinh` - libraries/cmath/cmath.ijr
+- `cmath_sqrt` - libraries/cmath/cmath.ijr
+- `cmath_tan` - libraries/cmath/cmath.ijr
+- `cmd_split` - libraries/cmd/cmd.ijr
+- `cmd_strip` - libraries/cmd/cmd.ijr
+- `cmp_len` - libraries/functools/functools_test.ijr
+- `codecs_BOM_UTF16_BE` - libraries/codecs/codecs.ijr
+- `codecs_BOM_UTF16_LE` - libraries/codecs/codecs.ijr
+- `codecs_BOM_UTF32_BE` - libraries/codecs/codecs.ijr
+- `codecs_BOM_UTF32_LE` - libraries/codecs/codecs.ijr
+- `codecs_BOM_UTF8` - libraries/codecs/codecs.ijr
+- `codecs_alias` - libraries/codecs/codecs.ijr
+- `codecs_bytes` - libraries/codecs/codecs.ijr
+- `codecs_codepoints_utf8` - libraries/codecs/codecs.ijr
+- `codecs_decode` - libraries/codecs/codecs.ijr
+- `codecs_detect_bom` - libraries/codecs/codecs.ijr
+- `codecs_encode` - libraries/codecs/codecs.ijr
+- `codecs_err` - libraries/codecs/codecs.ijr
+- `codecs_hex_decode` - libraries/codecs/codecs.ijr
+- `codecs_hex_encode` - libraries/codecs/codecs.ijr
+- `codecs_hexval` - libraries/codecs/codecs.ijr
+- `codecs_is_known` - libraries/codecs/codecs.ijr
+- `codecs_isalnum` - libraries/codecs/codecs.ijr
+- `codecs_isascii` - libraries/codecs/codecs.ijr
+- `codecs_lookup` - libraries/codecs/codecs.ijr
+- `codecs_lower` - libraries/codecs/codecs.ijr
+- `codecs_normalize_encoding` - libraries/codecs/codecs.ijr
+- `codecs_ok` - libraries/codecs/codecs.ijr
+- `codecs_punycode_decode` - libraries/codecs/codecs.ijr
+- `codecs_punycode_encode` - libraries/codecs/codecs.ijr
+- `codecs_rot13` - libraries/codecs/codecs.ijr
+- `codecs_starts` - libraries/codecs/codecs.ijr
+- `codecs_utf8_codepoints` - libraries/codecs/codecs.ijr
+- `codecs_utf8_seqlen` - libraries/codecs/codecs.ijr
+- `codecs_utf8_valid` - libraries/codecs/codecs.ijr
+- `collatz` - tests/brute/brute.ijr
+- `complex_make` - libraries/cmath/cmath.ijr
+- `contains` - libraries/collections/collections.ijr
+- `contextlib_nullcontext` - libraries/contextlib/contextlib.ijr
+- `contexts` - tests/interp/await_chain.ijr
+- `conv_features` - tests/brute/brute.ijr
+- `copy_array_float` - libraries/copy/copy.ijr
+- `copy_array_int` - libraries/copy/copy.ijr
+- `copy_array_str` - libraries/copy/copy.ijr
+- `copy_deep` - libraries/copy/copy.ijr
+- `copy_nested_int` - libraries/copy/copy.ijr
+- `copy_shallow` - libraries/copy/copy.ijr
+- `cos` - tests/grammar/kernel.ijr
+- `count_char` - libraries/str/str.ijr
+- `csv_contains` - libraries/csv/csv.ijr
+- `csv_join` - libraries/csv/csv.ijr
+- `csv_parse` - libraries/csv/csv.ijr
+- `csv_quote` - libraries/csv/csv.ijr
+- `ctx_id` - libraries/gettext/gettext_test.ijr
+- `datetime_byte` - libraries/datetime/datetime.ijr
+- `datetime_civil_from_days` - libraries/datetime/datetime.ijr
+- `datetime_days_from_civil` - libraries/datetime/datetime.ijr
+- `datetime_days_in_month` - libraries/datetime/datetime.ijr
+- `datetime_days_in_year` - libraries/datetime/datetime.ijr
+- `datetime_epoch` - libraries/datetime/datetime.ijr
+- `datetime_from_timestamp` - libraries/datetime/datetime.ijr
+- `datetime_from_timestamp_tz` - libraries/datetime/datetime.ijr
+- `datetime_int` - libraries/datetime/datetime.ijr
+- `datetime_is_leap` - libraries/datetime/datetime.ijr
+- `datetime_is_space` - libraries/datetime/datetime.ijr
+- `datetime_make` - libraries/datetime/datetime.ijr
+- `datetime_match_name` - libraries/datetime/datetime.ijr
+- `datetime_max` - libraries/datetime/datetime.ijr
+- `datetime_min` - libraries/datetime/datetime.ijr
+- `datetime_month_abbr` - libraries/datetime/datetime.ijr
+- `datetime_month_names` - libraries/datetime/datetime.ijr
+- `datetime_now` - libraries/datetime/datetime.ijr
+- `datetime_now_tz` - libraries/datetime/datetime.ijr
+- `datetime_parse_tz` - libraries/datetime/datetime.ijr
+- `datetime_read_int` - libraries/datetime/datetime.ijr
+- `datetime_scan` - libraries/datetime/datetime.ijr
+- `datetime_time` - libraries/datetime/datetime.ijr
+- `datetime_today` - libraries/datetime/datetime.ijr
+- `datetime_two` - libraries/datetime/datetime.ijr
+- `datetime_utcnow` - libraries/datetime/datetime.ijr
+- `datetime_weekday_abbr` - libraries/datetime/datetime.ijr
+- `datetime_weekday_names` - libraries/datetime/datetime.ijr
+- `day_abbr` - libraries/calendar/calendar.ijr
+- `day_name` - libraries/calendar/calendar.ijr
+- `dbl` - libraries/functools/functools_test.ijr
+- `decimal_abs` - libraries/decimal/decimal.ijr
+- `decimal_atanh` - libraries/decimal/decimal.ijr
+- `decimal_digit_count` - libraries/decimal/decimal.ijr
+- `decimal_exp` - libraries/decimal/decimal.ijr
+- `decimal_int` - libraries/decimal/decimal.ijr
+- `decimal_is_digit` - libraries/decimal/decimal.ijr
+- `decimal_ln` - libraries/decimal/decimal.ijr
+- `decimal_ln_m` - libraries/decimal/decimal.ijr
+- `decimal_log10` - libraries/decimal/decimal.ijr
+- `decimal_parse` - libraries/decimal/decimal.ijr
+- `decimal_reduce10` - libraries/decimal/decimal.ijr
+- `decimal_round_ceiling` - libraries/decimal/decimal.ijr
+- `decimal_round_default` - libraries/decimal/decimal.ijr
+- `decimal_round_down` - libraries/decimal/decimal.ijr
+- `decimal_round_floor` - libraries/decimal/decimal.ijr
+- `decimal_round_half_down` - libraries/decimal/decimal.ijr
+- `decimal_round_half_even` - libraries/decimal/decimal.ijr
+- `decimal_round_half_up` - libraries/decimal/decimal.ijr
+- `decimal_round_name` - libraries/decimal/decimal.ijr
+- `decimal_round_up` - libraries/decimal/decimal.ijr
+- `decimal_sqrt` - libraries/decimal/decimal.ijr
+- `decimal_sum` - libraries/decimal/decimal.ijr
+- `decimal_ten_pow` - libraries/decimal/decimal.ijr
+- `decimal_work` - libraries/decimal/decimal.ijr
+- `decimal_zero` - libraries/decimal/decimal.ijr
+- `decl_features` - tests/brute/brute.ijr
+- `dedent` - libraries/textwrap/textwrap.ijr
+- `describe` - tests/compile_fail/where_unsatisfied.ijr, tests/grammar/generic_where.ijr, tests/interp/generic_where.ijr, tests/interp/slicing.ijr
+- `dict_from` - libraries/dict/dict.ijr
+- `difflib_context_diff` - libraries/difflib/difflib.ijr
+- `difflib_flatten` - libraries/difflib/difflib.ijr
+- `difflib_format_range_context` - libraries/difflib/difflib.ijr
+- `difflib_get_close_matches` - libraries/difflib/difflib.ijr
+- `difflib_get_grouped_opcodes` - libraries/difflib/difflib.ijr
+- `difflib_joinlines` - libraries/difflib/difflib.ijr
+- `difflib_ndiff` - libraries/difflib/difflib.ijr
+- `difflib_restore` - libraries/difflib/difflib.ijr
+- `difflib_splitlines` - libraries/difflib/difflib.ijr
+- `difflib_unified_diff` - libraries/difflib/difflib.ijr
+- `divmod` - tests/brute/brute.ijr
+- `dtest_apply_blankline` - libraries/doctest/doctest.ijr
+- `dtest_comment_line` - libraries/doctest/doctest.ijr
+- `dtest_ellipsis_match` - libraries/doctest/doctest.ijr
+- `dtest_ends_with` - libraries/doctest/doctest.ijr
+- `dtest_expandtabs` - libraries/doctest/doctest.ijr
+- `dtest_find_range` - libraries/doctest/doctest.ijr
+- `dtest_flag_by_name` - libraries/doctest/doctest.ijr
+- `dtest_flag_name` - libraries/doctest/doctest.ijr
+- `dtest_hex` - libraries/doctest/doctest.ijr
+- `dtest_is_blank` - libraries/doctest/doctest.ijr
+- `dtest_is_blank_or_comment` - libraries/doctest/doctest.ijr
+- `dtest_join_range` - libraries/doctest/doctest.ijr
+- `dtest_join_ws` - libraries/doctest/doctest.ijr
+- `dtest_leading_spaces` - libraries/doctest/doctest.ijr
+- `dtest_make_example` - libraries/doctest/doctest.ijr
+- `dtest_min_indent` - libraries/doctest/doctest.ijr
+- `dtest_repeat` - libraries/doctest/doctest.ijr
+- `dtest_script_from_examples` - libraries/doctest/doctest.ijr
+- `dtest_split_lines` - libraries/doctest/doctest.ijr
+- `dtest_split_str` - libraries/doctest/doctest.ijr
+- `dtest_split_ws` - libraries/doctest/doctest.ijr
+- `dtest_starts_with` - libraries/doctest/doctest.ijr
+- `dtest_strip_blank_spaces` - libraries/doctest/doctest.ijr
+- `dtest_strip_exception_details` - libraries/doctest/doctest.ijr
+- `dtest_strip_indent` - libraries/doctest/doctest.ijr
+- `dtest_to_ascii` - libraries/doctest/doctest.ijr
+- `dtest_trim_right` - libraries/doctest/doctest.ijr
+- `dyn_features` - tests/brute/brute.ijr
+- `early` - tests/interp/else_value.ijr
+- `elseif_features` - tests/brute/brute.ijr
+- `email_addresses` - libraries/email/email.ijr
+- `email_formataddr` - libraries/email/email.ijr
+- `email_getaddresses` - libraries/email/email.ijr
+- `email_header_items` - libraries/email/email.ijr
+- `email_header_value` - libraries/email/email.ijr
+- `email_lower` - libraries/email/email.ijr
+- `email_parse_header` - libraries/email/email.ijr
+- `email_parseaddr` - libraries/email/email.ijr
+- `email_quote` - libraries/email/email.ijr
+- `email_split_lines` - libraries/email/email.ijr
+- `email_split_list` - libraries/email/email.ijr
+- `email_strip` - libraries/email/email.ijr
+- `email_unfold` - libraries/email/email.ijr
+- `email_unquote` - libraries/email/email.ijr
+- `empty_list` - tests/grammar/arrow_member.ijr
+- `ends_with` - libraries/str/str.ijr
+- `errno_describe` - libraries/errno/errno.ijr
+- `errno_e2big` - libraries/errno/errno.ijr
+- `errno_eacces` - libraries/errno/errno.ijr
+- `errno_eaddrinuse` - libraries/errno/errno.ijr
+- `errno_eaddrnotavail` - libraries/errno/errno.ijr
+- `errno_eagain` - libraries/errno/errno.ijr
+- `errno_ebadf` - libraries/errno/errno.ijr
+- `errno_ebusy` - libraries/errno/errno.ijr
+- `errno_echild` - libraries/errno/errno.ijr
+- `errno_econnrefused` - libraries/errno/errno.ijr
+- `errno_edom` - libraries/errno/errno.ijr
+- `errno_eexist` - libraries/errno/errno.ijr
+- `errno_efault` - libraries/errno/errno.ijr
+- `errno_efbig` - libraries/errno/errno.ijr
+- `errno_eintr` - libraries/errno/errno.ijr
+- `errno_einval` - libraries/errno/errno.ijr
+- `errno_eio` - libraries/errno/errno.ijr
+- `errno_eisdir` - libraries/errno/errno.ijr
+- `errno_eloop` - libraries/errno/errno.ijr
+- `errno_emfile` - libraries/errno/errno.ijr
+- `errno_enametoolong` - libraries/errno/errno.ijr
+- `errno_enfile` - libraries/errno/errno.ijr
+- `errno_enodev` - libraries/errno/errno.ijr
+- `errno_enoent` - libraries/errno/errno.ijr
+- `errno_enoexec` - libraries/errno/errno.ijr
+- `errno_enomem` - libraries/errno/errno.ijr
+- `errno_enospc` - libraries/errno/errno.ijr
+- `errno_enosys` - libraries/errno/errno.ijr
+- `errno_enotdir` - libraries/errno/errno.ijr
+- `errno_enotempty` - libraries/errno/errno.ijr
+- `errno_enotty` - libraries/errno/errno.ijr
+- `errno_enxio` - libraries/errno/errno.ijr
+- `errno_eperm` - libraries/errno/errno.ijr
+- `errno_epipe` - libraries/errno/errno.ijr
+- `errno_erange` - libraries/errno/errno.ijr
+- `errno_erofs` - libraries/errno/errno.ijr
+- `errno_espipe` - libraries/errno/errno.ijr
+- `errno_esrch` - libraries/errno/errno.ijr
+- `errno_etimedout` - libraries/errno/errno.ijr
+- `errno_ewouldblock` - libraries/errno/errno.ijr
+- `errno_exdev` - libraries/errno/errno.ijr
+- `errno_name` - libraries/errno/errno.ijr
+- `errno_str` - libraries/errno/errno.ijr
+- `escape` - libraries/html/html.ijr
+- `exp64` - tests/grammar/kernel.ijr
+- `expr_features` - tests/brute/brute.ijr
+- `f` - tests/grammar/arrow_member.ijr
+- `fadd` - libraries/fractions/fractions.ijr
+- `fcmp` - libraries/fractions/fractions.ijr
+- `fdiv` - libraries/fractions/fractions.ijr
+- `fib` - tests/interp/basics.ijr
+- `fill` - libraries/textwrap/textwrap.ijr
+- `filter_str` - libraries/fnmatch/fnmatch.ijr
+- `first_len` - tests/grammar/c_types.ijr
+- `floor` - tests/grammar/kernel.ijr
+- `floor64` - tests/grammar/kernel.ijr
+- `fmul` - libraries/fractions/fractions.ijr
+- `fnmatch` - libraries/fnmatch/fnmatch.ijr
+- `foreach_features` - tests/brute/brute.ijr
+- `fsub` - libraries/fractions/fractions.ijr
+- `ft_all_int` - libraries/functools/functools.ijr
+- `ft_any_int` - libraries/functools/functools.ijr
+- `ft_filter_int` - libraries/functools/functools.ijr
+- `ft_filter_str` - libraries/functools/functools.ijr
+- `ft_map_int` - libraries/functools/functools.ijr
+- `ft_map_str` - libraries/functools/functools.ijr
+- `ft_max_int` - libraries/functools/functools.ijr
+- `ft_min_int` - libraries/functools/functools.ijr
+- `ft_reduce` - libraries/functools/functools.ijr
+- `ft_reduce_init` - libraries/functools/functools.ijr
+- `ft_sorted_cmp` - libraries/functools/functools.ijr
+- `ft_sorted_key` - libraries/functools/functools.ijr
+- `fz_check_chunked` - libraries/web/web_fuzz.ijr
+- `fz_check_h2` - libraries/web/web_fuzz.ijr
+- `fz_check_hpack` - libraries/web/web_fuzz.ijr
+- `fz_check_multipart` - libraries/web/web_fuzz.ijr
+- `fz_check_request` - libraries/web/web_fuzz.ijr
+- `fz_check_ws` - libraries/web/web_fuzz.ijr
+- `fz_fail` - libraries/web/web_fuzz.ijr
+- `fz_h2_conn` - libraries/web/web_fuzz.ijr
+- `fz_hex` - libraries/web/web_fuzz.ijr
+- `fz_mutate` - libraries/web/web_fuzz.ijr
+- `fz_next` - libraries/web/web_fuzz.ijr
+- `fz_pair` - libraries/web/web_fuzz.ijr
+- `fz_range` - libraries/web/web_fuzz.ijr
+- `fz_read_request` - libraries/web/web_fuzz.ijr
+- `fz_repeat` - libraries/web/web_fuzz.ijr
+- `fz_run` - libraries/web/web_fuzz.ijr
+- `fz_seed` - libraries/web/web_fuzz.ijr
+- `fz_ws_conn` - libraries/web/web_fuzz.ijr
+- `g` - tests/sema/free_self.ijr
+- `gcd` - libraries/math/math.ijr
+- `gcd_all` - libraries/math/math.ijr
+- `geometric_mean` - libraries/statistics/statistics.ijr
+- `getopt_get` - libraries/getopt/getopt.ijr
+- `getopt_has` - libraries/getopt/getopt.ijr
+- `getopt_long_spec` - libraries/getopt/getopt.ijr
+- `getopt_short_takes_arg` - libraries/getopt/getopt.ijr
+- `getopt_value` - libraries/getopt/getopt.ijr
+- `gettext_word` - libraries/gettext/gettext.ijr
+- `glob_escape` - libraries/glob/glob.ijr
+- `glob_filter` - libraries/glob/glob.ijr
+- `glob_has_magic` - libraries/glob/glob.ijr
+- `glob_ishidden` - libraries/glob/glob.ijr
+- `glob_isrecursive` - libraries/glob/glob.ijr
+- `glob_match` - libraries/glob/glob.ijr
+- `glob_parts` - libraries/glob/glob.ijr
+- `glob_seg` - libraries/glob/glob.ijr
+- `glob_seg_at` - libraries/glob/glob.ijr
+- `glob_split` - libraries/glob/glob.ijr
+- `graphlib_index` - libraries/graphlib/graphlib.ijr
+- `greet` - tests/e2e/default_arg.ijr
+- `guarded_await` - tests/interp/await_else.ijr
+- `guarded_call` - tests/interp/await_else.ijr
+- `harmonic_mean` - libraries/statistics/statistics.ijr
 - `hashlib_byte` - libraries/hashlib/hashlib.ijr
 - `hashlib_bytes` - libraries/hashlib/hashlib.ijr
 - `hashlib_hex` - libraries/hashlib/hashlib.ijr
@@ -3099,17 +4044,13 @@ and example declares one. Names appear once per declaring file.
 - `hashlib_shr` - libraries/hashlib/hashlib.ijr
 - `hashlib_word` - libraries/hashlib/hashlib.ijr
 - `hashlib_words_hex` - libraries/hashlib/hashlib.ijr
-- `Have` - src/jip/jip.ijr
-- `Headers` - libraries/wsgiref/wsgiref.ijr
 - `heapify` - libraries/heapq/heapq.ijr
 - `heappop` - libraries/heapq/heapq.ijr
 - `heappush` - libraries/heapq/heapq.ijr
 - `heappushpop` - libraries/heapq/heapq.ijr
 - `heapreplace` - libraries/heapq/heapq.ijr
 - `helper_twice` - tests/module/pkg/helper/helper.ijr
-- `HexBytes` - libraries/web/web_test.ijr
 - `hexval` - libraries/ntpath/ntpath.ijr
-- `HistoryEntry` - notebook/kernel.ijr
 - `hls_to_rgb` - libraries/colorsys/colorsys.ijr
 - `hmac_byte` - libraries/hmac/hmac.ijr
 - `hmac_ch` - libraries/hmac/hmac.ijr
@@ -3123,50 +4064,25 @@ and example declares one. Names appear once per declaring file.
 - `hmac_shr` - libraries/hmac/hmac.ijr
 - `hmac_unhex` - libraries/hmac/hmac.ijr
 - `hmac_xor_pad` - libraries/hmac/hmac.ijr
-- `Holder` - tests/compile_fail/await_field_init.ijr, tests/interp/classes.ijr, tests/interp/object_semantics.ijr
-- `Home` - libraries/web/web_app.ijr
-- `HpackContext` - libraries/web/web.ijr
 - `hsv_to_rgb` - libraries/colorsys/colorsys.ijr
-- `Http2Conn` - libraries/web/web.ijr
-- `Http2Frame` - libraries/web/web.ijr
-- `Http2Stream` - libraries/web/web.ijr
 - `http_clean` - libraries/http/http.ijr
-- `HttpCookie` - libraries/http/http.ijr
-- `HttpGet` - libraries/web/web_test.ijr
 - `http_is_client_error` - libraries/http/http.ijr
 - `http_is_error` - libraries/http/http.ijr
 - `http_is_informational` - libraries/http/http.ijr
 - `http_is_redirect` - libraries/http/http.ijr
 - `http_is_server_error` - libraries/http/http.ijr
 - `http_is_success` - libraries/http/http.ijr
-- `HttpRequest` - libraries/web/web.ijr
-- `HttpResponse` - libraries/web/web.ijr
-- `HttpsGet` - libraries/web/web_test.ijr
-- `HttpsGetCert` - libraries/web/web_test.ijr
 - `http_status_line` - libraries/http/http.ijr
 - `http_status_text` - libraries/http/http.ijr
-- `HugePages` - sdk/memory.ijr
-- `IbDwords` - sdk/amd_cs.ijr
-- `IbMap` - sdk/amd_dispatch.ijr, sdk/amd_gpu.ijr, sdk/amd_vecadd.ijr
 - `identity` - tests/brute/brute.ijr, tests/e2e/generic_func.ijr
-- `IjrCheck` - installer/core.ijr
-- `IjrInstall` - installer/core.ijr
-- `IjrRemove` - installer/core.ijr
 - `inc_features` - tests/brute/brute.ijr
 - `inc_ref` - tests/brute/brute.ijr
 - `indent` - libraries/textwrap/textwrap.ijr
-- `_index` - libraries/base64/base64.ijr
 - `index_of` - libraries/collections/collections.ijr
-- `Info` - installer/core.ijr
-- `Init` - src/jip/jip.ijr
 - `inner` - tests/interp/await.ijr
-- `Inner` - tests/interp/classes.ijr, tests/interp/object_semantics.ijr
 - `insort_left` - libraries/bisect/bisect.ijr
 - `insort_right` - libraries/bisect/bisect.ijr
-- `Install` - src/jip/jip.ijr
-- `Integral` - libraries/numbers/numbers.ijr
 - `interleave` - tests/e2e/await_suspend.ijr
-- `InterpreterPath` - notebook/kernel.ijr
 - `ipaddress_hex` - libraries/ipaddress/ipaddress.ijr
 - `ipaddress_hextet` - libraries/ipaddress/ipaddress.ijr
 - `ipaddress_hexval` - libraries/ipaddress/ipaddress.ijr
@@ -3211,48 +4127,27 @@ and example declares one. Names appear once per declaring file.
 - `ipaddress_octet` - libraries/ipaddress/ipaddress.ijr
 - `ipaddress_split_max` - libraries/ipaddress/ipaddress.ijr
 - `ipow` - libraries/math/math.ijr
-- `IpV4Result` - libraries/ipaddress/ipaddress.ijr
-- `IpV6Result` - libraries/ipaddress/ipaddress.ijr
-- `IpynbCellAttachments` - notebook/ipynb.ijr
-- `IpynbCellBlocks` - notebook/ipynb.ijr
-- `IpynbCellExec` - notebook/ipynb.ijr
-- `IpynbCellKind` - notebook/ipynb.ijr
-- `IpynbCellSource` - notebook/ipynb.ijr
-- `IpynbFingerprint` - notebook/notebook_test.ijr
-- `IpynbMimeText` - notebook/ipynb.ijr
-- `IpynbSourceLines` - notebook/ipynb.ijr
-- `IpynbSourceText` - notebook/ipynb.ijr
-- `IsDir` - src/jip/jip.ijr
 - `is_even` - libraries/functools/functools_test.ijr
-- `IsF64Kind` - sdk/amd_gpu.ijr
-- `IsF64ReduceKind` - sdk/amd_gpu.ijr
-- `IsImageMime` - notebook/ipynb.ijr
-- `isleap` - libraries/calendar/calendar.ijr
 - `is_long` - libraries/functools/functools_test.ijr
-- `IsPageAligned` - sdk/amd_gpu.ijr
 - `is_prime` - libraries/math/math.ijr
-- `isqrt` - libraries/math/math.ijr
 - `is_space` - libraries/str/str.ijr
-- `IsWindows` - installer/core.ijr, notebook/kernel.ijr, src/jip/jip.ijr, teacher/lib.ijr
+- `isleap` - libraries/calendar/calendar.ijr
+- `isqrt` - libraries/math/math.ijr
 - `it_accumulate` - libraries/itertools/itertools.ijr
 - `it_accumulate_fn` - libraries/itertools/itertools.ijr
 - `it_batched` - libraries/itertools/itertools.ijr
 - `it_chain` - libraries/itertools/itertools.ijr
 - `it_chain_all` - libraries/itertools/itertools.ijr
-- `_it_comb` - libraries/itertools/itertools.ijr
 - `it_combinations` - libraries/itertools/itertools.ijr
 - `it_combinations_with_replacement` - libraries/itertools/itertools.ijr
-- `_it_comb_rep` - libraries/itertools/itertools.ijr
 - `it_compress` - libraries/itertools/itertools.ijr
 - `it_count` - libraries/itertools/itertools.ijr
 - `it_cycle_n` - libraries/itertools/itertools.ijr
 - `it_dropwhile` - libraries/itertools/itertools.ijr
 - `it_filterfalse` - libraries/itertools/itertools.ijr
-- `ItGroup` - libraries/itertools/itertools.ijr
 - `it_groupby` - libraries/itertools/itertools.ijr
 - `it_islice` - libraries/itertools/itertools.ijr
 - `it_pairwise` - libraries/itertools/itertools.ijr
-- `_it_perm` - libraries/itertools/itertools.ijr
 - `it_permutations` - libraries/itertools/itertools.ijr
 - `it_product` - libraries/itertools/itertools.ijr
 - `it_repeat` - libraries/itertools/itertools.ijr
@@ -3261,7 +4156,6 @@ and example declares one. Names appear once per declaring file.
 - `it_zip` - libraries/itertools/itertools.ijr
 - `it_zip_longest` - libraries/itertools/itertools.ijr
 - `join` - libraries/str/str.ijr
-- `Join` - installer/core.ijr
 - `json_array` - libraries/json/json.ijr
 - `json_as_float` - libraries/json/json.ijr
 - `json_as_int` - libraries/json/json.ijr
@@ -3269,7 +4163,6 @@ and example declares one. Names appear once per declaring file.
 - `json_byte` - libraries/json/json.ijr
 - `json_dumps` - libraries/json/json.ijr
 - `json_escape` - libraries/json/json.ijr
-- `JsonEscape` - libraries/web/web_app.ijr
 - `json_escape_code` - libraries/json/json.ijr
 - `json_fill_error` - libraries/json/json.ijr
 - `json_float` - libraries/json/json.ijr
@@ -3282,60 +4175,30 @@ and example declares one. Names appear once per declaring file.
 - `json_null` - libraries/json/json.ijr
 - `json_number` - libraries/json/json.ijr
 - `json_object` - libraries/json/json.ijr
-- `JsonParser` - libraries/json/json.ijr
 - `json_put` - libraries/json/json.ijr
 - `json_raw_decode` - libraries/json/json.ijr
-- `JsonResult` - libraries/json/json.ijr
-- `JsonRichMime` - notebook/ipynb.ijr
 - `json_size` - libraries/json/json.ijr
 - `json_string` - libraries/json/json.ijr
 - `json_utf8` - libraries/json/json.ijr
-- `JsonValue` - libraries/json/json.ijr
 - `judge` - tests/interp/await_prop.ijr
-- `Kennel` - tests/grammar/generic_where.ijr, tests/interp/generic_where.ijr
-- `Kernel` - notebook/kernel.ijr
-- `KernelFields` - notebook/kernel.ijr
 - `key` - libraries/pstats/pstats_test.ijr
-- `Keyword` - libraries/keyword/keyword.ijr
 - `keyword_in` - libraries/keyword/keyword.ijr
 - `keyword_isidentifier` - libraries/keyword/keyword.ijr
 - `keyword_iskeyword` - libraries/keyword/keyword.ijr
 - `keyword_issoftkeyword` - libraries/keyword/keyword.ijr
-- `KnownTextMime` - notebook/ipynb.ijr
-- `L` - teacher/lib.ijr, tests/e2e/await_suspend.ijr
 - `lambda_block_features` - tests/brute/brute.ijr
 - `lambda_features` - tests/brute/brute.ijr
 - `larger` - tests/e2e/generic_func.ijr
 - `later` - tests/interp/await.ijr, tests/interp/await_prop.ijr
 - `lcm` - libraries/math/math.ijr
-- `LdsRsrc2` - sdk/amd_gpu.ijr
 - `leaky` - tests/brute/leak.ijr
 - `leapdays` - libraries/calendar/calendar.ijr
-- `LibsRemote` - src/jip/jip.ijr
-- `LifoQueue` - libraries/queue/queue.ijr
-- `ListPkgs` - src/jip/jip.ijr
-- `Load` - libraries/web/web_load.ijr
-- `LoadClient` - libraries/web/web_load.ijr
-- `LoadConnect` - libraries/web/web_load.ijr
-- `LoadDb` - src/jip/jip.ijr
-- `LoadH2Tls` - libraries/web/web_load.ijr
-- `LoadHandler` - libraries/web/web_load.ijr
-- `LoadMakeCert` - libraries/web/web_load.ijr
-- `LoadNowMs` - libraries/web/web_load.ijr
-- `LoadReadResponse` - libraries/web/web_load.ijr
-- `LoadRegistry` - src/jip/jip.ijr
-- `LoadSslClose` - libraries/web/web_load.ijr
-- `LoadSslConnect` - libraries/web/web_load.ijr
-- `LoadWsEcho` - libraries/web/web_load.ijr
-- `LoadWsTls` - libraries/web/web_load.ijr
 - `locale_alias_lookup` - libraries/locale/locale.ijr
 - `locale_append_modifier` - libraries/locale/locale.ijr
-- `LocaleConv` - libraries/locale/locale.ijr
 - `locale_conv_c` - libraries/locale/locale.ijr
 - `locale_delocalize` - libraries/locale/locale.ijr
 - `locale_encoding_lookup` - libraries/locale/locale.ijr
 - `locale_group` - libraries/locale/locale.ijr
-- `LocaleGroupResult` - libraries/locale/locale.ijr
 - `locale_isalnum` - libraries/locale/locale.ijr
 - `locale_localize` - libraries/locale/locale.ijr
 - `locale_lower` - libraries/locale/locale.ijr
@@ -3344,29 +4207,16 @@ and example declares one. Names appear once per declaring file.
 - `locale_replace_all` - libraries/locale/locale.ijr
 - `locale_replace_encoding` - libraries/locale/locale.ijr
 - `locale_strip_padding` - libraries/locale/locale.ijr
-- `Lock` - sdk/memory.ijr
-- `Log` - installer/core.ijr
 - `log64` - tests/grammar/kernel.ijr
-- `Logger` - libraries/logging/logging.ijr
-- `Logging` - libraries/logging/logging.ijr
 - `logging_add_level_name` - libraries/logging/logging.ijr
 - `logging_get_level_name` - libraries/logging/logging.ijr
 - `logging_new_logger` - libraries/logging/logging.ijr
-- `LogRecord` - libraries/logging/logging.ijr
-- `LogRequest` - libraries/web/web_app.ijr
 - `loop_features` - tests/brute/brute.ijr
 - `make` - tests/interp/slicing.ijr
 - `makeBuffer` - tests/e2e/move.ijr
-- `MakeCert` - libraries/web/web_test.ijr
-- `MakeClientCerts` - libraries/web/web_test.ijr
 - `make_data` - sdk/ai_1k.ijr
-- `MakeDirs` - installer/core.ijr, src/jip/jip.ijr
-- `MakeImageBlock` - notebook/ipynb.ijr
 - `make_labels` - sdk/ai_1k.ijr
 - `make_mo` - libraries/gettext/gettext_test.ijr
-- `MakeSrc` - installer/core.ijr
-- `_match` - libraries/fnmatch/fnmatch.ijr
-- `Math` - tests/e2e/vecmath.ijr, tests/module/stdlib/Math.ijr
 - `max` - tests/grammar/kernel.ijr
 - `max64` - tests/grammar/kernel.ijr
 - `maxf` - libraries/math/math.ijr
@@ -3374,12 +4224,7 @@ and example declares one. Names appear once per declaring file.
 - `maybe` - tests/interp/await.ijr
 - `mean` - libraries/statistics/statistics.ijr
 - `median` - libraries/statistics/statistics.ijr
-- `MemInfo` - sdk/amd_probe.ijr
-- `MemSpace` - sdk/memory.ijr
 - `mid` - tests/interp/await_chain.ijr
-- `MimeGuess` - libraries/mimetypes/mimetypes.ijr
-- `MimePayloadText` - notebook/ipynb.ijr
-- `MimeTypes` - libraries/mimetypes/mimetypes.ijr
 - `mimetypes_base` - libraries/mimetypes/mimetypes.ijr
 - `mimetypes_ext` - libraries/mimetypes/mimetypes.ijr
 - `mimetypes_guess_all_extensions` - libraries/mimetypes/mimetypes.ijr
@@ -3397,37 +4242,21 @@ and example declares one. Names appear once per declaring file.
 - `month_length` - libraries/calendar/calendar.ijr
 - `month_name` - libraries/calendar/calendar.ijr
 - `monthrange` - libraries/calendar/calendar.ijr
-- `MultipartPart` - libraries/web/web.ijr
-- `NbAttachment` - notebook/ipynb.ijr
-- `NbBlock` - notebook/ipynb.ijr
-- `NbCell` - notebook/ipynb.ijr
 - `near` - libraries/colorsys/colorsys_test.ijr, libraries/statistics/statistics_test.ijr, sdk/sdk_test.ijr
-- `Near` - sdk/amd_gpu_test.ijr, sdk/amd_matmul_bench.ijr
 - `near64` - sdk/sdk_test.ijr
-- `Need` - src/jip/jip.ijr
 - `nested` - tests/interp/await_user.ijr
-- `Nested` - tests/grammar/member_order.ijr
-- `Net` - sdk/ai_1k.ijr
-- `Netrc` - libraries/netrc/netrc.ijr
-- `NetrcEntry` - libraries/netrc/netrc.ijr
 - `netrc_is_space` - libraries/netrc/netrc.ijr
-- `NetrcLexer` - libraries/netrc/netrc.ijr
 - `netrc_parse` - libraries/netrc/netrc.ijr
 - `next` - tests/grammar/compound_assign.ijr, tests/interp/compound_assign.ijr
 - `next_time` - libraries/timeit/timeit_test.ijr
 - `nlargest` - libraries/heapq/heapq.ijr
-- `Node` - tests/interp/object_semantics.ijr
-- `NoGpu` - sdk/sdk.ijr
 - `normalize` - libraries/fractions/fractions.ijr
-- `NotFound` - tests/grammar/02_errors.ijr
-- `NowMs` - libraries/web/web_test.ijr
-- `NowNs` - sdk/amd_matmul_bench.ijr, sdk/amd_userptr_bench.ijr
 - `npath_altsep` - libraries/ntpath/ntpath.ijr
 - `npath_basename` - libraries/ntpath/ntpath.ijr
 - `npath_commonprefix` - libraries/ntpath/ntpath.ijr
 - `npath_dirname` - libraries/ntpath/ntpath.ijr
-- `npath_isabs` - libraries/ntpath/ntpath.ijr
 - `npath_is_sep` - libraries/ntpath/ntpath.ijr
+- `npath_isabs` - libraries/ntpath/ntpath.ijr
 - `npath_join` - libraries/ntpath/ntpath.ijr
 - `npath_normpath` - libraries/ntpath/ntpath.ijr
 - `npath_pathname2url` - libraries/ntpath/ntpath.ijr
@@ -3441,11 +4270,6 @@ and example declares one. Names appear once per declaring file.
 - `npath_url2pathname` - libraries/ntpath/ntpath.ijr
 - `nret` - tests/brute/brute.ijr
 - `nsmallest` - libraries/heapq/heapq.ijr
-- `NullDev` - installer/core.ijr, notebook/kernel.ijr, src/jip/jip.ijr, teacher/lib.ijr
-- `Num` - tests/brute/brute.ijr, tests/interp/operators.ijr
-- `Number` - libraries/numbers/numbers.ijr
-- `NumberComplex` - libraries/numbers/numbers.ijr
-- `Numbers` - libraries/numbers/numbers.ijr
 - `numbers_ceil` - libraries/numbers/numbers.ijr
 - `numbers_conjugate_float` - libraries/numbers/numbers.ijr
 - `numbers_conjugate_int` - libraries/numbers/numbers.ijr
@@ -3502,10 +4326,6 @@ and example declares one. Names appear once per declaring file.
 - `operator_truth_int` - libraries/operator/operator.ijr
 - `operator_truth_str` - libraries/operator/operator.ijr
 - `operator_xor` - libraries/operator/operator.ijr
-- `OptAction` - libraries/optparse/optparse.ijr
-- `Option` - libraries/optparse/optparse.ijr
-- `OptionParser` - libraries/optparse/optparse.ijr
-- `OptionValues` - libraries/optparse/optparse.ijr
 - `optparse_append` - libraries/optparse/optparse.ijr
 - `optparse_choice` - libraries/optparse/optparse.ijr
 - `optparse_count` - libraries/optparse/optparse.ijr
@@ -3516,31 +4336,20 @@ and example declares one. Names appear once per declaring file.
 - `optparse_is_int` - libraries/optparse/optparse.ijr
 - `optparse_store` - libraries/optparse/optparse.ijr
 - `optparse_to_int` - libraries/optparse/optparse.ijr
-- `Opts` - src/jip/jip.ijr
-- `OptType` - libraries/optparse/optparse.ijr
-- `outer` - tests/e2e/await_suspend.ijr, tests/interp/await.ijr, tests/interp/await_user.ijr
-- `Outer` - tests/interp/object_semantics.ijr
 - `out_features` - tests/brute/brute.ijr
-- `P` - tests/grammar/compound_assign.ijr, tests/interp/compound_assign.ijr, tests/interp/ptr_arith.ijr
+- `outer` - tests/e2e/await_suspend.ijr, tests/interp/await.ijr, tests/interp/await_user.ijr
 - `p1` - tests/e2e/await_suspend.ijr
 - `p2` - tests/e2e/await_suspend.ijr
 - `pad_left` - libraries/str/str.ijr
 - `pad_right` - libraries/str/str.ijr
-- `PageAlloc` - sdk/memory.ijr
-- `PageFree` - sdk/memory.ijr
-- `PageSize` - sdk/memory.ijr
 - `pair_sum` - tests/brute/brute.ijr
-- `ParseNotebookCells` - notebook/ipynb.ijr
-- `ParseResult` - libraries/optparse/optparse.ijr
-- `ParseSpec` - src/jip/jip.ijr
-- `Path` - libraries/pathlib/pathlib.ijr
 - `pathlib_error` - libraries/pathlib/pathlib.ijr
 - `pathlib_join_parts` - libraries/pathlib/pathlib.ijr
 - `pathlib_normalize` - libraries/pathlib/pathlib.ijr
 - `pathlib_path` - libraries/pathlib/pathlib.ijr
 - `pathlib_split` - libraries/pathlib/pathlib.ijr
 - `peek` - tests/grammar/volatile.ijr
-- `Pick` - installer/app.ijr
+- `pick_val` - tests/brute/brute.ijr
 - `pickle_as_float` - libraries/pickle/pickle.ijr
 - `pickle_as_int` - libraries/pickle/pickle.ijr
 - `pickle_as_str` - libraries/pickle/pickle.ijr
@@ -3549,9 +4358,8 @@ and example declares one. Names appear once per declaring file.
 - `pickle_ch` - libraries/pickle/pickle.ijr
 - `pickle_decode_v` - libraries/pickle/pickle.ijr
 - `pickle_dict` - libraries/pickle/pickle.ijr
-- `PickleDis` - libraries/pickletools/pickletools.ijr
-- `pickle_dumps` - libraries/pickle/pickle.ijr
 - `pickle_dump_value` - libraries/pickle/pickle.ijr
+- `pickle_dumps` - libraries/pickle/pickle.ijr
 - `pickle_encode_v` - libraries/pickle/pickle.ijr
 - `pickle_float` - libraries/pickle/pickle.ijr
 - `pickle_float_str` - libraries/pickle/pickle.ijr
@@ -3562,24 +4370,16 @@ and example declares one. Names appear once per declaring file.
 - `pickle_list` - libraries/pickle/pickle.ijr
 - `pickle_loads` - libraries/pickle/pickle.ijr
 - `pickle_none` - libraries/pickle/pickle.ijr
-- `PickleOp` - libraries/pickletools/pickletools.ijr
-- `PickleParser` - libraries/pickle/pickle.ijr
 - `pickle_parse_string` - libraries/pickle/pickle.ijr
 - `pickle_put` - libraries/pickle/pickle.ijr
-- `PickleResult` - libraries/pickle/pickle.ijr
 - `pickle_size` - libraries/pickle/pickle.ijr
 - `pickle_str` - libraries/pickle/pickle.ijr
 - `pickle_to_float` - libraries/pickle/pickle.ijr
 - `pickle_to_int` - libraries/pickle/pickle.ijr
-- `pickletools_dis` - libraries/pickletools/pickletools.ijr
-- `pickletools_quote` - libraries/pickletools/pickletools.ijr
 - `pickle_tuple` - libraries/pickle/pickle.ijr
 - `pickle_utf8` - libraries/pickle/pickle.ijr
-- `PickleValue` - libraries/pickle/pickle.ijr
-- `pick_val` - tests/brute/brute.ijr
-- `Pkg` - src/jip/jip.ijr
-- `Pkt3` - sdk/amd_dispatch.ijr, sdk/amd_gpu.ijr, sdk/amd_vecadd.ijr
-- `Plain` - tests/interp/classes.ijr
+- `pickletools_dis` - libraries/pickletools/pickletools.ijr
+- `pickletools_quote` - libraries/pickletools/pickletools.ijr
 - `plist_array` - libraries/plistlib/plistlib.ijr
 - `plist_as_bool` - libraries/plistlib/plistlib.ijr
 - `plist_as_float` - libraries/plistlib/plistlib.ijr
@@ -3594,26 +4394,20 @@ and example declares one. Names appear once per declaring file.
 - `plist_ch` - libraries/plistlib/plistlib.ijr
 - `plist_data` - libraries/plistlib/plistlib.ijr
 - `plist_dict` - libraries/plistlib/plistlib.ijr
-- `plist_dumps` - libraries/plistlib/plistlib.ijr
 - `plist_dump_value` - libraries/plistlib/plistlib.ijr
+- `plist_dumps` - libraries/plistlib/plistlib.ijr
 - `plist_escape` - libraries/plistlib/plistlib.ijr
 - `plist_get` - libraries/plistlib/plistlib.ijr
 - `plist_hexval` - libraries/plistlib/plistlib.ijr
 - `plist_indent` - libraries/plistlib/plistlib.ijr
 - `plist_int` - libraries/plistlib/plistlib.ijr
 - `plist_parse` - libraries/plistlib/plistlib.ijr
-- `PlistParser` - libraries/plistlib/plistlib.ijr
 - `plist_put` - libraries/plistlib/plistlib.ijr
 - `plist_real` - libraries/plistlib/plistlib.ijr
-- `PlistResult` - libraries/plistlib/plistlib.ijr
 - `plist_string` - libraries/plistlib/plistlib.ijr
-- `PlistTag` - libraries/plistlib/plistlib.ijr
 - `plist_unescape` - libraries/plistlib/plistlib.ijr
-- `PlistValue` - libraries/plistlib/plistlib.ijr
-- `Point` - libraries/copy/copy_test.ijr, tests/grammar/fields.ijr, tests/grammar/typename.ijr, tests/runtime_abi/main.ijr
 - `poke` - tests/grammar/volatile.ijr
 - `pos` - libraries/graphlib/graphlib_test.ijr
-- `PosixPath` - libraries/posixpath/posixpath.ijr
 - `posixpath_at` - libraries/posixpath/posixpath.ijr
 - `posixpath_basename` - libraries/posixpath/posixpath.ijr
 - `posixpath_cmp` - libraries/posixpath/posixpath.ijr
@@ -3625,14 +4419,12 @@ and example declares one. Names appear once per declaring file.
 - `posixpath_join_parts` - libraries/posixpath/posixpath.ijr
 - `posixpath_normcase` - libraries/posixpath/posixpath.ijr
 - `posixpath_normpath` - libraries/posixpath/posixpath.ijr
-- `PosixPathPair` - libraries/posixpath/posixpath.ijr
 - `posixpath_repeat` - libraries/posixpath/posixpath.ijr
 - `posixpath_split` - libraries/posixpath/posixpath.ijr
 - `posixpath_splitall` - libraries/posixpath/posixpath.ijr
 - `posixpath_splitdrive` - libraries/posixpath/posixpath.ijr
 - `posixpath_splitext` - libraries/posixpath/posixpath.ijr
 - `posixpath_splitroot` - libraries/posixpath/posixpath.ijr
-- `PosixPathSplitRoot` - libraries/posixpath/posixpath.ijr
 - `posixpath_strip_trailing` - libraries/posixpath/posixpath.ijr
 - `pow` - tests/grammar/kernel.ijr
 - `pprint_byte` - libraries/pprint/pprint.ijr
@@ -3640,30 +4432,19 @@ and example declares one. Names appear once per declaring file.
 - `pprint_pformat_ints` - libraries/pprint/pprint.ijr
 - `pprint_pformat_strs` - libraries/pprint/pprint.ijr
 - `pprint_quote` - libraries/pprint/pprint.ijr
-- `Prefetch` - sdk/memory.ijr
-- `PrettyPrinter` - libraries/pprint/pprint.ijr
-- `PrintHelp` - libraries/web/web_app.ijr
-- `PriorityQueue` - libraries/queue/queue.ijr
 - `probe` - tests/e2e/await_suspend.ijr
 - `prop_features` - tests/brute/brute.ijr
-- `Pstats` - libraries/pstats/pstats.ijr
 - `pstats_add_callers` - libraries/pstats/pstats.ijr
 - `pstats_basename` - libraries/pstats/pstats.ijr
-- `PstatsCall` - libraries/pstats/pstats.ijr
-- `PstatsEntry` - libraries/pstats/pstats.ijr
 - `pstats_f8` - libraries/pstats/pstats.ijr
 - `pstats_fixed3` - libraries/pstats/pstats.ijr
-- `PstatsFuncKey` - libraries/pstats/pstats.ijr
 - `pstats_pad_left` - libraries/pstats/pstats.ijr
 - `pstats_pad_right` - libraries/pstats/pstats.ijr
 - `pstats_same_key` - libraries/pstats/pstats.ijr
 - `pstats_std_string` - libraries/pstats/pstats.ijr
 - `pstdev` - libraries/statistics/statistics.ijr
-- `Pt` - tests/brute/brute.ijr
+- `puny_T` - libraries/codecs/codecs.ijr
 - `puny_adapt` - libraries/codecs/codecs.ijr
-- `punycode_decode` - libraries/codecs/codecs.ijr
-- `punycode_encode` - libraries/codecs/codecs.ijr
-- `PunyDecoded` - libraries/codecs/codecs.ijr
 - `puny_decode_generalized_number` - libraries/codecs/codecs.ijr
 - `puny_digits` - libraries/codecs/codecs.ijr
 - `puny_generate_generalized_integer` - libraries/codecs/codecs.ijr
@@ -3671,18 +4452,13 @@ and example declares one. Names appear once per declaring file.
 - `puny_insertion_sort` - libraries/codecs/codecs.ijr
 - `puny_insertion_unsort` - libraries/codecs/codecs.ijr
 - `puny_segregate` - libraries/codecs/codecs.ijr
-- `PunySegregated` - libraries/codecs/codecs.ijr
 - `puny_selective_find` - libraries/codecs/codecs.ijr
 - `puny_selective_len` - libraries/codecs/codecs.ijr
-- `puny_T` - libraries/codecs/codecs.ijr
 - `puny_upper` - libraries/codecs/codecs.ijr
+- `punycode_decode` - libraries/codecs/codecs.ijr
+- `punycode_encode` - libraries/codecs/codecs.ijr
 - `push32` - libraries/gettext/gettext_test.ijr
-- `PushImageBlock` - notebook/ipynb.ijr
-- `PushRichBlock` - notebook/ipynb.ijr
-- `PushTextBlock` - notebook/ipynb.ijr
 - `pvariance` - libraries/statistics/statistics.ijr
-- `Q` - installer/core.ijr, notebook/kernel.ijr, src/jip/jip.ijr, teacher/lib.ijr
-- `Queue` - libraries/collections/collections.ijr
 - `quopri_byte` - libraries/quopri/quopri.ijr
 - `quopri_decode` - libraries/quopri/quopri.ijr
 - `quopri_decodestring` - libraries/quopri/quopri.ijr
@@ -3699,17 +4475,6 @@ and example declares one. Names appear once per declaring file.
 - `randint` - libraries/random/random.ijr
 - `random_float` - libraries/random/random.ijr
 - `randrange` - libraries/random/random.ijr
-- `Rational` - libraries/numbers/numbers.ijr
-- `Re` - libraries/re/re.ijr
-- `ReadAll` - libraries/web/web_test.ijr, notebook/kernel.ijr, src/jip/jip.ijr, teacher/lib.ijr
-- `ReadFile` - libraries/web/web_app.ijr, libraries/web/web_test.ijr
-- `ReadLine` - installer/core.ijr, notebook/lib.ijr
-- `ReadLock` - src/jip/jip.ijr
-- `ReadN` - libraries/web/web_test.ijr
-- `ReadProgress` - installer/app.ijr
-- `ReadResponse` - libraries/web/web_test.ijr
-- `ReadSource` - src/jip/jip.ijr
-- `Real` - libraries/numbers/numbers.ijr
 - `re_byte` - libraries/re/re.ijr
 - `re_ch` - libraries/re/re.ijr
 - `re_compile` - libraries/re/re.ijr
@@ -3719,25 +4484,21 @@ and example declares one. Names appear once per declaring file.
 - `re_emit` - libraries/re/re.ijr
 - `re_expand` - libraries/re/re.ijr
 - `re_fail` - libraries/re/re.ijr
-- `ref_features` - tests/brute/brute.ijr
 - `re_findall` - libraries/re/re.ijr
-- `RefInts` - tests/interp/operator_index_write.ijr
 - `re_fullmatch` - libraries/re/re.ijr
-- `Regex` - libraries/re/re.ijr
-- `ReInst` - libraries/re/re.ijr
 - `re_is_word` - libraries/re/re.ijr
 - `re_lower` - libraries/re/re.ijr
 - `re_match` - libraries/re/re.ijr
-- `ReMatch` - libraries/re/re.ijr
-- `RemovePkg` - src/jip/jip.ijr
-- `ReNode` - libraries/re/re.ijr
-- `ReOp` - libraries/re/re.ijr
+- `re_search` - libraries/re/re.ijr
+- `re_space_ranges` - libraries/re/re.ijr
+- `re_split` - libraries/re/re.ijr
+- `re_sub` - libraries/re/re.ijr
+- `re_upper` - libraries/re/re.ijr
+- `re_word_ranges` - libraries/re/re.ijr
+- `ref_features` - tests/brute/brute.ijr
 - `rep` - libraries/hmac/hmac_test.ijr
-- `ReParser` - libraries/re/re.ijr
 - `repeat` - libraries/str/str.ijr
-- `Repeat` - libraries/web/web_test.ijr
 - `replace` - libraries/str/str.ijr
-- `Repr` - libraries/reprlib/reprlib.ijr
 - `reprlib_byte` - libraries/reprlib/reprlib.ijr
 - `reprlib_hex2` - libraries/reprlib/reprlib.ijr
 - `reprlib_quote` - libraries/reprlib/reprlib.ijr
@@ -3746,39 +4507,17 @@ and example declares one. Names appear once per declaring file.
 - `reprlib_repr_int_list` - libraries/reprlib/reprlib.ijr
 - `reprlib_repr_str` - libraries/reprlib/reprlib.ijr
 - `reprlib_repr_str_list` - libraries/reprlib/reprlib.ijr
-- `Res` - tests/brute/brute.ijr
-- `re_search` - libraries/re/re.ijr
-- `ResetLog` - installer/core.ijr
-- `re_space_ranges` - libraries/re/re.ijr
-- `re_split` - libraries/re/re.ijr
-- `ReState` - libraries/re/re.ijr
-- `re_sub` - libraries/re/re.ijr
 - `ret` - tests/interp/await_prop.ijr
-- `re_upper` - libraries/re/re.ijr
 - `reverse` - libraries/collections/collections.ijr
-- `ReVm` - libraries/re/re.ijr
-- `re_word_ranges` - libraries/re/re.ijr
 - `rgb_to_hls` - libraries/colorsys/colorsys.ijr
 - `rgb_to_hsv` - libraries/colorsys/colorsys.ijr
 - `rgb_to_yiq` - libraries/colorsys/colorsys.ijr
 - `risky` - tests/interp/await_else.ijr
-- `Rng` - libraries/random/random.ijr
-- `Rock` - tests/compile_fail/where_class_unsatisfied.ijr, tests/compile_fail/where_unsatisfied.ijr
 - `round` - tests/grammar/kernel.ijr
 - `round64` - tests/grammar/kernel.ijr
-- `RoundTrip` - sdk/amd_memspace.ijr
-- `Route` - libraries/web/web.ijr
-- `Router` - libraries/web/web.ijr
-- `Run` - installer/core.ijr, src/jip/jip.ijr
-- `RunInstall` - installer/app.ijr
-- `RunTo` - notebook/lib.ijr, teacher/lib.ijr
-- `RunWithProgress` - installer/app.ijr
-- `S` - tests/grammar/arrow_member.ijr
 - `safe` - tests/brute/brute.ijr
 - `safe_sum` - tests/brute/clean.ijr
 - `sample` - libraries/random/random.ijr
-- `SchedEvent` - libraries/sched/sched.ijr
-- `Scheduler` - libraries/sched/sched.ijr
 - `scoped_name_features` - tests/brute/brute.ijr
 - `scoped_val` - tests/brute/brute.ijr
 - `sdk_abs` - sdk/sdk.ijr
@@ -3787,7 +4526,6 @@ and example declares one. Names appear once per declaring file.
 - `sdk_ceil64` - sdk/sdk.ijr
 - `sdk_cos` - sdk/sdk.ijr
 - `sdk_cos64` - sdk/sdk.ijr
-- `SdkError` - sdk/sdk.ijr
 - `sdk_exp` - sdk/sdk.ijr
 - `sdk_exp64` - sdk/sdk.ijr
 - `sdk_floor` - sdk/sdk.ijr
@@ -3796,7 +4534,6 @@ and example declares one. Names appear once per declaring file.
 - `sdk_log64` - sdk/sdk.ijr
 - `sdk_pow` - sdk/sdk.ijr
 - `sdk_pow64` - sdk/sdk.ijr
-- `SdkRecommendation` - teacher/lib.ijr
 - `sdk_round` - sdk/sdk.ijr
 - `sdk_round64` - sdk/sdk.ijr
 - `sdk_sigmoid64` - sdk/sdk.ijr
@@ -3805,18 +4542,9 @@ and example declares one. Names appear once per declaring file.
 - `sdk_sqrt` - sdk/sdk.ijr
 - `sdk_sqrt64` - sdk/sdk.ijr
 - `sdk_tanh64` - sdk/sdk.ijr
-- `sdk_trunc` - sdk/sdk.ijr
-- `sdk_trunc64` - sdk/sdk.ijr
-- `Search` - src/jip/jip.ijr
 - `second` - tests/interp/ptr_arith.ijr
 - `seed` - libraries/random/random.ijr
 - `selfassign` - tests/interp/else_value.ijr
-- `Sep` - installer/core.ijr
-- `Server` - libraries/web/web.ijr
-- `ServeStatic` - libraries/web/web_app.ijr
-- `Session` - libraries/web/web.ijr
-- `Shape` - tests/compile_fail/where_class_unsatisfied.ijr, tests/grammar/member_order.ijr, tests/interp/slicing.ijr
-- `Shared` - tests/grammar/thread.ijr
 - `shlex_quote` - libraries/shlex/shlex.ijr
 - `shlex_safe` - libraries/shlex/shlex.ijr
 - `shlex_space` - libraries/shlex/shlex.ijr
@@ -3824,90 +4552,49 @@ and example declares one. Names appear once per declaring file.
 - `shorten` - libraries/textwrap/textwrap.ijr
 - `shout` - libraries/functools/functools_test.ijr, tests/interp/await_chain.ijr
 - `show` - tests/interp/await_user.ijr
-- `Show` - sdk/gpu_regs.ijr
 - `shuffle` - libraries/random/random.ijr
 - `shutil_archive` - libraries/shutil/shutil.ijr
-- `ShutilArchiveFormat` - libraries/shutil/shutil.ijr
 - `shutil_default_archive_formats` - libraries/shutil/shutil.ijr
 - `shutil_default_unpack_formats` - libraries/shutil/shutil.ijr
 - `shutil_extension_owner` - libraries/shutil/shutil.ijr
 - `shutil_find_archive` - libraries/shutil/shutil.ijr
 - `shutil_find_unpack` - libraries/shutil/shutil.ijr
-- `ShutilFormats` - libraries/shutil/shutil.ijr
 - `shutil_get_archive_formats` - libraries/shutil/shutil.ijr
 - `shutil_get_unpack_formats` - libraries/shutil/shutil.ijr
 - `shutil_register_archive_format` - libraries/shutil/shutil.ijr
 - `shutil_register_unpack_format` - libraries/shutil/shutil.ijr
-- `ShutilResult` - libraries/shutil/shutil.ijr
 - `shutil_unpack` - libraries/shutil/shutil.ijr
-- `ShutilUnpackFormat` - libraries/shutil/shutil.ijr
 - `shutil_unregister_archive_format` - libraries/shutil/shutil.ijr
 - `shutil_unregister_unpack_format` - libraries/shutil/shutil.ijr
 - `shutil_valid_extra_args` - libraries/shutil/shutil.ijr
-- `_sift_down` - libraries/heapq/heapq.ijr
-- `_sift_up` - libraries/heapq/heapq.ijr
 - `sigmoid` - sdk/ai_1k.ijr, sdk/ai_demo.ijr, tests/grammar/kernel.ijr
 - `sigmoid64` - tests/grammar/kernel.ijr
 - `signal_features` - tests/brute/brute.ijr
 - `signi` - libraries/math/math.ijr
-- `Simd64Abs` - sdk/sdk.ijr
-- `Simd64Binary` - sdk/sdk.ijr
-- `Simd64Div` - sdk/sdk.ijr
-- `Simd64Dot` - sdk/sdk.ijr
-- `Simd64Exp` - sdk/sdk.ijr
-- `Simd64Log` - sdk/sdk.ijr
-- `Simd64Matmul` - sdk/sdk.ijr
-- `Simd64Max` - sdk/sdk.ijr
-- `Simd64Min` - sdk/sdk.ijr
-- `Simd64Mul` - sdk/sdk.ijr
-- `Simd64Neg` - sdk/sdk.ijr
-- `Simd64Relu` - sdk/sdk.ijr
-- `Simd64Scale` - sdk/sdk.ijr
-- `Simd64Softmax` - sdk/sdk.ijr
-- `Simd64Sqrt` - sdk/sdk.ijr
-- `Simd64Sub` - sdk/sdk.ijr
-- `Simd64Sum` - sdk/sdk.ijr
-- `Simd64Unary` - sdk/sdk.ijr
-- `Simd64Vecadd` - sdk/sdk.ijr
-- `SimdDot` - sdk/sdk.ijr
 - `simd_features` - tests/brute/brute.ijr
-- `SimdMatmul` - sdk/sdk.ijr
-- `SimdRelu` - sdk/sdk.ijr
-- `SimdScale` - sdk/sdk.ijr
-- `SimdSum` - sdk/sdk.ijr
-- `SimdVecadd` - sdk/sdk.ijr
-- `SimpleCookie` - libraries/http/http.ijr
-- `SimpleNamespace` - libraries/types/types.ijr
 - `sin` - tests/grammar/kernel.ijr
-- `Sized` - tests/interp/classes.ijr
 - `sorted_copy` - libraries/statistics/statistics.ijr
-- `Spec` - src/jip/jip.ijr
 - `split` - libraries/str/str.ijr
-- `_split_lines` - libraries/textwrap/textwrap.ijr
-- `SplitSpace` - notebook/ipynb.ijr
-- `SplitWords` - src/jip/jip.ijr
 - `sq_ann` - tests/brute/brute.ijr
 - `sq_expr` - tests/brute/brute.ijr
 - `sqrt64` - tests/grammar/kernel.ijr
-- `Sqrt64` - sdk/amd_gpu_test.ijr
 - `square` - tests/grammar/funcref.ijr
-- `Square` - tests/interp/slicing.ijr
-- `Sre` - libraries/sre/sre.ijr
 - `sre_anchor_name` - libraries/sre/sre.ijr
 - `sre_category_name` - libraries/sre/sre.ijr
-- `SreError` - libraries/sre/sre.ijr
-- `SreNode` - libraries/sre/sre.ijr
 - `sre_opname` - libraries/sre/sre.ijr
 - `sre_parse` - libraries/sre/sre.ijr
-- `SreParser` - libraries/sre/sre.ijr
-- `SrePattern` - libraries/sre/sre.ijr
 - `sre_to_int` - libraries/sre/sre.ijr
-- `Stack` - libraries/collections/collections.ijr
 - `starts_with` - libraries/str/str.ijr
-- `StartsWith` - src/jip/jip.ijr
-- `stat_filemode` - libraries/stat/stat.ijr
-- `stat_filetype` - libraries/stat/stat.ijr
-- `StaticFile` - libraries/web/web_app.ijr
+- `stat_ST_ATIME` - libraries/stat/stat.ijr
+- `stat_ST_CTIME` - libraries/stat/stat.ijr
+- `stat_ST_DEV` - libraries/stat/stat.ijr
+- `stat_ST_GID` - libraries/stat/stat.ijr
+- `stat_ST_INO` - libraries/stat/stat.ijr
+- `stat_ST_MODE` - libraries/stat/stat.ijr
+- `stat_ST_MTIME` - libraries/stat/stat.ijr
+- `stat_ST_NLINK` - libraries/stat/stat.ijr
+- `stat_ST_SIZE` - libraries/stat/stat.ijr
+- `stat_ST_UID` - libraries/stat/stat.ijr
 - `stat_S_IFBLK` - libraries/stat/stat.ijr
 - `stat_S_IFCHR` - libraries/stat/stat.ijr
 - `stat_S_IFDIR` - libraries/stat/stat.ijr
@@ -3939,28 +4626,15 @@ and example declares one. Names appear once per declaring file.
 - `stat_S_IXGRP` - libraries/stat/stat.ijr
 - `stat_S_IXOTH` - libraries/stat/stat.ijr
 - `stat_S_IXUSR` - libraries/stat/stat.ijr
-- `stat_ST_ATIME` - libraries/stat/stat.ijr
-- `stat_ST_CTIME` - libraries/stat/stat.ijr
-- `stat_ST_DEV` - libraries/stat/stat.ijr
-- `stat_ST_GID` - libraries/stat/stat.ijr
-- `stat_ST_INO` - libraries/stat/stat.ijr
-- `stat_ST_MODE` - libraries/stat/stat.ijr
-- `stat_ST_MTIME` - libraries/stat/stat.ijr
-- `stat_ST_NLINK` - libraries/stat/stat.ijr
-- `stat_ST_SIZE` - libraries/stat/stat.ijr
-- `stat_ST_UID` - libraries/stat/stat.ijr
-- `StatusText` - installer/app.ijr
+- `stat_filemode` - libraries/stat/stat.ijr
+- `stat_filetype` - libraries/stat/stat.ijr
 - `stdev` - libraries/statistics/statistics.ijr
 - `step` - tests/grammar/await.ijr
-- `Step` - installer/core.ijr
-- `Store` - tests/grammar/section.ijr
 - `stored` - tests/interp/await_chain.ijr
-- `StringConst` - libraries/string/string.ijr
 - `string_is` - libraries/string/string.ijr
 - `string_lower` - libraries/string/string.ijr
 - `string_split` - libraries/string/string.ijr
 - `string_upper` - libraries/string/string.ijr
-- `StripAnsi` - notebook/ansi.ijr
 - `struct_align_of` - libraries/struct/struct.ijr
 - `struct_align_off` - libraries/struct/struct.ijr
 - `struct_bad_bytes` - libraries/struct/struct.ijr
@@ -3977,63 +4651,52 @@ and example declares one. Names appear once per declaring file.
 - `struct_start` - libraries/struct/struct.ijr
 - `struct_unpack` - libraries/struct/struct.ijr
 - `struct_width` - libraries/struct/struct.ijr
-- `Style` - installer/app.ijr
 - `sub` - tests/module/mathlib.ijr
 - `sum` - tests/e2e/array.ijr
 - `sum_array` - tests/brute/brute.ijr
 - `sum_to` - tests/brute/brute.ijr
 - `swap` - tests/interp/refs.ijr
-- `Swimmer` - tests/brute/brute.ijr
 - `tabnanny_check_lines` - libraries/tabnanny/tabnanny.ijr
 - `tabnanny_format_witnesses` - libraries/tabnanny/tabnanny.ijr
-- `TabnannyNag` - libraries/tabnanny/tabnanny.ijr
 - `tabnanny_process_tokens` - libraries/tabnanny/tabnanny.ijr
-- `TabnannyToken` - libraries/tabnanny/tabnanny.ijr
-- `TabnannyWhitespace` - libraries/tabnanny/tabnanny.ijr
-- `TabnannyWitness` - libraries/tabnanny/tabnanny.ijr
-- `TAbsVal` - torch/autograd_test.ijr
-- `TAdam` - torch/optim.ijr
-- `TAddEl` - torch/torch.ijr
 - `tail` - tests/interp/await_chain.ijr
 - `takeByRef` - tests/interp/object_semantics.ijr
 - `takeByValue` - tests/interp/object_semantics.ijr
 - `takes_int` - tests/interp/await_prop.ijr
 - `tanh` - tests/grammar/kernel.ijr
 - `tanh64` - tests/grammar/kernel.ijr
-- `tar_append` - libraries/tarfile/tarfile.ijr
 - `tar_BLKTYPE` - libraries/tarfile/tarfile.ijr
 - `tar_BLOCKSIZE` - libraries/tarfile/tarfile.ijr
-- `tar_build` - libraries/tarfile/tarfile.ijr
-- `tar_calc_chksums` - libraries/tarfile/tarfile.ijr
-- `tar_chr` - libraries/tarfile/tarfile.ijr
 - `tar_CHRTYPE` - libraries/tarfile/tarfile.ijr
 - `tar_CONTTYPE` - libraries/tarfile/tarfile.ijr
 - `tar_DIRTYPE` - libraries/tarfile/tarfile.ijr
-- `TarEntry` - libraries/tarfile/tarfile.ijr
 - `tar_FIFOTYPE` - libraries/tarfile/tarfile.ijr
-- `tar_fits_octal` - libraries/tarfile/tarfile.ijr
-- `tar_frombuf` - libraries/tarfile/tarfile.ijr
-- `tar_GNU_FORMAT` - libraries/tarfile/tarfile.ijr
 - `tar_GNUTYPE_LONGLINK` - libraries/tarfile/tarfile.ijr
 - `tar_GNUTYPE_LONGNAME` - libraries/tarfile/tarfile.ijr
-- `TarInfo` - libraries/tarfile/tarfile.ijr
+- `tar_GNU_FORMAT` - libraries/tarfile/tarfile.ijr
+- `tar_LNKTYPE` - libraries/tarfile/tarfile.ijr
+- `tar_RECORDSIZE` - libraries/tarfile/tarfile.ijr
+- `tar_REGTYPE` - libraries/tarfile/tarfile.ijr
+- `tar_SYMTYPE` - libraries/tarfile/tarfile.ijr
+- `tar_USTAR_FORMAT` - libraries/tarfile/tarfile.ijr
+- `tar_XGLTYPE` - libraries/tarfile/tarfile.ijr
+- `tar_XHDTYPE` - libraries/tarfile/tarfile.ijr
+- `tar_append` - libraries/tarfile/tarfile.ijr
+- `tar_build` - libraries/tarfile/tarfile.ijr
+- `tar_calc_chksums` - libraries/tarfile/tarfile.ijr
+- `tar_chr` - libraries/tarfile/tarfile.ijr
+- `tar_fits_octal` - libraries/tarfile/tarfile.ijr
+- `tar_frombuf` - libraries/tarfile/tarfile.ijr
 - `tar_is_tarfile` - libraries/tarfile/tarfile.ijr
 - `tar_itn` - libraries/tarfile/tarfile.ijr
-- `tar_LNKTYPE` - libraries/tarfile/tarfile.ijr
 - `tar_nti` - libraries/tarfile/tarfile.ijr
 - `tar_nts` - libraries/tarfile/tarfile.ijr
 - `tar_octal` - libraries/tarfile/tarfile.ijr
 - `tar_parse` - libraries/tarfile/tarfile.ijr
-- `tar_RECORDSIZE` - libraries/tarfile/tarfile.ijr
-- `tar_REGTYPE` - libraries/tarfile/tarfile.ijr
 - `tar_slice` - libraries/tarfile/tarfile.ijr
 - `tar_split_name` - libraries/tarfile/tarfile.ijr
 - `tar_stn` - libraries/tarfile/tarfile.ijr
-- `tar_SYMTYPE` - libraries/tarfile/tarfile.ijr
 - `tar_tobuf` - libraries/tarfile/tarfile.ijr
-- `tar_USTAR_FORMAT` - libraries/tarfile/tarfile.ijr
-- `tar_XGLTYPE` - libraries/tarfile/tarfile.ijr
-- `tar_XHDTYPE` - libraries/tarfile/tarfile.ijr
 - `tar_zero_block` - libraries/tarfile/tarfile.ijr
 - `tb_bytes` - libraries/zipfile/zipfile_test.ijr
 - `tb_hex` - libraries/struct/struct_test.ijr
@@ -4042,37 +4705,13 @@ and example declares one. Names appear once per declaring file.
 - `tb_pack2` - libraries/struct/struct_test.ijr
 - `tb_pack3` - libraries/struct/struct_test.ijr
 - `tb_pack6` - libraries/struct/struct_test.ijr
-- `TCrossEntropy` - torch/nn.ijr
-- `TDivEl` - torch/torch.ijr
-- `TDot` - torch/torch.ijr
-- `Temp` - tests/interp/classes.ijr
-- `TempDir` - notebook/kernel.ijr, teacher/lib.ijr
-- `TempFile` - src/jip/jip.ijr
-- `Template` - libraries/string/string.ijr
-- `TemplateContext` - libraries/web/web.ijr
 - `template_ident_char` - libraries/string/string.ijr
+- `template_lookup` - libraries/string/string.ijr
 - `templatelib_ascii` - libraries/templatelib/templatelib.ijr
 - `templatelib_convert` - libraries/templatelib/templatelib.ijr
-- `TemplatelibConvertResult` - libraries/templatelib/templatelib.ijr
 - `templatelib_convert_str` - libraries/templatelib/templatelib.ijr
-- `TemplatelibInterpolation` - libraries/templatelib/templatelib.ijr
-- `TemplatelibPart` - libraries/templatelib/templatelib.ijr
 - `templatelib_str_repr` - libraries/templatelib/templatelib.ijr
-- `TemplatelibTemplate` - libraries/templatelib/templatelib.ijr
-- `template_lookup` - libraries/string/string.ijr
-- `Tensor` - sdk/sdk.ijr
-- `Tensor64` - sdk/sdk.ijr
-- `TestCase` - libraries/unittest/unittest.ijr
-- `TestModule` - tests/module/imports.ijr
 - `text` - tests/interp/await_user.ijr
-- `TFillOf` - torch/torch.ijr
-- `TFromData` - torch/torch.ijr
-- `TFull` - torch/torch.ijr
-- `TGadd` - torch/torch.ijr
-- `TGrad` - torch/torch.ijr
-- `TGraph` - torch/torch.ijr
-- `Time` - libraries/datetime/datetime.ijr
-- `Timedelta` - libraries/datetime/datetime.ijr
 - `timedelta_millis` - libraries/datetime/datetime.ijr
 - `timedelta_new` - libraries/datetime/datetime.ijr
 - `timedelta_seconds` - libraries/datetime/datetime.ijr
@@ -4084,30 +4723,23 @@ and example declares one. Names appear once per declaring file.
 - `timeit_reindent` - libraries/timeit/timeit.ijr
 - `timeit_repeat` - libraries/timeit/timeit.ijr
 - `timeit_timer` - libraries/timeit/timeit.ijr
-- `Timezone` - libraries/datetime/datetime.ijr
 - `timezone_hours` - libraries/datetime/datetime.ijr
 - `timezone_seconds` - libraries/datetime/datetime.ijr
 - `timezone_utc` - libraries/datetime/datetime.ijr
-- `TLeaf` - torch/torch.ijr
-- `TLinear` - torch/nn.ijr
-- `TLog` - torch/torch.ijr
-- `TMatmul` - torch/torch.ijr
-- `TMLP` - torch/nn.ijr
-- `TMm` - torch/torch.ijr
-- `TMse` - torch/nn.ijr
-- `TMulEl` - torch/torch.ijr
-- `TNegEl` - torch/torch.ijr
-- `TNode` - torch/torch.ijr
-- `ToArr` - sdk/amd_gpu_test.ijr
-- `ToArr64` - sdk/amd_gpu_test.ijr
 - `to_float` - libraries/fractions/fractions.ijr
+- `to_lower` - libraries/str/str.ijr
+- `to_str` - libraries/fractions/fractions.ijr
+- `to_upper` - libraries/str/str.ijr
 - `tok` - libraries/tabnanny/tabnanny_test.ijr
-- `token_all_names` - libraries/token/token.ijr
-- `token_exact` - libraries/token/token.ijr
-- `TokenInfo` - libraries/tokenize/tokenize.ijr
 - `token_ISEOF` - libraries/token/token.ijr
 - `token_ISNONTERMINAL` - libraries/token/token.ijr
 - `token_ISTERMINAL` - libraries/token/token.ijr
+- `token_NT_OFFSET` - libraries/token/token.ijr
+- `token_N_TOKENS` - libraries/token/token.ijr
+- `token_all_names` - libraries/token/token.ijr
+- `token_exact` - libraries/token/token.ijr
+- `token_name` - libraries/token/token.ijr
+- `token_num` - libraries/token/token.ijr
 - `tokenize` - libraries/tokenize/tokenize.ijr
 - `tokenize_COMMENT` - libraries/tokenize/tokenize.ijr
 - `tokenize_DEDENT` - libraries/tokenize/tokenize.ijr
@@ -4115,26 +4747,18 @@ and example declares one. Names appear once per declaring file.
 - `tokenize_ENDMARKER` - libraries/tokenize/tokenize.ijr
 - `tokenize_ERRORTOKEN` - libraries/tokenize/tokenize.ijr
 - `tokenize_INDENT` - libraries/tokenize/tokenize.ijr
-- `tokenize_is_digit` - libraries/tokenize/tokenize.ijr
-- `tokenize_is_name_char` - libraries/tokenize/tokenize.ijr
-- `tokenize_is_name_start` - libraries/tokenize/tokenize.ijr
-- `tokenize_is_quote` - libraries/tokenize/tokenize.ijr
-- `tokenize_is_string_prefix` - libraries/tokenize/tokenize.ijr
 - `tokenize_NAME` - libraries/tokenize/tokenize.ijr
 - `tokenize_NEWLINE` - libraries/tokenize/tokenize.ijr
 - `tokenize_NL` - libraries/tokenize/tokenize.ijr
 - `tokenize_NUMBER` - libraries/tokenize/tokenize.ijr
 - `tokenize_OP` - libraries/tokenize/tokenize.ijr
-- `Tokenizer` - libraries/tokenize/tokenize.ijr
 - `tokenize_STRING` - libraries/tokenize/tokenize.ijr
-- `token_name` - libraries/token/token.ijr
-- `token_NT_OFFSET` - libraries/token/token.ijr
-- `token_N_TOKENS` - libraries/token/token.ijr
-- `token_num` - libraries/token/token.ijr
-- `to_lower` - libraries/str/str.ijr
+- `tokenize_is_digit` - libraries/tokenize/tokenize.ijr
+- `tokenize_is_name_char` - libraries/tokenize/tokenize.ijr
+- `tokenize_is_name_start` - libraries/tokenize/tokenize.ijr
+- `tokenize_is_quote` - libraries/tokenize/tokenize.ijr
+- `tokenize_is_string_prefix` - libraries/tokenize/tokenize.ijr
 - `toml_array_size` - libraries/tomllib/tomllib.ijr
-- `TomlDoc` - libraries/tomllib/tomllib.ijr
-- `TomlEntry` - libraries/tomllib/tomllib.ijr
 - `toml_entry_kind` - libraries/tomllib/tomllib.ijr
 - `toml_find` - libraries/tomllib/tomllib.ijr
 - `toml_frozen_prefix` - libraries/tomllib/tomllib.ijr
@@ -4159,21 +4783,12 @@ and example declares one. Names appear once per declaring file.
 - `toml_parse_base_int` - libraries/tomllib/tomllib.ijr
 - `toml_parse_float` - libraries/tomllib/tomllib.ijr
 - `toml_parse_int` - libraries/tomllib/tomllib.ijr
-- `TomlParser` - libraries/tomllib/tomllib.ijr
 - `toml_remove_underscores` - libraries/tomllib/tomllib.ijr
 - `toml_resolve` - libraries/tomllib/tomllib.ijr
 - `toml_split_on` - libraries/tomllib/tomllib.ijr
 - `toml_utf8` - libraries/tomllib/tomllib.ijr
 - `toml_valid_base` - libraries/tomllib/tomllib.ijr
-- `TOnes` - torch/torch.ijr
 - `top` - tests/interp/await_chain.ijr
-- `TopoVisit` - torch/torch.ijr
-- `TorchError` - torch/torch.ijr
-- `ToSdk` - torch/torch.ijr
-- `to_str` - libraries/fractions/fractions.ijr
-- `to_upper` - libraries/str/str.ijr
-- `TPow` - torch/optim.ijr
-- `TProp` - torch/torch.ijr
 - `traceback_cause_marker` - libraries/traceback/traceback.ijr
 - `traceback_context_marker` - libraries/traceback/traceback.ijr
 - `traceback_format_chain` - libraries/traceback/traceback.ijr
@@ -4192,27 +4807,12 @@ and example declares one. Names appear once per declaring file.
 - `traceback_print_stack` - libraries/traceback/traceback.ijr
 - `traceback_print_tb` - libraries/traceback/traceback.ijr
 - `traceback_source_line` - libraries/traceback/traceback.ijr
-- `TraceFrame` - libraries/traceback/traceback.ijr
-- `TraceSummary` - libraries/traceback/traceback.ijr
-- `TrainXor` - torch/nn_test.ijr
-- `TRand` - torch/torch.ijr
-- `TRelu` - torch/torch.ijr
-- `TReset` - torch/torch.ijr
 - `trim` - libraries/str/str.ijr
 - `trim_left` - libraries/str/str.ijr
 - `trim_right` - libraries/str/str.ijr
-- `TrimSpace` - notebook/ipynb.ijr
 - `triple` - examples/generics.ijr
-- `TSgd` - torch/optim.ijr
-- `TSoftmax` - torch/torch.ijr
-- `TSqrt` - torch/optim.ijr
-- `TSubEl` - torch/torch.ijr
-- `TSum` - torch/torch.ijr
-- `TTensor` - torch/torch.ijr
-- `TTrans` - torch/torch.ijr
 - `tuple_features` - tests/brute/brute.ijr
 - `tw_is_space` - libraries/textwrap/textwrap.ijr
-- `TypeRef` - libraries/typing/typing.ijr
 - `types` - libraries/tokenize/tokenize_test.ijr
 - `typing_assert_type` - libraries/typing/typing.ijr
 - `typing_cast` - libraries/typing/typing.ijr
@@ -4222,43 +4822,42 @@ and example declares one. Names appear once per declaring file.
 - `typing_make` - libraries/typing/typing.ijr
 - `typing_str` - libraries/typing/typing.ijr
 - `typing_union` - libraries/typing/typing.ijr
-- `TZeros` - torch/torch.ijr
-- `UHolder` - tests/brute/brute.ijr
 - `unescape` - libraries/html/html.ijr
 - `uniform` - libraries/random/random.ijr
 - `union_features` - tests/brute/brute.ijr
 - `union_pos_features` - tests/brute/brute.ijr
 - `union_take` - tests/brute/brute.ijr
 - `union_take2` - tests/brute/brute.ijr
-- `Unlock` - sdk/memory.ijr
 - `url_encode` - libraries/urllib/urllib.ijr
 - `url_hexdigit` - libraries/urllib/urllib.ijr
 - `url_hexval` - libraries/urllib/urllib.ijr
 - `url_join` - libraries/urllib/urllib.ijr
-- `UrlName` - src/jip/jip.ijr
 - `url_normpath` - libraries/urllib/urllib.ijr
 - `url_parse` - libraries/urllib/urllib.ijr
 - `url_parse_qsl` - libraries/urllib/urllib.ijr
-- `UrlParts` - libraries/urllib/urllib.ijr
 - `url_path_segments` - libraries/urllib/urllib.ijr
 - `url_query_get` - libraries/urllib/urllib.ijr
 - `url_quote` - libraries/urllib/urllib.ijr
 - `url_quote_plus` - libraries/urllib/urllib.ijr
-- `urlsafe_alphabet` - libraries/base64/base64.ijr
-- `urlsafe_b64decode` - libraries/base64/base64.ijr
-- `urlsafe_b64encode` - libraries/base64/base64.ijr
 - `url_splitext` - libraries/urllib/urllib.ijr
 - `url_unparse` - libraries/urllib/urllib.ijr
 - `url_unquote` - libraries/urllib/urllib.ijr
 - `url_unquote_plus` - libraries/urllib/urllib.ijr
 - `url_unreserved` - libraries/urllib/urllib.ijr
-- `Usage` - src/jip/jip.ijr
+- `urlsafe_alphabet` - libraries/base64/base64.ijr
+- `urlsafe_b64decode` - libraries/base64/base64.ijr
+- `urlsafe_b64encode` - libraries/base64/base64.ijr
 - `use_identity` - tests/brute/brute.ijr
-- `UserptrMap` - sdk/amd_gpu.ijr
-- `UserptrUnmap` - sdk/amd_gpu.ijr
 - `use_text` - tests/interp/await_user.ijr
-- `UUID` - libraries/uuid/uuid.ijr
 - `uuid4` - libraries/uuid/uuid.ijr
+- `uuid_NAMESPACE_DNS` - libraries/uuid/uuid.ijr
+- `uuid_NAMESPACE_OID` - libraries/uuid/uuid.ijr
+- `uuid_NAMESPACE_URL` - libraries/uuid/uuid.ijr
+- `uuid_NAMESPACE_X500` - libraries/uuid/uuid.ijr
+- `uuid_RESERVED_FUTURE` - libraries/uuid/uuid.ijr
+- `uuid_RESERVED_MICROSOFT` - libraries/uuid/uuid.ijr
+- `uuid_RESERVED_NCS` - libraries/uuid/uuid.ijr
+- `uuid_RFC_4122` - libraries/uuid/uuid.ijr
 - `uuid_bytes` - libraries/uuid/uuid.ijr
 - `uuid_bytes_le` - libraries/uuid/uuid.ijr
 - `uuid_from_bytes` - libraries/uuid/uuid.ijr
@@ -4266,22 +4865,14 @@ and example declares one. Names appear once per declaring file.
 - `uuid_from_hash` - libraries/uuid/uuid.ijr
 - `uuid_from_str` - libraries/uuid/uuid.ijr
 - `uuid_hex` - libraries/uuid/uuid.ijr
-- `uuid_hexstr` - libraries/uuid/uuid.ijr
 - `uuid_hex_value` - libraries/uuid/uuid.ijr
+- `uuid_hexstr` - libraries/uuid/uuid.ijr
 - `uuid_is_hex` - libraries/uuid/uuid.ijr
 - `uuid_max` - libraries/uuid/uuid.ijr
-- `uuid_NAMESPACE_DNS` - libraries/uuid/uuid.ijr
-- `uuid_NAMESPACE_OID` - libraries/uuid/uuid.ijr
-- `uuid_NAMESPACE_URL` - libraries/uuid/uuid.ijr
-- `uuid_NAMESPACE_X500` - libraries/uuid/uuid.ijr
 - `uuid_nil` - libraries/uuid/uuid.ijr
 - `uuid_parse_int` - libraries/uuid/uuid.ijr
 - `uuid_push_u16` - libraries/uuid/uuid.ijr
 - `uuid_push_u32` - libraries/uuid/uuid.ijr
-- `uuid_RESERVED_FUTURE` - libraries/uuid/uuid.ijr
-- `uuid_RESERVED_MICROSOFT` - libraries/uuid/uuid.ijr
-- `uuid_RESERVED_NCS` - libraries/uuid/uuid.ijr
-- `uuid_RFC_4122` - libraries/uuid/uuid.ijr
 - `uuid_str` - libraries/uuid/uuid.ijr
 - `uuid_u16` - libraries/uuid/uuid.ijr
 - `uuid_u32` - libraries/uuid/uuid.ijr
@@ -4289,22 +4880,17 @@ and example declares one. Names appear once per declaring file.
 - `uuid_valid_str` - libraries/uuid/uuid.ijr
 - `uuid_variant` - libraries/uuid/uuid.ijr
 - `uuid_version` - libraries/uuid/uuid.ijr
-- `_v` - libraries/colorsys/colorsys.ijr
 - `value_generic_features` - tests/brute/brute.ijr
 - `variadic_features` - tests/brute/brute.ijr
 - `variance` - libraries/statistics/statistics.ijr
-- `Vec` - tests/grammar/operator_overload.ijr
-- `Vec3` - tests/e2e/const.ijr, tests/e2e/operator.ijr
-- `VersionDir` - installer/core.ijr
 - `vget` - tests/brute/brute.ijr, tests/interp/template_call.ijr
 - `vsum` - tests/brute/brute.ijr
-- `WarningMessage` - libraries/warnings/warnings.ijr
-- `Warnings` - libraries/warnings/warnings.ijr
 - `warnings_actions` - libraries/warnings/warnings.ijr
 - `warnings_getaction` - libraries/warnings/warnings.ijr
 - `warnings_lower` - libraries/warnings/warnings.ijr
 - `warnings_prefix` - libraries/warnings/warnings.ijr
-- `Wave` - libraries/wave/wave.ijr
+- `wave_WAVE_FORMAT_EXTENSIBLE` - libraries/wave/wave.ijr
+- `wave_WAVE_FORMAT_PCM` - libraries/wave/wave.ijr
 - `wave_build` - libraries/wave/wave.ijr
 - `wave_parse` - libraries/wave/wave.ijr
 - `wave_push_tag` - libraries/wave/wave.ijr
@@ -4313,8 +4899,6 @@ and example declares one. Names appear once per declaring file.
 - `wave_tag` - libraries/wave/wave.ijr
 - `wave_u16` - libraries/wave/wave.ijr
 - `wave_u32` - libraries/wave/wave.ijr
-- `wave_WAVE_FORMAT_EXTENSIBLE` - libraries/wave/wave.ijr
-- `wave_WAVE_FORMAT_PCM` - libraries/wave/wave.ijr
 - `web_accept_loop` - libraries/web/web.ijr
 - `web_add32` - libraries/web/web.ijr
 - `web_allowed` - libraries/web/web.ijr
@@ -4324,12 +4908,12 @@ and example declares one. Names appear once per declaring file.
 - `web_before` - libraries/web/web.ijr
 - `web_bind` - libraries/web/web.ijr
 - `web_byte_at` - libraries/web/web.ijr
-- `web_bytes` - libraries/web/web.ijr
 - `web_byte_str` - libraries/web/web.ijr
+- `web_bytes` - libraries/web/web.ijr
 - `web_chunk` - libraries/web/web.ijr
+- `web_chunk_end` - libraries/web/web.ijr
 - `web_chunked` - libraries/web/web.ijr
 - `web_chunked_scan` - libraries/web/web.ijr
-- `web_chunk_end` - libraries/web/web.ijr
 - `web_close` - libraries/web/web.ijr
 - `web_connect_client` - libraries/web/web.ijr
 - `web_constant_eq` - libraries/web/web.ijr
@@ -4471,8 +5055,6 @@ and example declares one. Names appear once per declaring file.
 - `web_set_cookie_opts` - libraries/web/web.ijr
 - `web_sha1` - libraries/web/web.ijr
 - `web_sockaddr` - libraries/web/web.ijr
-- `WebSocket` - libraries/web/web.ijr
-- `WebSocketFrame` - libraries/web/web.ijr
 - `web_split` - libraries/web/web.ijr
 - `web_split_authority` - libraries/web/web.ijr
 - `web_split_ws` - libraries/web/web.ijr
@@ -4529,12 +5111,6 @@ and example declares one. Names appear once per declaring file.
 - `words` - libraries/textwrap/textwrap.ijr
 - `work` - tests/interp/await_user.ijr
 - `wrap` - libraries/textwrap/textwrap.ijr
-- `WriteAll` - notebook/kernel.ijr, src/jip/jip.ijr, teacher/lib.ijr
-- `WriteEnv` - installer/core.ijr
-- `WriteFile` - libraries/web/web_test.ijr
-- `WriteLock` - src/jip/jip.ijr
-- `WriteVer` - installer/core.ijr
-- `WsEcho` - libraries/web/web_app.ijr, libraries/web/web_test.ijr
 - `wsgiref_build_response` - libraries/wsgiref/wsgiref.ijr
 - `wsgiref_demo_app` - libraries/wsgiref/wsgiref.ijr
 - `wsgiref_formatparam` - libraries/wsgiref/wsgiref.ijr
@@ -4562,10 +5138,6 @@ and example declares one. Names appear once per declaring file.
 - `wsgiref_util_request_uri` - libraries/wsgiref/wsgiref.ijr
 - `wsgiref_util_setup_testing_defaults` - libraries/wsgiref/wsgiref.ijr
 - `wsgiref_util_shift_path_info` - libraries/wsgiref/wsgiref.ijr
-- `WSGIRequest` - libraries/wsgiref/wsgiref.ijr
-- `WSGIResponse` - libraries/wsgiref/wsgiref.ijr
-- `WSGIServer` - libraries/wsgiref/wsgiref.ijr
-- `WsRoute` - libraries/web/web.ijr
 - `xml_ATTRIBUTE_NODE` - libraries/xml/xml.ijr
 - `xml_CDATA_SECTION_NODE` - libraries/xml/xml.ijr
 - `xml_COMMENT_NODE` - libraries/xml/xml.ijr
@@ -4578,8 +5150,6 @@ and example declares one. Names appear once per declaring file.
 - `xml_EMPTY_PREFIX` - libraries/xml/xml.ijr
 - `xml_ENTITY_NODE` - libraries/xml/xml.ijr
 - `xml_ENTITY_REFERENCE_NODE` - libraries/xml/xml.ijr
-- `xml_escape` - libraries/xml/xml.ijr
-- `xml_escape_entities` - libraries/xml/xml.ijr
 - `xml_FILTER_ACCEPT` - libraries/xml/xml.ijr
 - `xml_FILTER_REJECT` - libraries/xml/xml.ijr
 - `xml_FILTER_SKIP` - libraries/xml/xml.ijr
@@ -4590,46 +5160,47 @@ and example declares one. Names appear once per declaring file.
 - `xml_INVALID_CHARACTER_ERR` - libraries/xml/xml.ijr
 - `xml_INVALID_MODIFICATION_ERR` - libraries/xml/xml.ijr
 - `xml_INVALID_STATE_ERR` - libraries/xml/xml.ijr
-- `xml_join_qname` - libraries/xml/xml.ijr
 - `xml_NAMESPACE_ERR` - libraries/xml/xml.ijr
-- `XmlNamespaces` - libraries/xml/xml.ijr
-- `xml_NO_DATA_ALLOWED_ERR` - libraries/xml/xml.ijr
-- `XmlNode` - libraries/xml/xml.ijr
 - `xml_NODE_CLONED` - libraries/xml/xml.ijr
 - `xml_NODE_DELETED` - libraries/xml/xml.ijr
 - `xml_NODE_IMPORTED` - libraries/xml/xml.ijr
 - `xml_NODE_RENAMED` - libraries/xml/xml.ijr
-- `xml_NO_MODIFICATION_ALLOWED_ERR` - libraries/xml/xml.ijr
 - `xml_NOTATION_NODE` - libraries/xml/xml.ijr
 - `xml_NOT_FOUND_ERR` - libraries/xml/xml.ijr
 - `xml_NOT_SUPPORTED_ERR` - libraries/xml/xml.ijr
+- `xml_NO_DATA_ALLOWED_ERR` - libraries/xml/xml.ijr
+- `xml_NO_MODIFICATION_ALLOWED_ERR` - libraries/xml/xml.ijr
 - `xml_PROCESSING_INSTRUCTION_NODE` - libraries/xml/xml.ijr
-- `xml_quoteattr` - libraries/xml/xml.ijr
-- `xml_replace` - libraries/xml/xml.ijr
 - `xml_SHOW_ALL` - libraries/xml/xml.ijr
 - `xml_SHOW_ATTRIBUTE` - libraries/xml/xml.ijr
 - `xml_SHOW_ELEMENT` - libraries/xml/xml.ijr
 - `xml_SHOW_TEXT` - libraries/xml/xml.ijr
-- `xml_split_arg` - libraries/xml/xml.ijr
-- `xml_split_qname` - libraries/xml/xml.ijr
-- `XmlStep` - libraries/xml/xml.ijr
 - `xml_SYNTAX_ERR` - libraries/xml/xml.ijr
 - `xml_TEXT_NODE` - libraries/xml/xml.ijr
-- `XmlTree` - libraries/xml/xml.ijr
+- `xml_VALIDATION_ERR` - libraries/xml/xml.ijr
+- `xml_WRONG_DOCUMENT_ERR` - libraries/xml/xml.ijr
+- `xml_XHTML_NAMESPACE` - libraries/xml/xml.ijr
+- `xml_XMLNS_NAMESPACE` - libraries/xml/xml.ijr
+- `xml_XML_NAMESPACE` - libraries/xml/xml.ijr
+- `xml_escape` - libraries/xml/xml.ijr
+- `xml_escape_entities` - libraries/xml/xml.ijr
+- `xml_join_qname` - libraries/xml/xml.ijr
+- `xml_quoteattr` - libraries/xml/xml.ijr
+- `xml_replace` - libraries/xml/xml.ijr
+- `xml_split_arg` - libraries/xml/xml.ijr
+- `xml_split_qname` - libraries/xml/xml.ijr
 - `xml_trim` - libraries/xml/xml.ijr
 - `xml_unescape` - libraries/xml/xml.ijr
 - `xml_unescape_entities` - libraries/xml/xml.ijr
 - `xml_unescape_full` - libraries/xml/xml.ijr
 - `xml_unquote_val` - libraries/xml/xml.ijr
-- `xml_VALIDATION_ERR` - libraries/xml/xml.ijr
-- `xml_WRONG_DOCUMENT_ERR` - libraries/xml/xml.ijr
-- `xml_XHTML_NAMESPACE` - libraries/xml/xml.ijr
-- `xml_XML_NAMESPACE` - libraries/xml/xml.ijr
-- `xml_XMLNS_NAMESPACE` - libraries/xml/xml.ijr
 - `yiq_to_rgb` - libraries/colorsys/colorsys.ijr
 - `zero` - tests/brute/brute.ijr
-- `Zero` - sdk/memory.ijr
 - `zeros` - sdk/ai_1k.ijr
+- `zip_ZIP_BZIP2` - libraries/zipfile/zipfile.ijr
+- `zip_ZIP_DEFLATED` - libraries/zipfile/zipfile.ijr
+- `zip_ZIP_LZMA` - libraries/zipfile/zipfile.ijr
+- `zip_ZIP_STORED` - libraries/zipfile/zipfile.ijr
 - `zip_append` - libraries/zipfile/zipfile.ijr
 - `zip_build` - libraries/zipfile/zipfile.ijr
 - `zip_bytes_to_str` - libraries/zipfile/zipfile.ijr
@@ -4638,10 +5209,8 @@ and example declares one. Names appear once per declaring file.
 - `zip_default_date` - libraries/zipfile/zipfile.ijr
 - `zip_dos_date` - libraries/zipfile/zipfile.ijr
 - `zip_dos_time` - libraries/zipfile/zipfile.ijr
-- `ZipEntry` - libraries/zipfile/zipfile.ijr
 - `zip_find_end` - libraries/zipfile/zipfile.ijr
 - `zip_index` - libraries/zipfile/zipfile.ijr
-- `ZipInfo` - libraries/zipfile/zipfile.ijr
 - `zip_is_zipfile` - libraries/zipfile/zipfile.ijr
 - `zip_parse` - libraries/zipfile/zipfile.ijr
 - `zip_push_u16` - libraries/zipfile/zipfile.ijr
@@ -4652,7 +5221,3 @@ and example declares one. Names appear once per declaring file.
 - `zip_str_to_bytes` - libraries/zipfile/zipfile.ijr
 - `zip_u16` - libraries/zipfile/zipfile.ijr
 - `zip_u32` - libraries/zipfile/zipfile.ijr
-- `zip_ZIP_BZIP2` - libraries/zipfile/zipfile.ijr
-- `zip_ZIP_DEFLATED` - libraries/zipfile/zipfile.ijr
-- `zip_ZIP_LZMA` - libraries/zipfile/zipfile.ijr
-- `zip_ZIP_STORED` - libraries/zipfile/zipfile.ijr
