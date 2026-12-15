@@ -227,13 +227,6 @@ with a minimal repro.  They feed the Ijr++ work.
 
   `== -1` works; or assign the result to an `int` first (`int hit = s.find(...)`).
 
-- Scientific-notation float literals are not parsed (`1.5e3` becomes `1.5`
-  followed by an identifier `e3`):
-
-      func main() -> int:
-          float x = 1.5e3
-          return int(x)
-
 - An empty array literal has no element type to infer at a typed parameter:
 
       func size_of(array[int](xs)) -> int:
@@ -266,3 +259,20 @@ with a minimal repro.  They feed the Ijr++ work.
 
       func count(array[int](xs)) -> int:   ` copies xs on every call
           return xs.size()
+
+- Function arguments are not evaluated left-to-right (observed right-to-left
+  on this backend), so side effects in one argument list differ from Python:
+
+      class Ctr():
+          Public int n = 0
+          Public func bump(child: self) -> int:
+              self.n += 1
+              return self.n
+
+      func main() -> int:
+          Ctr c
+          printl(c.bump(), " ", c.bump(), " ", c.bump())   ` prints 3 2 1
+          return 0
+
+  Python prints `1 2 3`.  Split the calls into separate statements when the
+  order matters.
