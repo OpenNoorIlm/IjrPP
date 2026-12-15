@@ -317,7 +317,7 @@ inline double input_float(const std::string& prompt = "") {
     // semantics and a user type's operator/ is left alone. min / -1 is the
     // other signed overflow trap; it wraps, as the interpreter's 32-bit
     // arithmetic does.
-    out << "template<class A, class B> inline auto idiv(A a, B b) -> decltype(a / b) {\n";
+    out << "template<class A, class B> constexpr inline auto idiv(A a, B b) -> decltype(a / b) {\n";
     out << "    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {\n";
     out << "        if (b == 0) throw std::runtime_error(\"division by zero\");\n";
     out << "        if constexpr (std::is_signed_v<A> && std::is_signed_v<B>)\n";
@@ -325,7 +325,7 @@ inline double input_float(const std::string& prompt = "") {
     out << "    }\n";
     out << "    return a / b;\n";
     out << "}\n";
-    out << "template<class A, class B> inline auto imod(A a, B b) -> decltype(a % b) {\n";
+    out << "template<class A, class B> constexpr inline auto imod(A a, B b) -> decltype(a % b) {\n";
     out << "    if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {\n";
     out << "        if (b == 0) throw std::runtime_error(\"modulo by zero\");\n";
     out << "        if constexpr (std::is_signed_v<A> && std::is_signed_v<B>)\n";
@@ -341,6 +341,11 @@ inline double input_float(const std::string& prompt = "") {
     out << R"CPP(namespace ijr {
 // a->b where a may be an object (like the interpreter) or a pointer.
 template <class T> inline T* arrow(T& v) { return &v; }
+// The value of an else arm: the arm expression, or R{} when it is void.
+template <class R, class F> inline R arm_value(F f) {
+    if constexpr (std::is_void_v<std::invoke_result_t<F>>) { f(); return R{}; }
+    else return f();
+}
 template <class T> inline T* arrow(T* v) { return v; }
 inline std::string to_str(const std::string& s){ return s; }
 inline std::string to_str(const char* s){ return std::string(s); }
@@ -1569,13 +1574,19 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
             std::string arm;
             {
                 FlagGuard no_auto_arm(no_auto_await_, true);
+                bool lone_expr = el->els.stmts.size() == 1 &&
+                                 dynamic_cast<ExprStmt*>(el->els.stmts[0].get());
                 for (auto& st : el->els.stmts) {
                     if (auto* c = dynamic_cast<CallErrStmt*>(st.get()))
                         arm += "throw " + type_to_str(c->type) + "(" + exprs_csv(c->args) + "); ";
                     else if (auto* rs = dynamic_cast<ReturnStmt*>(st.get()))
                         arm += "co_return " + (rs->value ? expr_str(*rs->value, false) : ty + "{}") + "; ";
-                    else if (auto* esx = dynamic_cast<ExprStmt*>(st.get()))
-                        arm += expr_str(*esx->expr, false) + "; ";
+                    else if (auto* esx = dynamic_cast<ExprStmt*>(st.get())) {
+                        std::string ax = expr_str(*esx->expr, false);
+                        if (lone_expr)   // the arm value (or {} when the arm is void)
+                            arm += "co_return ijr::arm_value<" + ty + ">([&]() { return " + ax + "; }); ";
+                        else arm += ax + "; ";
+                    }
                 }
             }
             return "co_await ([&]() -> ijr::Task<" + ty + "> { try { co_return co_await (" + ao + "); } catch (const std::exception& __e) { ijr::set_error(__e.what()); " + arm + "co_return " + ty + "{}; } }())";
@@ -1587,13 +1598,21 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
         std::string v = expr_str(*el->value, false);
         std::string av = "ijr::await_value(" + v + ")";
         std::string arm;
+        // A lone expression arm IS the fallback value (`else -1`), not a
+        // statement to run before the default return.
+        bool lone_expr = el->els.stmts.size() == 1 &&
+                         dynamic_cast<ExprStmt*>(el->els.stmts[0].get());
         for (auto& st : el->els.stmts) {
             if (auto* c = dynamic_cast<CallErrStmt*>(st.get()))
                 arm += "throw " + type_to_str(c->type) + "(" + exprs_csv(c->args) + "); ";
             else if (auto* rs = dynamic_cast<ReturnStmt*>(st.get()))
                 arm += "return " + (rs->value ? expr_str(*rs->value, false) : "") + "; ";
-            else if (auto* esx = dynamic_cast<ExprStmt*>(st.get()))
-                arm += expr_str(*esx->expr, false) + "; ";
+            else if (auto* esx = dynamic_cast<ExprStmt*>(st.get())) {
+                std::string ax = expr_str(*esx->expr, false);
+                if (lone_expr)   // the arm value (or {} when the arm is void)
+                    arm += "return ijr::arm_value<decltype(" + av + ")>([&]() { return " + ax + "; }); ";
+                else arm += ax + "; ";
+            }
         }
         return "([&]() -> decltype(" + av + ") { try { return " + av + "; } catch (const std::exception& __e) { ijr::set_error(__e.what()); " + arm + "return (decltype(" + av + ")){}; } }())";
     }

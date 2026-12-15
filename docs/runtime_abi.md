@@ -127,6 +127,7 @@ after_fn
 await_or
 await_value
 await_wait
+arm_value
 arrow
 barrier
 bitlen
