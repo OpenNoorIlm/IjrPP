@@ -280,6 +280,12 @@ static inline long __ijr_syscall(long n, long a1 = 0, long a2 = 0, long a3 = 0, 
     // runtime surface it was generated against (docs/runtime_abi.md).
     out << "// Ijr++ runtime ABI " << kRuntimeAbi << "\n";
     out << "#ifndef IJR_RUNTIME_ABI\n#define IJR_RUNTIME_ABI " << kRuntimeAbi << "\n#endif\n";
+    // Containers print readably (arrays, pairs) - declared before print so
+    // unqualified lookup in the variadic template finds them.
+    out << "template<class T> std::ostream& operator<<(std::ostream& os, const std::vector<T>& v) {\n";
+    out << "    os << \"[\"; for (size_t i = 0; i < v.size(); ++i) { if (i) os << \", \"; os << v[i]; } return os << \"]\"; }\n";
+    out << "template<class A, class B> std::ostream& operator<<(std::ostream& os, const std::pair<A, B>& p) {\n";
+    out << "    return os << \"(\" << p.first << \", \" << p.second << \")\"; }\n";
     // Built-in Ijr++ print/printl (emit to stdout) - variadic.
     out << "template<class... Ts> void print(const Ts&... vs) { ((std::cout << vs), ...); }\n";
     out << "template<class... Ts> void printl(const Ts&... vs) { ((std::cout << vs), ...); std::cout << '\\n'; }\n";
@@ -1233,6 +1239,9 @@ std::string CodeGen::stmts_str(std::vector<StmtPtr>& stmts) {
         }
         else if (dynamic_cast<ContinueStmt*>(s.get())) {
             out << "continue;\n";
+        }
+        else if (auto* bb = dynamic_cast<BlockStmt*>(s.get())) {
+            out << stmts_str(bb->body);   // same scope, no braces
         }
         else if (auto* cb = dynamic_cast<ComptimeBlockStmt*>(s.get())) {
             out << stmts_str(cb->body);   // no braces: the declarations stay visible
