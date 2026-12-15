@@ -181,7 +181,10 @@ public:
     // Run one cell in the session. Errors are reported in the result and
     // never escape, so the session survives them. timeoutMs > 0 aborts a
     // cell that runs longer than that (state is kept, like an interrupt).
-    CellResult execCell(const std::string& code, CellKind kind, int timeoutMs = 0);
+    // onOutput (when set) receives captured stdout as it is produced, so a
+    // host can stream it before the cell finishes.
+    CellResult execCell(const std::string& code, CellKind kind, int timeoutMs = 0,
+                        const std::function<void(const std::string&)>& onOutput = {});
     // Clear everything the session declared and start again from the base
     // program (a "restart kernel").
     void restartSession();

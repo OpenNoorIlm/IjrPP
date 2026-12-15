@@ -66,6 +66,26 @@ $QML func RunCell(str(code)) -> str:
 $QML func RunCellAt(str(code), str(kind), int(index)) -> str:
     return Kernel::ExecTagged(code, kind, index)
 
+` ---------------- streaming a cell (non-blocking) ----------------
+` BeginCell starts the cell; PollCell returns the output that arrived since
+` the last call; CellBusy says whether it is still running; CellResult is the
+` final formatted result (replace the streamed text with it).
+
+$QML func BeginCellAt(str(code), str(kind), int(index)) -> str:
+    return Kernel::Begin(code, kind, index)
+
+$QML func PollCell() -> str:
+    return Kernel::Poll()
+
+$QML func CellBusy() -> bool:
+    return Kernel::Busy()
+
+$QML func CellResult() -> str:
+    return Kernel::Result()
+
+$QML func CellStreamCount() -> int:
+    return Kernel::streamCount
+
 ` ---------------- executed-cell history ----------------
 ` Entries are newest first: index 0 is the most recently run cell.
 

@@ -109,6 +109,28 @@ func main() -> int:
     if not Has(o6, "alive"):
         return Fail(6, "session survives an error", o6)
 
+    ` --- streaming: OUTPUT chunks arrive before the final RESULT ---
+    str berr = BeginCellAt("printl(\"stream one\")\nprintl(\"stream two\")\nprintl(\"stream three\")\n", "main", 3)
+    if berr != "":
+        return Fail(88, "streaming starts", berr)
+    str streamed = ""
+    int spins = 0
+    while CellBusy() and spins < 2000:
+        streamed = streamed + PollCell()
+        std::this_thread::sleep_for(std::chrono::milliseconds(1))
+        spins = spins + 1
+    if CellBusy():
+        return Fail(89, "streaming finishes", std::to_string(spins))
+    if CellStreamCount() < 3:
+        return Fail(90, "several OUTPUT messages", std::to_string(CellStreamCount()))
+    int s1 = streamed.find("stream one\n")
+    int s2 = streamed.find("stream two\n")
+    int s3 = streamed.find("stream three\n")
+    if s1 < 0 or s2 < 0 or s3 < 0 or not (s1 < s2 and s2 < s3):
+        return Fail(91, "streamed text arrives in order", streamed)
+    if not Has(CellResult(), "stream one") or not Has(CellResult(), "stream three"):
+        return Fail(92, "the RESULT repeats the full output", CellResult())
+
     ` --- history is capped and keeps the newest entries ---
     for (int i = 0; i < 50; i++):
         RunCellAs("1\n", "main")

@@ -124,32 +124,119 @@ Window {
         cellList.positionViewAtIndex(i, ListView.Beginning)
     }
 
-    function runCell(i) {
-        if (i < 0 || i >= cells.count) return
+    // ---- running cells, one at a time, with streamed output ----
+    // The kernel runs in another process: BeginCell starts a cell, a Timer
+    // polls the streamed OUTPUT chunks and appends them, and the final
+    // RESULT replaces them (it is the complete output).
+
+    property int runningCell: -1
+    property bool cellRunning: false
+    property var runQueue: []
+    property int advanceAfter: -1
+
+    function rangeCells(from, to) {
+        var r = []
+        for (var i = from; i < to; i++) r.push(i)
+        return r
+    }
+
+    // Append streamed text to the cell's last text block.
+    function appendOutput(i, chunk) {
+        if (chunk.length === 0) return
+        var blocks = parseBlocks(cells.get(i).blocks)
+        var last = blocks.length > 0 ? blocks[blocks.length - 1] : null
+        if (last === null || last.t !== "text") {
+            last = { "t": "text", "s": "" }
+            blocks.push(last)
+        }
+        last.s = last.s + chunk
+        cells.setProperty(i, "blocks", JSON.stringify(blocks))
+    }
+
+    function startCell(i) {
+        if (cellRunning || i < 0 || i >= cells.count) return false
         var cell = cells.get(i)
-        if (cell.kind === "markdown") return
+        if (cell.kind === "markdown") return false
+        focusedCell = i
+        runningCell = i
+        cellRunning = true
+        cells.setProperty(i, "blocks", "")
         // The tag lets the history entry find this cell again.
-        var out = ijr.RunCellAt(cell.code, cell.kind, i)
+        ijr.BeginCellAt(cell.code, cell.kind, i)
+        if (ijr.CellBusy()) cellPoll.start()
+        else pollCell()
+        return true
+    }
+
+    function pollCell() {
+        if (!cellRunning) return
+        var i = runningCell
+        var chunk = ijr.PollCell()
+        if (chunk.length > 0) appendOutput(i, chunk)
+        if (ijr.CellBusy()) return
+        cellPoll.stop()
+        var out = ijr.CellResult()
         cells.setProperty(i, "blocks", out.length > 0 ? JSON.stringify([{ "t": "text", "s": out }]) : "")
         var m = /^\[(\d+)\]/.exec(out)
         if (m) cells.setProperty(i, "exec", parseInt(m[1]))
+        finishCell(i)
+    }
+
+    function finishCell(i) {
+        cellRunning = false
+        runningCell = -1
         refreshHistory()
+        if (advanceAfter === i) {
+            var next = Math.min(i + 1, cells.count - 1)
+            focusedCell = next
+            scrollToCell(next)
+            advanceAfter = -1
+        }
+        pumpQueue()
+    }
+
+    function pumpQueue() {
+        if (cellRunning) return
+        while (runQueue.length > 0) {
+            var i = runQueue.shift()
+            if (i >= 0 && i < cells.count && cells.get(i).kind !== "markdown") {
+                startCell(i)
+                return
+            }
+        }
+    }
+
+    function enqueue(indices) {
+        runQueue = runQueue.concat(indices)
+        pumpQueue()
+    }
+
+    function runCell(i) {
+        enqueue([i])
     }
 
     function runAbove(i) {
-        for (var k = 0; k < i && k < cells.count; k++) runCell(k)
+        enqueue(rangeCells(0, Math.min(i, cells.count)))
     }
 
     function runBelow(i) {
-        for (var k = i + 1; k < cells.count; k++) runCell(k)
+        enqueue(rangeCells(i + 1, cells.count))
     }
 
     // Shift+Enter: run the focused cell, then move to the next one.
     function runAndAdvance(i) {
-        runCell(i)
-        var next = Math.min(i + 1, cells.count - 1)
-        focusedCell = next
-        scrollToCell(next)
+        if (i < 0 || i >= cells.count || cells.get(i).kind === "markdown") return
+        advanceAfter = i
+        enqueue([i])
+    }
+
+    // Abandon a running cell / queue (restart, clear, open).
+    function stopRunning() {
+        cellPoll.stop()
+        cellRunning = false
+        runningCell = -1
+        runQueue = []
+        advanceAfter = -1
     }
 
     function checkCell(i) {
@@ -161,7 +248,7 @@ Window {
     }
 
     function runAll() {
-        for (var i = 0; i < cells.count; i++) runCell(i)
+        enqueue(rangeCells(0, cells.count))
     }
 
     // ---- executed-cell history (backed by the kernel) ----
@@ -307,6 +394,14 @@ Window {
 
     ListModel { id: historyModel }
 
+    // Polls the kernel while a cell runs, so streamed output shows up live.
+    Timer {
+        id: cellPoll
+        interval: 30
+        repeat: true
+        onTriggered: root.pollCell()
+    }
+
     Timer {
         id: shotTimer
         interval: 400
@@ -346,6 +441,7 @@ Window {
             status.text = "cannot read " + notebookPath.text
             return
         }
+        stopRunning()
         deserialize(text)
         ijr.ClearHistory()
         refreshHistory()
@@ -417,8 +513,8 @@ Window {
             ActionButton { text: "Open"; onClicked: openNote() }
             ActionButton { text: "Save"; onClicked: saveNote() }
             ActionButton { text: "＋ Cell"; onClicked: root.addCell("") }
-            ActionButton { text: "Clear"; onClicked: { cells.clear(); root.addCell(""); ijr.ClearHistory(); root.refreshHistory() } }
-            ActionButton { text: "⟲ Restart"; onClicked: { status.text = ijr.RestartKernel(); root.refreshHistory() } }
+            ActionButton { text: "Clear"; onClicked: { root.stopRunning(); cells.clear(); root.addCell(""); ijr.ClearHistory(); root.refreshHistory() } }
+            ActionButton { text: "⟲ Restart"; onClicked: { root.stopRunning(); status.text = ijr.RestartKernel(); root.refreshHistory() } }
             ActionButton { text: "▶ Run all"; primary: true; onClicked: root.runAll() }
         }
 
@@ -558,6 +654,12 @@ Window {
                             text: "⌫ out"
                             visible: model.kind !== "markdown"
                             onClicked: { cells.setProperty(index, "blocks", ""); cells.setProperty(index, "exec", 0) }
+                        }
+                        Text {
+                            visible: root.runningCell === index
+                            text: "● running"
+                            color: root.accent2
+                            font.pixelSize: 11
                         }
                         ActionButton { text: "Check"; visible: model.kind !== "markdown"; onClicked: root.checkCell(index) }
                         ActionButton { text: "▶ Run"; primary: true; visible: model.kind !== "markdown"; onClicked: { root.focusedCell = index; root.runCell(index) } }

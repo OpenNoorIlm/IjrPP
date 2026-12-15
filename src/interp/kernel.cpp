@@ -70,8 +70,19 @@ Kernel::Kernel(Program& base, std::vector<std::string> modulePaths) {
     timeoutMs_ = envCellTimeout();
 }
 
-CellResult Kernel::exec(const std::string& code, CellKind kind) {
-    return interp_.execCell(code, kind, timeoutMs_);
+CellResult Kernel::exec(const std::string& code, CellKind kind, int requestId) {
+    // The interpreter redirects std::cout while the cell runs; keep the real
+    // stream so streamed OUTPUT messages bypass that capture.
+    std::streambuf* realOut = std::cout.rdbuf();
+    auto emit = [realOut, requestId](const std::string& chunk) {
+        if (!realOut || chunk.empty()) return;
+        std::string header = "OUTPUT " + std::to_string(requestId) + " " +
+                             std::to_string(chunk.size()) + "\n";
+        realOut->sputn(header.data(), (std::streamsize)header.size());
+        realOut->sputn(chunk.data(), (std::streamsize)chunk.size());
+        realOut->pubsync();
+    };
+    return interp_.execCell(code, kind, timeoutMs_, emit);
 }
 
 void Kernel::restart() {
@@ -98,7 +109,7 @@ int Kernel::serve() {
             std::string code(len, '\0');
             if (len > 0 && !std::cin.read(&code[0], (std::streamsize)len)) break;
             CellKind k = (kind == "main") ? CellKind::Main : CellKind::Normal;
-            writeResult(id, exec(code, k));
+            writeResult(id, exec(code, k, id));
         } else if (cmd == "RESTART") {
             int id = 0;
             hs >> id;

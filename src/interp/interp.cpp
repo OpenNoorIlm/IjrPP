@@ -411,16 +411,56 @@ Value defaultForType(const TypeNode& t) {
 // ---------------------------------------------------------------- interpreter impl
 
 // Captures everything written to std::cout while it is alive (used to turn
-// a cell's prints into a kernel response).
+// a cell's prints into a kernel response). When onChunk is set, complete
+// lines (and large partial buffers) are handed to it as they are written, so
+// a kernel can stream output while the cell is still running.
 struct CoutCapture {
-    std::ostringstream buf;
+    struct Buf : std::streambuf {
+        std::ostringstream sink;
+        std::string pending;
+        std::function<void(const std::string&)> onChunk;
+
+        void emitPending() {
+            if (pending.empty()) return;
+            if (onChunk) onChunk(pending);
+            pending.clear();
+        }
+        void append(const char* s, std::streamsize n) {
+            sink.write(s, n);
+            pending.append(s, (size_t)n);
+            size_t nl = pending.rfind('\n');
+            if (nl != std::string::npos) {
+                if (onChunk) onChunk(pending.substr(0, nl + 1));
+                pending.erase(0, nl + 1);
+            } else if (pending.size() >= 4096) {
+                emitPending();
+            }
+        }
+        int_type overflow(int_type ch) override {
+            if (ch == traits_type::eof()) return traits_type::not_eof(ch);
+            char c = (char)ch;
+            append(&c, 1);
+            return ch;
+        }
+        std::streamsize xsputn(const char* s, std::streamsize n) override {
+            append(s, n);
+            return n;
+        }
+        int sync() override { emitPending(); return 0; }
+    };
+
+    Buf sb;
     std::streambuf* old = nullptr;
     bool active = false;
-    explicit CoutCapture(bool on) {
-        if (on) { old = std::cout.rdbuf(buf.rdbuf()); active = true; }
+    explicit CoutCapture(bool on, const std::function<void(const std::string&)>& cb = {}) {
+        sb.onChunk = cb;
+        if (on) { old = std::cout.rdbuf(&sb); active = true; }
     }
-    ~CoutCapture() { if (active) std::cout.rdbuf(old); }
-    std::string str() { return buf.str(); }
+    ~CoutCapture() {
+        sb.emitPending();
+        if (active) std::cout.rdbuf(old);
+    }
+    std::string str() { return sb.sink.str(); }
 };
 
 std::vector<std::string> splitLines(const std::string& s) {
@@ -2845,9 +2885,10 @@ struct InterpImpl {
     // `capture` redirects std::cout into the returned output (the REPL keeps
     // it off so prompts and input() stay interactive).
     SnippetResult runSnippet(const std::string& code, bool mainCell, bool capture = true,
-                             int timeoutMs = 0) {
+                             int timeoutMs = 0,
+                             const std::function<void(const std::string&)>& onOutput = {}) {
         SnippetResult r;
-        CoutCapture cap(capture);
+        CoutCapture cap(capture, onOutput);
         hasDeadline = timeoutMs > 0;
         if (hasDeadline)
             deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -3218,12 +3259,13 @@ void Interpreter::clearPauseHook() {
     impl_->in.pauseHook = nullptr;
 }
 
-CellResult Interpreter::execCell(const std::string& code, CellKind kind, int timeoutMs) {
+CellResult Interpreter::execCell(const std::string& code, CellKind kind, int timeoutMs,
+                                 const std::function<void(const std::string&)>& onOutput) {
     auto& in = impl_->in;
     in.execCount++;
     bool oldInteractive = in.interactive;
     in.interactive = false;   // stdin is the kernel protocol
-    auto r = in.runSnippet(code, kind == CellKind::Main, true, timeoutMs);
+    auto r = in.runSnippet(code, kind == CellKind::Main, true, timeoutMs, onOutput);
     in.interactive = oldInteractive;
     CellResult out;
     out.ok = r.ok;

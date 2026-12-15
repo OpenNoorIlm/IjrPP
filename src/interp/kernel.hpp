@@ -20,7 +20,11 @@
 //
 //  and answers each request with
 //
+//      OUTPUT <id> <len>\n<len bytes>            (zero or more, as it runs)
 //      RESULT <id> <count> <ok|error> <len>\n<len bytes>\nEND\n
+//
+//  OUTPUT carries captured stdout as the cell produces it; the client can
+//  show it while the cell runs, then replace it with the RESULT.
 //
 //  notebook/kernel.ijr is the client half; notebook/kernel.json is the
 //  kernelspec (language + display name, like Jupyter's kernel definition).
@@ -39,7 +43,8 @@ public:
     explicit Kernel(Program& base, std::vector<std::string> modulePaths = {});
 
     // Run one cell in the shared session (never throws for cell errors).
-    CellResult exec(const std::string& code, CellKind kind);
+    // `requestId` is the protocol id used for its OUTPUT/RESULT messages.
+    CellResult exec(const std::string& code, CellKind kind, int requestId = 0);
     // Drop every declaration and start again from the base program.
     void restart();
 

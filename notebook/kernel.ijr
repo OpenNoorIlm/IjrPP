@@ -11,6 +11,7 @@
 `   RESTART <id>
 `   QUIT
 ` answered by
+`   OUTPUT <id> <len>\n<len bytes>          (zero or more, while the cell runs)
 `   RESULT <id> <count> <ok|error> <len>\n<len bytes>\nEND\n
 
 include <cstdio>
@@ -130,6 +131,16 @@ class Kernel():
     Public static int lastCount = 0
     Public static int historyLimit = 50
     Public static array[HistoryEntry] history
+    ` the request currently streaming (Begin/Poll) and its accumulated text
+    Public static int pendingId = 0
+    Public static bool pendingDone = true
+    Public static str pendingCode = ""
+    Public static str pendingKind = ""
+    Public static int pendingTag = -1
+    Public static str pendingResult = ""
+    Public static str pendingText = ""
+    Public static int pendingEmitted = 0
+    Public static int streamCount = 0
 
     ` The kernelspec file (notebook/kernel.json).
     Public static func SpecPath() -> str:
@@ -238,6 +249,9 @@ class Kernel():
         Kernel::pid = 0
         Kernel::offset = 0
         Kernel::nextId = 1
+        Kernel::pendingDone = true
+        Kernel::pendingText = ""
+        Kernel::pendingEmitted = 0
         if Kernel::outPath != "" and Exists(Kernel::outPath):
             std::filesystem::remove(Kernel::outPath)
         Kernel::outPath = ""
@@ -260,25 +274,145 @@ class Kernel():
     Public static func Exec(str(code), str(kind)) -> str:
         return Kernel::ExecTagged(code, kind, -1)
 
-    ` Like Exec, but the history entry remembers `tag` (the UI cell index).
-    Public static func ExecTagged(str(code), str(kind), int(tag)) -> str:
+    ` Send one cell without waiting. kind is "main" or "normal"; `tag` is the
+    ` UI cell index kept in the history. Returns "" on success, else an error.
+    Public static func Begin(str(code), str(kind), int(tag)) -> str:
+        Kernel::pendingDone = true
+        Kernel::pendingResult = ""
+        Kernel::pendingText = ""
+        Kernel::pendingEmitted = 0
+        Kernel::streamCount = 0
         if kind == "markdown":
-            return "(markdown cell - not executed)"
+            Kernel::pendingResult = "(markdown cell - not executed)"
+            return Kernel::pendingResult
         str err = Kernel::Ensure()
         if err != "":
+            Kernel::pendingResult = err
             return err
         int id = Kernel::nextId
         Kernel::nextId = Kernel::nextId + 1
         Kernel::lastCount = 0
+        Kernel::pendingId = id
+        Kernel::pendingCode = code
+        Kernel::pendingKind = kind
+        Kernel::pendingTag = tag
+        Kernel::pendingDone = false
         str header = "EXEC " + std::to_string(id) + " " + kind + " " + std::to_string(code.size()) + "\n"
         fprintf(Kernel::pipe, "%s", header.c_str())
         fwrite(code.c_str(), 1, code.size(), Kernel::pipe)
         if fflush(Kernel::pipe) != 0:
             Kernel::Finish()
-            return "[?] kernel died - press Restart"
-        str result = Kernel::ReadResult(id)
-        Kernel::RecordHistory(code, kind, Kernel::lastCount, result, tag)
-        return result
+            Kernel::pendingDone = true
+            Kernel::pendingResult = "[?] kernel died - press Restart"
+            return Kernel::pendingResult
+        return ""
+
+    ` Is a Begin request still waiting for its RESULT?
+    Public static func Busy() -> bool:
+        return !Kernel::pendingDone
+
+    ` The final formatted result of the pending request.
+    Public static func Result() -> str:
+        return Kernel::pendingResult
+
+    ` Text received since the previous call (streamed OUTPUT chunks).
+    Public static func NewText() -> str:
+        if Kernel::pendingEmitted >= Kernel::pendingText.size():
+            return ""
+        str t = Kernel::pendingText.substr(Kernel::pendingEmitted, Kernel::pendingText.size() - Kernel::pendingEmitted)
+        Kernel::pendingEmitted = Kernel::pendingText.size()
+        return t
+
+    ` Read what the kernel has written so far: OUTPUT chunks accumulate in
+    ` pendingText, a complete RESULT finishes the request. Returns new text.
+    Public static func Poll() -> str:
+        if Kernel::pendingDone:
+            return ""
+        str all = ReadAll(Kernel::outPath)
+        int before = Kernel::offset
+        if all.size() <= before:
+            return ""
+        str part = all.substr(before, all.size() - before)
+        int consumed = 0
+        while consumed < part.size():
+            str rest = part.substr(consumed, part.size() - consumed)
+            if rest.find("OUTPUT ") == 0:
+                int hdrEnd = rest.find("\n")
+                if hdrEnd == std::string::npos:
+                    break
+                array[str] f = KernelFields(rest.substr(0, hdrEnd))
+                if f.size() < 3:
+                    break
+                int len = std::stoi(f[2])
+                int need = hdrEnd + 1 + len
+                if rest.size() < need:
+                    break
+                if f[1] == std::to_string(Kernel::pendingId):
+                    Kernel::pendingText = Kernel::pendingText + rest.substr(hdrEnd + 1, len)
+                    Kernel::streamCount = Kernel::streamCount + 1
+                consumed = consumed + need
+            else if rest.find("RESULT ") == 0:
+                int hdrEnd = rest.find("\n")
+                if hdrEnd == std::string::npos:
+                    break
+                array[str] f = KernelFields(rest.substr(0, hdrEnd))
+                if f.size() < 5:
+                    break
+                int len = std::stoi(f[4])
+                int need = hdrEnd + 1 + len + 5
+                if rest.size() < need or rest.substr(hdrEnd + 1 + len, 5) != "\nEND\n":
+                    break
+                if f[1] == std::to_string(Kernel::pendingId):
+                    str payload = rest.substr(hdrEnd + 1, len)
+                    Kernel::lastCount = std::stoi(f[2])
+                    if f[3] == "ok" and payload == "":
+                        Kernel::pendingResult = "[" + f[2] + "] (no output)"
+                    else:
+                        Kernel::pendingResult = "[" + f[2] + "] " + payload
+                    Kernel::pendingDone = true
+                    Kernel::RecordHistory(Kernel::pendingCode, Kernel::pendingKind, Kernel::lastCount, Kernel::pendingResult, Kernel::pendingTag)
+                    consumed = consumed + need
+                    Kernel::offset = before + consumed
+                    return Kernel::NewText()
+                consumed = consumed + need
+            else:
+                ` unexpected bytes (raw host output): keep them as output text
+                int nl = rest.find("\n")
+                if nl == std::string::npos:
+                    break
+                Kernel::pendingText = Kernel::pendingText + rest.substr(0, nl + 1)
+                consumed = consumed + nl + 1
+        Kernel::offset = before + consumed
+        return Kernel::NewText()
+
+    ` Like Exec, but the history entry remembers `tag` (the UI cell index).
+    Public static func ExecTagged(str(code), str(kind), int(tag)) -> str:
+        Kernel::Begin(code, kind, tag)
+        if Kernel::pendingDone:
+            return Kernel::pendingResult
+        int waited = 0
+        int limit = 120000                 ` no deadline: 10 min backstop
+        if Kernel::timeoutMs > 0:
+            limit = Kernel::timeoutMs / 5 + 6000   ` cell deadline + 30 s
+        while not Kernel::pendingDone and waited < limit:
+            ` the kernel process may be gone while its shell still holds the
+            ` pipe open: do not wait for a response that can never come
+            if Kernel::pid > 0 and kill(Kernel::pid, 0) != 0:
+                Kernel::wedged = true
+                Kernel::pendingDone = true
+                Kernel::pendingResult = "[?] kernel died - press Restart"
+                Kernel::RecordHistory(code, kind, 0, Kernel::pendingResult, tag)
+                return Kernel::pendingResult
+            Kernel::Poll()
+            if not Kernel::pendingDone:
+                std::this_thread::sleep_for(std::chrono::milliseconds(5))
+                waited = waited + 1
+        if not Kernel::pendingDone:
+            Kernel::wedged = true
+            Kernel::pendingDone = true
+            Kernel::pendingResult = "[?] kernel timeout - no answer from " + InterpreterPath() + " --kernel (press Restart)"
+            Kernel::RecordHistory(code, kind, 0, Kernel::pendingResult, tag)
+        return Kernel::pendingResult
 
     ` Remember one executed cell, keeping only the last `historyLimit`.
     Public static func RecordHistory(str(code), str(kind), int(count), str(result), int(tag)) -> nothing:
@@ -308,38 +442,3 @@ class Kernel():
     Public static func ClearHistory() -> nothing:
         Kernel::history.clear()
 
-    ` Wait for the RESULT block of request `id` and format it for the UI.
-    Public static func ReadResult(int(id)) -> str:
-        int before = Kernel::offset
-        int waited = 0
-        int limit = 120000                 ` no deadline: 10 min backstop
-        if Kernel::timeoutMs > 0:
-            limit = Kernel::timeoutMs / 5 + 6000   ` cell deadline + 30 s
-        while waited < limit:
-            ` the kernel process may be gone while its shell still holds the
-            ` pipe open: do not wait for a response that can never come
-            if Kernel::pid > 0 and kill(Kernel::pid, 0) != 0:
-                Kernel::wedged = true
-                return "[?] kernel died - press Restart"
-            str all = ReadAll(Kernel::outPath)
-            if all.size() > before:
-                str part = all.substr(before, all.size() - before)
-                int hdrEnd = part.find("\n")
-                if hdrEnd != std::string::npos:
-                    array[str] f = KernelFields(part.substr(0, hdrEnd))
-                    if f.size() >= 5 and f[0] == "RESULT" and f[1] == std::to_string(id):
-                        int len = std::stoi(f[4])
-                        int need = hdrEnd + 1 + len + 5
-                        if part.size() >= need and part.substr(hdrEnd + 1 + len, 5) == "\nEND\n":
-                            str payload = part.substr(hdrEnd + 1, len)
-                            Kernel::offset = before + need
-                            Kernel::lastCount = std::stoi(f[2])
-                            if f[3] == "ok":
-                                if payload == "":
-                                    return "[" + f[2] + "] (no output)"
-                                return "[" + f[2] + "] " + payload
-                            return "[" + f[2] + "] " + payload
-            std::this_thread::sleep_for(std::chrono::milliseconds(5))
-            waited = waited + 1
-        Kernel::wedged = true
-        return "[?] kernel timeout - no answer from " + InterpreterPath() + " --kernel (press Restart)"
