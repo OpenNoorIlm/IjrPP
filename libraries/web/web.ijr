@@ -34,7 +34,8 @@
 `   HTTP/2 (h2c, prior knowledge): set Server.h2 to serve the binary protocol
 `   on every connection. The server checks the connection preface, exchanges
 `   SETTINGS (it advertises MAX_CONCURRENT_STREAMS = Server.max_streams and
-`   ACKs the peer's), then decodes HEADERS/DATA streams with HPACK (static
+`   MAX_HEADER_LIST_SIZE = Server.max_header_list, and ACKs the peer's),
+`   then decodes HEADERS/DATA streams with HPACK (static
 `   and dynamic table, plain and Huffman-coded strings), dispatches them
 `   through the same Router and answers with HEADERS + DATA frames. Streams
 `   are multiplexed
@@ -49,7 +50,14 @@
 `   (PUSH_PROMISE) and serves on even streams when the client allows push
 `   (SETTINGS_ENABLE_PUSH); a pushed response follows the same push rules,
 `   so pushes nest (depth-capped) up to Server.max_pushes per connection.
-`   PING, GOAWAY, CONTINUATION and RST_STREAM are handled.
+`   PING, GOAWAY, CONTINUATION and RST_STREAM are handled, and the stream
+`   state machine tracks both halves (open, half-closed remote/local,
+`   closed/reset): DATA or HEADERS after END_STREAM, reuse of a smaller
+`   stream id, trailers without END_STREAM and WINDOW_UPDATE/RST_STREAM on
+`   idle streams are rejected at the right scope. "Expect: 100-continue"
+`   gets an interim 100 response in both HTTP/1.1 and HTTP/2. CONNECT
+`   (no :path/:scheme) is decoded and routed by its :authority; extended
+`   CONNECT (:protocol) is answered 501 because it is not advertised.
 `   TLS: set Server.cert and Server.key (PEM files) and web_bind builds an
 `   OpenSSL context; accepted connections are wrapped with SSL_accept and all
 `   reads/writes go through SSL_read/SSL_write (HTTP/1.1, HTTP/2 and
@@ -108,10 +116,11 @@
 `     frames are neither produced nor decoded.
 `   - the HTTP/2 "Upgrade: h2c" dance, HTTP/3 and QUIC: HTTP/2 uses prior
 `     knowledge or ALPN only.
-`   - exhaustive RFC 9113 policing (a full stream state machine, every
-`     error mapped to its exact scope and code, header-list limits): the
-`     connection is kept memory-safe and bounded rather than exhaustively
-`     conformant.
+`   - exhaustive RFC 9113 policing (every error mapped to its exact scope
+`     and code): the stream state machine covers the common transitions and
+`     the connection is kept memory-safe and bounded rather than
+`     exhaustively conformant. Plain CONNECT is routed like a request, but
+`     the server is not a proxy: it does not tunnel bytes to another host.
 `   - WebSocket subprotocol negotiation: the handshake does not echo
 `     Sec-WebSocket-Protocol, and there is no client-side helper.
 `   - TLS policy extras (SNI certificate selection, cipher/OCSP config):
@@ -151,6 +160,8 @@ class HttpRequest():
     Public array[str] header_names
     Public array[str] header_values
     Public str body = ""
+    ` The :protocol pseudo-header of an extended CONNECT (RFC 8441), else "".
+    Public str protocol = ""
     Public array[str] param_names
     Public array[str] param_values
 
@@ -208,6 +219,9 @@ class Server():
     ` per-connection cap on server pushes (a pushed response may push again).
     Public int max_streams = 100
     Public int max_pushes = 16
+    ` Advertised/enforced SETTINGS_MAX_HEADER_LIST_SIZE (uncompressed
+    ` name+value+32 per field, RFC 9113 section 6.5.2).
+    Public int max_header_list = 16384
     Public str cert = ""
     Public str key = ""
     Public bool verify_client = false
@@ -250,9 +264,16 @@ class Http2Stream():
     Public int id = 0
     Public bool headers_done = false
     Public bool end_pending = false
+    ` closed: the sending half is finished (response END_STREAM sent) or the
+    ` stream was reset. remote_closed: the peer sent END_STREAM.
+    ` reset: RST_STREAM was sent or received (both halves dead).
     Public bool closed = false
+    Public bool remote_closed = false
+    Public bool reset = false
     Public bool open = false
     Public bool refused = false
+    Public bool too_big = false
+    Public bool sent_continue = false
     Public HttpRequest req
     Public str header_block = ""
     Public str pending = ""
@@ -290,10 +311,13 @@ class Http2Conn():
     Public int peer_max_streams = 2147483647
     Public int push_id = 2
     Public bool push_enabled = true
-    ` CONTINUATION bookkeeping and a cap on a header block's size
+    ` Highest peer stream id seen: new streams must use larger ids.
+    Public int last_stream = 0
+    ` CONTINUATION bookkeeping and caps on a header block's size
     Public bool cont = false
     Public int cont_id = 0
     Public int max_header_block = 65536
+    Public int max_header_list = 16384
     Public HpackContext recv_ctx
     Public HpackContext send_ctx
     Public array[Http2Stream] streams
@@ -908,7 +932,22 @@ func web_request_end(str(buf)) -> int:
 ` EOF, timeout or a truncated/garbled message.
 func web_read_request(int(fd), ref str(pending), ssl: SSL* = null) -> HttpRequest:
     int end = web_request_end(pending)
+    bool sent_continue = false
     while end < 0:
+        if not sent_continue:
+            ` Expect: 100-continue - send the interim response once the headers
+            ` are in but the body is still outstanding (RFC 9110 10.1.1).
+            int sep = web_find(pending, "\r\n\r\n")
+            int sep_len = 4
+            if sep < 0:
+                sep = web_find(pending, "\n\n")
+                sep_len = 2
+            if sep >= 0:
+                HttpRequest head = web_parse_request(pending.substr(0, sep + sep_len))
+                str exp = web_lower(web_header(head, "Expect"))
+                if head.version == "HTTP/1.1" and web_find(exp, "100-continue") >= 0:
+                    web_send(fd, "HTTP/1.1 100 Continue\r\n\r\n", ssl)
+                    sent_continue = true
         str got = web_recv_str(fd, 4096, ssl)
         if got.size() == 0: break
         pending = pending + got
@@ -1709,9 +1748,20 @@ func web_hpack_fields(str(block), ref array[str](names), ref array[str](values))
 ` Decode a request header block into req (updating ctx's table): :method and
 ` :path are mapped, :authority becomes Host, :scheme/:status are dropped.
 func web_hpack_decode_ctx(str(block), ref HpackContext(ctx), ref HttpRequest(req)) -> bool:
+    int ignored = 0
+    return web_hpack_decode_ctx_size(block, ctx, req, ignored)
+
+` As web_hpack_decode_ctx, also reporting the uncompressed header list size
+` (name + value + 32 per field, RFC 9113 section 6.5.2) for
+` SETTINGS_MAX_HEADER_LIST_SIZE enforcement.
+func web_hpack_decode_ctx_size(str(block), ref HpackContext(ctx), ref HttpRequest(req), ref int(list_size)) -> bool:
     array[str] names
     array[str] values
     if not web_hpack_fields_ctx(block, ctx, names, values): return false
+    int sz = 0
+    for (int i = 0; i < names.size(); i++):
+        sz = sz + names[i].size() + values[i].size() + 32
+    list_size = sz
     for (int i = 0; i < names.size(); i++):
         str n = names[i]
         str v = values[i]
@@ -1727,9 +1777,14 @@ func web_hpack_decode_ctx(str(block), ref HpackContext(ctx), ref HttpRequest(req
         else if n == ":authority":
             req.header_names.push_back("Host")
             req.header_values.push_back(v)
+        else if n == ":protocol":
+            req.protocol = v
         else if n != ":scheme" and n != ":status":
             req.header_names.push_back(n)
             req.header_values.push_back(v)
+    ` CONNECT has no :path/:scheme; its target is the :authority (RFC 9113 8.5)
+    if req.method == "CONNECT" and req.path.size() == 0:
+        req.path = web_header(req, "Host")
     req.ok = req.method.size() > 0 and req.path.size() > 0
     return req.ok
 
@@ -1903,7 +1958,7 @@ func web_h2_stream(ref Http2Conn(c), int(id)) -> int:
 func web_h2_peer_streams(ref Http2Conn(c)) -> int:
     int n = 0
     for (int i = 0; i < c.streams.size(); i++):
-        if c.streams[i].id % 2 == 1 and c.streams[i].open and not c.streams[i].closed:
+        if c.streams[i].id % 2 == 1 and c.streams[i].open and not c.streams[i].reset and not (c.streams[i].closed and c.streams[i].remote_closed):
             n = n + 1
     return n
 
@@ -1912,7 +1967,7 @@ func web_h2_peer_streams(ref Http2Conn(c)) -> int:
 func web_h2_push_streams(ref Http2Conn(c)) -> int:
     int n = 0
     for (int i = 0; i < c.streams.size(); i++):
-        if c.streams[i].id % 2 == 0 and c.streams[i].id > 0 and c.streams[i].open and not c.streams[i].closed:
+        if c.streams[i].id % 2 == 0 and c.streams[i].id > 0 and c.streams[i].open and not c.streams[i].reset and not c.streams[i].closed:
             n = n + 1
     return n
 
@@ -1931,16 +1986,35 @@ func web_h2_credit(ref Http2Conn(c), int(idx), int(n)) -> nothing:
         c.streams[idx].recv_window = 65535
 
 ` Finish a buffered header block: decode it (HPACK state is connection-wide,
-` so even a refused stream must be decoded) and either dispatch the request
-` or refuse the stream with RST_STREAM REFUSED_STREAM.
+` so even a refused stream must be decoded), then answer 431 for an oversized
+` header list, refuse with RST_STREAM REFUSED_STREAM, send an interim 100 for
+` Expect: 100-continue, or dispatch the request once END_STREAM arrived.
 func web_h2_finish_headers(Server*(s), ref Http2Conn(c), int(idx)) -> nothing:
     web_h2_apply_headers(c, idx)
-    if c.streams[idx].refused:
-        web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, c.streams[idx].id, web_h2_window(Http2Frame::ERR_REFUSED_STREAM)), c.ssl)
-        c.streams[idx].closed = true
-        c.streams[idx].open = false
-    else if c.streams[idx].end_pending:
-        web_h2_serve_stream(s, c, idx)
+    Http2Stream st = c.streams[idx]
+    if st.too_big:
+        ` RFC 9113 10.5.1: a 431 is the friendly answer to an oversized
+        ` header list. HPACK state is already updated by the decode above.
+        HttpResponse big = web_status(431, "431 Request Header Fields Too Large")
+        st.too_big = false
+        c.streams[idx] = st
+        $atomic s->requests += 1
+        web_h2_send_response(s, c, idx, big)
+        return
+    if st.refused:
+        web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, st.id, web_h2_window(Http2Frame::ERR_REFUSED_STREAM)), c.ssl)
+        st.closed = true
+        st.reset = true
+        st.open = false
+        c.streams[idx] = st
+    else:
+        if not st.end_pending and not st.sent_continue and web_find(web_lower(web_header(st.req, "Expect")), "100-continue") >= 0:
+            ` interim response: :status 100 as a literal (:status name index 8)
+            web_send(c.fd, web_h2_frame(Http2Frame::HEADERS, Http2Frame::FLAG_END_HEADERS, st.id, web_hpack_literal(8, "100")), c.ssl)
+            st.sent_continue = true
+            c.streams[idx] = st
+        if st.end_pending and not st.closed:
+            web_h2_serve_stream(s, c, idx)
 
 ` Decode the stream's buffered header block: request headers the first time,
 ` trailers (appended to the request) afterwards.
@@ -1950,15 +2024,20 @@ func web_h2_apply_headers(ref Http2Conn(c), int(idx)) -> nothing:
         array[str] names
         array[str] values
         if web_hpack_fields_ctx(st.header_block, c.recv_ctx, names, values):
+            int sz = 0
             for (int i = 0; i < names.size(); i++):
+                sz = sz + names[i].size() + values[i].size() + 32
                 if names[i].size() > 0 and names[i].substr(0, 1) != ":":
                     st.req.header_names.push_back(names[i])
                     st.req.header_values.push_back(values[i])
+            if sz > c.max_header_list: st.too_big = true
     else:
         HttpRequest req
         req.version = "HTTP/2.0"
-        if not web_hpack_decode_ctx(st.header_block, c.recv_ctx, req):
+        int sz = 0
+        if not web_hpack_decode_ctx_size(st.header_block, c.recv_ctx, req, sz):
             req.ok = false
+        if sz > c.max_header_list: st.too_big = true
         st.req = req
         st.headers_done = true
     st.header_block = ""
@@ -2099,6 +2178,10 @@ func web_h2_serve_stream(Server*(s), ref Http2Conn(c), int(idx)) -> nothing:
     HttpResponse resp
     if not req.ok:
         resp = web_status(400, "400 Bad Request")
+    else if req.method == "CONNECT" and req.protocol.size() > 0:
+        ` extended CONNECT (RFC 8441) needs SETTINGS_ENABLE_CONNECT_PROTOCOL,
+        ` which this server does not advertise
+        resp = web_status(501, "501 Not Implemented")
     else:
         resp = web_dispatch(s->router, req)
     $atomic s->requests += 1
@@ -2176,20 +2259,40 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
                 c.conn_window = int(nw)
             else:
                 int i = web_h2_find(c, f.stream)
-                if i >= 0 and not c.streams[i].closed:
+                bool idle = i < 0
+                if i >= 0 and not c.streams[i].open and not c.streams[i].closed and not c.streams[i].remote_closed and not c.streams[i].headers_done:
+                    idle = true
+                if idle:
+                    ` WINDOW_UPDATE on an idle stream is a connection error
+                    web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_PROTOCOL), c.ssl)
+                    return false
+                if i >= 0 and not idle and not c.streams[i].reset and not c.streams[i].closed:
                     long nw = c.streams[i].send_window
                     nw = nw + inc
                     if nw > 2147483647:
                         ` stream window overflow: reset that stream only
                         web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, f.stream, web_h2_window(Http2Frame::ERR_FLOW_CONTROL)), c.ssl)
                         c.streams[i].closed = true
+                        c.streams[i].reset = true
                         c.streams[i].pending = ""
                     else:
                         c.streams[i].send_window = int(nw)
     else if f.type == Http2Frame::RST_STREAM:
+        if f.stream == 0:
+            web_send(c.fd, web_h2_goaway(0, Http2Frame::ERR_PROTOCOL), c.ssl)
+            return false
         int i = web_h2_find(c, f.stream)
-        if i >= 0:
+        bool idle = i < 0
+        if i >= 0 and not c.streams[i].open and not c.streams[i].closed and not c.streams[i].remote_closed and not c.streams[i].headers_done:
+            idle = true
+        if idle:
+            ` RST_STREAM on an idle stream is a connection error
+            web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_PROTOCOL), c.ssl)
+            return false
+        if i >= 0 and not idle:
             c.streams[i].closed = true
+            c.streams[i].reset = true
+            c.streams[i].remote_closed = true
             c.streams[i].pending = ""
     else if f.type == Http2Frame::HEADERS:
         ` peer streams are odd and nonzero
@@ -2197,20 +2300,42 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
             web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_PROTOCOL), c.ssl)
             return false
         int i = web_h2_find(c, f.stream)
-        if i < 0:
-            i = web_h2_stream(c, f.stream)
-        if not c.streams[i].open and not c.streams[i].refused and not c.streams[i].closed:
+        bool known = i >= 0 and (c.streams[i].open or c.streams[i].closed or c.streams[i].remote_closed or c.streams[i].headers_done)
+        if not known:
+            ` a new stream must use a larger id than any peer stream seen
+            if f.stream <= c.last_stream:
+                web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_PROTOCOL), c.ssl)
+                return false
+            if i < 0: i = web_h2_stream(c, f.stream)
+            c.last_stream = f.stream
             if web_h2_peer_streams(c) >= c.max_streams:
                 c.streams[i].refused = true
             else:
                 c.streams[i].open = true
+        else:
+            if c.streams[i].reset:
+                ` frames after RST_STREAM: stream error
+                web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, f.stream, web_h2_window(Http2Frame::ERR_STREAM_CLOSED)), c.ssl)
+                return true
+            if c.streams[i].remote_closed:
+                ` HEADERS after the peer's END_STREAM: the stream is closed
+                web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_STREAM_CLOSED), c.ssl)
+                return false
+            if c.streams[i].headers_done and (f.flags & Http2Frame::FLAG_END_STREAM) == 0:
+                ` trailers must end the stream
+                web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, f.stream, web_h2_window(Http2Frame::ERR_PROTOCOL)), c.ssl)
+                c.streams[i].closed = true
+                c.streams[i].reset = true
+                return true
         if (f.flags & Http2Frame::FLAG_PRIORITY) != 0: web_h2_apply_priority(c, f)
         Http2Stream st = c.streams[i]
         st.header_block = st.header_block + web_h2_header_block(f)
         if st.header_block.size() > c.max_header_block:
             web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_COMPRESSION), c.ssl)
             return false
-        if (f.flags & Http2Frame::FLAG_END_STREAM) != 0: st.end_pending = true
+        if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
+            st.end_pending = true
+            st.remote_closed = true
         c.streams[i] = st
         if (f.flags & Http2Frame::FLAG_END_HEADERS) != 0:
             web_h2_finish_headers(s, c, i)
@@ -2242,21 +2367,27 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
             ` DATA on an idle stream is a connection error
             web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_PROTOCOL), c.ssl)
             return false
+        if not c.streams[i].headers_done and not c.streams[i].remote_closed:
+            ` DATA before HEADERS: the stream is still idle
+            web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_PROTOCOL), c.ssl)
+            return false
         if n > c.recv_window:
             web_send(c.fd, web_h2_goaway(f.stream, Http2Frame::ERR_FLOW_CONTROL), c.ssl)
             return false
-        if c.streams[i].closed or not c.streams[i].headers_done:
-            ` the connection window is consumed even for a gone stream
+        if c.streams[i].reset:
+            ` already reset: consume the connection window and ignore
             web_h2_credit(c, -1, n)
-            if c.streams[i].closed:
-                web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, f.stream, web_h2_window(Http2Frame::ERR_STREAM_CLOSED)), c.ssl)
-            else:
-                web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, f.stream, web_h2_window(Http2Frame::ERR_PROTOCOL)), c.ssl)
-                c.streams[i].closed = true
+        else if c.streams[i].remote_closed:
+            ` DATA after the peer's END_STREAM: stream error, connection lives
+            web_h2_credit(c, -1, n)
+            web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, f.stream, web_h2_window(Http2Frame::ERR_STREAM_CLOSED)), c.ssl)
+            c.streams[i].closed = true
+            c.streams[i].reset = true
         else if n > c.streams[i].recv_window:
             ` stream window overflow: reset the stream, keep the connection
             web_send(c.fd, web_h2_frame(Http2Frame::RST_STREAM, 0, f.stream, web_h2_window(Http2Frame::ERR_FLOW_CONTROL)), c.ssl)
             c.streams[i].closed = true
+            c.streams[i].reset = true
             c.streams[i].pending = ""
             web_h2_credit(c, -1, n)
         else:
@@ -2267,9 +2398,10 @@ func web_h2_step(Server*(s), ref Http2Conn(c)) -> bool:
                 chunk = chunk.substr(1, chunk.size() - 1 - pad)
             Http2Stream st = c.streams[i]
             st.req.body = st.req.body + chunk
+            if (f.flags & Http2Frame::FLAG_END_STREAM) != 0: st.remote_closed = true
             c.streams[i] = st
             if n > 0: web_h2_credit(c, i, n)
-            if (f.flags & Http2Frame::FLAG_END_STREAM) != 0:
+            if (f.flags & Http2Frame::FLAG_END_STREAM) != 0 and not c.streams[i].closed:
                 web_h2_serve_stream(s, c, i)
     return true
 
@@ -2292,8 +2424,12 @@ func web_handle_h2(Server*(s), int(fd), ssl: SSL* = null) -> nothing:
     c.ssl = ssl
     c.max_streams = s->max_streams
     c.max_pushes = s->max_pushes
-    ` our SETTINGS: MAX_CONCURRENT_STREAMS (id 3) = Server.max_streams
-    web_send(fd, web_h2_frame(Http2Frame::SETTINGS, 0, 0, web_byte_str(0) + web_byte_str(3) + web_h2_window(s->max_streams)), ssl)
+    c.max_header_list = s->max_header_list
+    ` our SETTINGS: MAX_CONCURRENT_STREAMS (id 3) and
+    ` MAX_HEADER_LIST_SIZE (id 6)
+    str settings = web_byte_str(0) + web_byte_str(3) + web_h2_window(s->max_streams)
+    settings = settings + web_byte_str(0) + web_byte_str(6) + web_h2_window(s->max_header_list)
+    web_send(fd, web_h2_frame(Http2Frame::SETTINGS, 0, 0, settings), ssl)
     bool alive = true
     while alive:
         alive = web_h2_step(s, c)

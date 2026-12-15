@@ -121,6 +121,7 @@ Server srv
 srv.h2 = true
 srv.max_streams = 100        ` MAX_CONCURRENT_STREAMS we advertise/enforce
 srv.max_pushes = 16         ` per-connection push budget
+srv.max_header_list = 16384 ` MAX_HEADER_LIST_SIZE we advertise/enforce
 
 web_route(srv.router, "GET", "/", Home)
 web_route(srv.router, "GET", "/style.css", Style)
@@ -133,7 +134,11 @@ Try it with `curl --http2-prior-knowledge http://127.0.0.1:8080/`. Streams are
 multiplexed, flow-controlled in both directions, prioritized (weighted round
 robin over the PRIORITY dependency tree), and the peer's SETTINGS
 (MAX_FRAME_SIZE, MAX_CONCURRENT_STREAMS, INITIAL_WINDOW_SIZE,
-ENABLE_PUSH, HEADER_TABLE_SIZE) are respected.
+ENABLE_PUSH, HEADER_TABLE_SIZE) are respected; our own
+MAX_HEADER_LIST_SIZE is advertised and enforced.
+The stream state machine tracks both halves, `Expect: 100-continue` gets an
+interim 100 response (HTTP/1.1 and HTTP/2), and CONNECT is routed by its
+authority (the server is not a proxy, so it does not tunnel bytes).
 
 ## WebSocket
 
@@ -193,11 +198,12 @@ one-line description from `web.ijr`.
 ### Types
 
 - `Server` - the listening server: `host`, `port`, `workers`, `timeout_ms`,
-  `h2`, `max_streams`, `max_pushes`, `cert`, `key`, `verify_client`, `ca`,
-  `router`, `requests`, `running`, `listen_fd`.
+  `h2`, `max_streams`, `max_pushes`, `max_header_list`, `cert`, `key`,
+  `verify_client`, `ca`, `router`, `requests`, `running`, `listen_fd`.
 - `Router` - `routes`, `ws_routes`, `push_triggers`/`push_paths`, `before`.
 - `HttpRequest` - `ok`, `method`, `path`, `query`, `version`, `keep_alive`,
-  `header_names`/`header_values`, `body`, `param_names`/`param_values`.
+  `header_names`/`header_values`, `body`, `protocol` (extended CONNECT),
+  `param_names`/`param_values`.
 - `HttpResponse` - `status`, `header_names`/`header_values`, `body`, `chunked`.
 - `WebSocketFrame` - `opcode`, `fin`, `masked`, `payload`, plus the
   `OP_CONT`/`OP_TEXT`/`OP_BINARY`/`OP_CLOSE`/`OP_PING`/`OP_PONG` constants.
@@ -336,7 +342,8 @@ one-line description from `web.ijr`.
 - `web_hpack_set_limit` - Clamp the table to a new peer limit (encoder side): evict now, the size update goes out with the next encoded block.
 - `web_hpack_fields_ctx` - Decode an HPACK block into parallel name/value arrays, updating ctx's dynamic table (indexed fields, literals, Huffman strings, size updates).
 - `web_hpack_fields` - One-shot variant of web_hpack_fields_ctx with a fresh table.
-- `web_hpack_decode_ctx` - Decode a request header block into req (updating ctx's table): :method and :path are mapped, :authority becomes Host, :scheme/:status are dropped.
+- `web_hpack_decode_ctx` - Decode a request header block into req (updating ctx's table): :method and :path are mapped, :authority becomes Host, :protocol is kept, :scheme/:status are dropped; CONNECT falls back to the authority as path.
+- `web_hpack_decode_ctx_size` - As web_hpack_decode_ctx, also reporting the uncompressed header list size (name + value + 32 per field) for SETTINGS_MAX_HEADER_LIST_SIZE enforcement.
 - `web_hpack_decode` - One-shot variant of web_hpack_decode_ctx with a fresh table.
 - `web_hpack_name_index` - Static table index of a header name, or 0.
 - `web_hpack_status_index` - Static table index for a status code, or 0.
@@ -410,6 +417,11 @@ one-line description from `web.ijr`.
   SETTINGS_INITIAL_WINDOW_SIZE of our own). HPACK keeps a dynamic table per
   direction with eviction and size updates; flow control uses the default
   windows plus WINDOW_UPDATE (SETTINGS_INITIAL_WINDOW_SIZE is honoured).
+  MAX_HEADER_LIST_SIZE is advertised and enforced (431 when exceeded) and
+  the stream state machine rejects frames on half-closed/closed/idle
+  streams, but it is not a byte-exact model of every RFC 9113 transition.
+  CONNECT is routed by its :authority; the server is not a proxy and does
+  not tunnel bytes, and extended CONNECT (:protocol) is answered 501.
 - Requests may be chunked; responses are Content-Length framed unless marked
   with `web_chunked`.
 - Pipelined requests are buffered per connection; the buffer is capped at

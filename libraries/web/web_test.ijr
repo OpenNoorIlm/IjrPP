@@ -26,6 +26,10 @@ func HandleTrailer(HttpRequest(req)) -> HttpResponse:
 func HandleStyle(HttpRequest(req)) -> HttpResponse:
     return web_text("pushed style")
 
+` CONNECT routes by authority (the decoded path is the :authority).
+func HandleConnect(HttpRequest(req)) -> HttpResponse:
+    return web_text("tunnel:" + req.path)
+
 ` Nested-push chain: /index pushes /a, /a pushes /b, /b pushes /c.
 func HandleIndex(HttpRequest(req)) -> HttpResponse:
     return web_text("index")
@@ -547,6 +551,251 @@ func H2MaxFrameClient(int(port)) -> int:
     if first != 32768: return 301
     if total != 40000: return 302
     close(fd)
+    return 0
+
+` Expect: 100-continue over h2: the interim HEADERS (:status 100) arrives
+` before the body, then the final response once DATA ends the stream.
+func H2ExpectClient(int(port)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 310
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    web_send(fd, web_h2_frame(4, 0, 0, ""))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4 or f2.type != 4: return 311
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+    HpackContext dctx
+    str blk = web_hpack_indexed(3) + web_hpack_literal(4, "/echo") + web_hpack_indexed(6)
+    blk = blk + web_hpack_literal(1, "127.0.0.1") + web_hpack_literal(28, "3")
+    blk = blk + web_hpack_literal_name("expect", "100-continue")
+    web_send(fd, web_h2_frame(1, 4, 1, blk))
+    Http2Frame fi = web_h2_read_frame(fd)
+    if fi.type != 1 or fi.stream != 1 or (fi.flags & 1) != 0: return 312
+    array[str] in1
+    array[str] iv1
+    if not web_hpack_fields_ctx(fi.payload, dctx, in1, iv1): return 313
+    if in1[0] != ":status" or iv1[0] != "100": return 314
+    web_send(fd, web_h2_frame(0, 1, 1, "abc"))
+    str body = ""
+    str status = ""
+    int guard = 0
+    while body.size() == 0 and guard < 20:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 315
+        if f.type == 1:
+            array[str] hn
+            array[str] hv
+            if not web_hpack_fields_ctx(f.payload, dctx, hn, hv): return 316
+            if hn[0] == ":status": status = hv[0]
+        else if f.type == 0:
+            body = body + f.payload
+            if (f.flags & 1) != 0: break
+    if status != "200" or body != "echo:abc": return 317
+    close(fd)
+    return 0
+
+` SETTINGS_MAX_HEADER_LIST_SIZE: an oversized request header list gets a
+` 431 and the connection keeps working for the next stream.
+func H2HeaderListClient(int(port)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 318
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    web_send(fd, web_h2_frame(4, 0, 0, ""))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4 or f2.type != 4: return 319
+    ` the server advertises its MAX_HEADER_LIST_SIZE (id 6)
+    int adv = -1
+    int off = 0
+    while off + 6 <= f1.payload.size():
+        int sid = web_byte_at(f1.payload, off) * 256 + web_byte_at(f1.payload, off + 1)
+        int val = (web_byte_at(f1.payload, off + 2) & 127) * 16777216 + web_byte_at(f1.payload, off + 3) * 65536 + web_byte_at(f1.payload, off + 4) * 256 + web_byte_at(f1.payload, off + 5)
+        if sid == 6: adv = val
+        off = off + 6
+    if adv != 512: return 320
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+    HpackContext dctx
+    str big = Repeat("z", 400)
+    str blk = web_hpack_indexed(2) + web_hpack_literal(4, "/") + web_hpack_indexed(6) + web_hpack_literal_name("x-big", big)
+    web_send(fd, web_h2_frame(1, 5, 1, blk))
+    str status = ""
+    int guard = 0
+    while status.size() == 0 and guard < 20:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 321
+        if f.type == 1:
+            array[str] hn
+            array[str] hv
+            if not web_hpack_fields_ctx(f.payload, dctx, hn, hv): return 322
+            if hn[0] == ":status": status = hv[0]
+    if status != "431": return 323
+    ` stream 3 still works (and keeps the HPACK decoder in sync)
+    web_send(fd, web_h2_frame(1, 5, 3, web_hpack_indexed(2) + web_hpack_literal(4, "/") + web_hpack_indexed(6)))
+    status = ""
+    guard = 0
+    while status.size() == 0 and guard < 20:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 324
+        if f.type == 1:
+            array[str] hn
+            array[str] hv
+            if not web_hpack_fields_ctx(f.payload, dctx, hn, hv): return 325
+            if hn[0] == ":status": status = hv[0]
+    if status != "200": return 326
+    close(fd)
+    return 0
+
+` CONNECT: no :path/:scheme, the :authority becomes the routed path. An
+` extended CONNECT (:protocol) needs SETTINGS_ENABLE_CONNECT_PROTOCOL and is
+` answered 501.
+func H2ConnectClient(int(port)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 327
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    web_send(fd, web_h2_frame(4, 0, 0, ""))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4 or f2.type != 4: return 328
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+    HpackContext dctx
+    str blk = web_hpack_literal_name(":method", "CONNECT") + web_hpack_literal_name(":authority", "example.com:443")
+    web_send(fd, web_h2_frame(1, 5, 1, blk))
+    str status = ""
+    str body = ""
+    int guard = 0
+    while body.size() == 0 and guard < 20:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 329
+        if f.type == 1:
+            array[str] hn
+            array[str] hv
+            if not web_hpack_fields_ctx(f.payload, dctx, hn, hv): return 330
+            if hn[0] == ":status": status = hv[0]
+        else if f.type == 0:
+            body = body + f.payload
+            if (f.flags & 1) != 0: break
+    if status != "200" or body != "tunnel:example.com:443": return 331
+    str eblk = web_hpack_literal_name(":method", "CONNECT") + web_hpack_literal_name(":authority", "x") + web_hpack_literal_name(":protocol", "websocket")
+    web_send(fd, web_h2_frame(1, 5, 3, eblk))
+    status = ""
+    guard = 0
+    while status.size() == 0 and guard < 20:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 332
+        if f.type == 1:
+            array[str] hn
+            array[str] hv
+            if not web_hpack_fields_ctx(f.payload, dctx, hn, hv): return 333
+            if hn[0] == ":status": status = hv[0]
+    if status != "501": return 334
+    close(fd)
+    return 0
+
+` Stream state machine: 0 DATA after END_STREAM, 1 WINDOW_UPDATE on idle,
+` 2 HEADERS with a lower stream id, 3 trailers without END_STREAM,
+` 4 HEADERS after END_STREAM, 5 RST_STREAM on idle.
+func H2StateClient(int(port), int(mode)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 340
+    web_send(fd, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    web_send(fd, web_h2_frame(4, 0, 0, ""))
+    Http2Frame f1 = web_h2_read_frame(fd)
+    Http2Frame f2 = web_h2_read_frame(fd)
+    if f1.type != 4 or f2.type != 4: return 341
+    web_send(fd, web_h2_frame(4, 1, 0, ""))
+    str getblk = web_hpack_indexed(2) + web_hpack_literal(4, "/") + web_hpack_indexed(6)
+    if mode == 0:
+        web_send(fd, web_h2_frame(1, 5, 1, getblk))
+        ` drain the response, then send DATA after the peer's END_STREAM
+        int done = 0
+        int guard = 0
+        while done == 0 and guard < 20:
+            guard = guard + 1
+            Http2Frame f = web_h2_read_frame(fd)
+            if f.type < 0: return 342
+            if (f.flags & 1) != 0 and (f.type == 0 or f.type == 1): done = 1
+        web_send(fd, web_h2_frame(0, 0, 1, "x"))
+        guard = 0
+        while guard < 20:
+            guard = guard + 1
+            Http2Frame f = web_h2_read_frame(fd)
+            if f.type < 0: return 343
+            if f.type == 3:
+                int code = (web_byte_at(f.payload, 0) & 127) * 16777216 + web_byte_at(f.payload, 1) * 65536 + web_byte_at(f.payload, 2) * 256 + web_byte_at(f.payload, 3)
+                if f.stream != 1 or code != 5: return 344
+                close(fd)
+                return 0
+        return 345
+    if mode == 1:
+        web_send(fd, web_h2_frame(8, 0, 3, web_h2_window(1)))
+    else if mode == 2:
+        web_send(fd, web_h2_frame(1, 5, 5, getblk))
+        int guard = 0
+        int done = 0
+        while done == 0 and guard < 20:
+            guard = guard + 1
+            Http2Frame f = web_h2_read_frame(fd)
+            if f.type < 0: return 346
+            if (f.flags & 1) != 0 and (f.type == 0 or f.type == 1): done = 1
+        web_send(fd, web_h2_frame(1, 5, 3, getblk))
+    else if mode == 3:
+        web_send(fd, web_h2_frame(1, 4, 1, getblk))
+        web_send(fd, web_h2_frame(1, 4, 1, web_hpack_literal_name("x-t", "1")))
+    else if mode == 4:
+        web_send(fd, web_h2_frame(1, 5, 1, getblk))
+        int guard = 0
+        int done = 0
+        while done == 0 and guard < 20:
+            guard = guard + 1
+            Http2Frame f = web_h2_read_frame(fd)
+            if f.type < 0: return 347
+            if (f.flags & 1) != 0 and (f.type == 0 or f.type == 1): done = 1
+        web_send(fd, web_h2_frame(1, 5, 1, web_hpack_literal_name("x-t", "1")))
+    else if mode == 5:
+        web_send(fd, web_h2_frame(3, 0, 3, web_h2_window(0)))
+    int guard = 0
+    while guard < 20:
+        guard = guard + 1
+        Http2Frame f = web_h2_read_frame(fd)
+        if f.type < 0: return 348
+        if f.type == 7:
+            int code = (web_byte_at(f.payload, 4) & 127) * 16777216 + web_byte_at(f.payload, 5) * 65536 + web_byte_at(f.payload, 6) * 256 + web_byte_at(f.payload, 7)
+            int want = 1
+            if mode == 4: want = 5
+            if code != want: return 349
+            close(fd)
+            return 0
+        if f.type == 3 and mode == 3:
+            int code = (web_byte_at(f.payload, 0) & 127) * 16777216 + web_byte_at(f.payload, 1) * 65536 + web_byte_at(f.payload, 2) * 256 + web_byte_at(f.payload, 3)
+            if f.stream != 1 or code != 1: return 350
+            close(fd)
+            return 0
+    return 351
+
+` Expect: 100-continue over HTTP/1.1: the interim response comes before the
+` body is sent.
+func ContinueClient(int(port)) -> int:
+    int fd = Connect(port)
+    if fd < 0: return 352
+    web_send(fd, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")
+    str interim = ""
+    int guard = 0
+    while web_find(interim, "\r\n\r\n") < 0 and guard < 20:
+        guard = guard + 1
+        str got = web_recv_str(fd, 1024)
+        if got.size() == 0: return 353
+        interim = interim + got
+    if web_find(interim, "HTTP/1.1 100 Continue") != 0: return 354
+    web_send(fd, "abc")
+    str rest = ReadAll(fd)
+    close(fd)
+    if web_find(rest, "HTTP/1.1 200 OK") < 0: return 355
+    if web_find(rest, "echo:abc") < 0: return 356
     return 0
 
 ` Nested push: /index promises /a, /a promises /b, but /b's push of /c is
@@ -1145,6 +1394,22 @@ func main() -> int:
     if not web_hpack_fields(h2blk, rn, rv): return 153
     if rn[0] != ":status" or rv[0] != "200": return 154
     if rn[1] != "content-type" or rv[1] != "text/plain; charset=utf-8": return 155
+    ` CONNECT carries :authority but no :path/:scheme; the authority becomes
+    ` the routed path, and :protocol is kept for extended CONNECT
+    HttpRequest creq
+    str cblk = web_hpack_literal_name(":method", "CONNECT") + web_hpack_literal_name(":authority", "example.com:443")
+    if not web_hpack_decode(cblk, creq): return 357
+    if creq.method != "CONNECT" or creq.path != "example.com:443": return 358
+    HttpRequest xreq
+    str xblk = cblk + web_hpack_literal_name(":protocol", "websocket")
+    if not web_hpack_decode(xblk, xreq): return 359
+    if xreq.protocol != "websocket": return 360
+    ` the uncompressed header list size is reported (name + value + 32)
+    HpackContext lctx
+    HttpRequest lreq
+    int lsize = 0
+    if not web_hpack_decode_ctx_size(web_hpack_indexed(2) + web_hpack_literal(4, "/") + web_hpack_indexed(6), lctx, lreq, lsize): return 361
+    if lsize < 3 * 32: return 362
 
     ` ---- end to end 1: one request, real socket ----
     Server srv
@@ -1234,6 +1499,9 @@ func main() -> int:
     web_send(wfd, web_ws_client_frame(WebSocketFrame::OP_CLOSE, web_byte_str(3) + web_byte_str(232), "abcd"))
     close(wfd)
 
+    ` Expect: 100-continue over HTTP/1.1
+    int contres = ContinueClient(srv2.port)
+
     ` stalled client: the 300 ms recv timeout must unblock the accept loop
     int stalled = Connect(srv2.port)
     str z = HttpGet(srv2.port, "/")
@@ -1241,6 +1509,8 @@ func main() -> int:
 
     web_stop(&srv2)
     $join srv_thread
+
+    if contres != 0: return contres
 
     if web_find(k1, "HTTP/1.1 200 OK") != 0: return 91
     if web_find(k1, "Connection: keep-alive") < 0: return 92
@@ -1360,6 +1630,45 @@ func main() -> int:
     if h2nres != 0: return h2nres
     if h2pl1 != 0: return h2pl1
     if h2pl2 != 0: return h2pl2
+
+    ` ---- end to end 4c: h2 stream states, header-list limit, CONNECT,
+    ` expect/100-continue ----
+    Server h2ssrv
+    int bound4c = -1
+    for (int p = 8360; p < 8390; p++):
+        h2ssrv.port = p
+        if web_bind(&h2ssrv) == 0:
+            bound4c = p
+            break
+    if bound4c < 0: return 363
+    h2ssrv.h2 = true
+    h2ssrv.timeout_ms = 500
+    h2ssrv.max_header_list = 512
+    web_route(h2ssrv.router, "GET", "/", HandleHome)
+    web_route(h2ssrv.router, "POST", "/echo", HandleEcho)
+    web_route(h2ssrv.router, "CONNECT", "example.com:443", HandleConnect)
+    $thread states_thread = web_run(&h2ssrv)
+    int h2eres = H2ExpectClient(h2ssrv.port)
+    int h2hres = H2HeaderListClient(h2ssrv.port)
+    int h2cres = H2ConnectClient(h2ssrv.port)
+    int h2s0 = H2StateClient(h2ssrv.port, 0)
+    int h2s1 = H2StateClient(h2ssrv.port, 1)
+    int h2s2 = H2StateClient(h2ssrv.port, 2)
+    int h2s3 = H2StateClient(h2ssrv.port, 3)
+    int h2s4 = H2StateClient(h2ssrv.port, 4)
+    int h2s5 = H2StateClient(h2ssrv.port, 5)
+    web_stop(&h2ssrv)
+    $join states_thread
+    if h2eres != 0: return h2eres
+    if h2hres != 0: return h2hres
+    if h2cres != 0: return h2cres
+    if h2s0 != 0: return h2s0
+    if h2s1 != 0: return h2s1
+    if h2s2 != 0: return h2s2
+    if h2s3 != 0: return h2s3
+    if h2s4 != 0: return h2s4
+    if h2s5 != 0: return h2s5
+    if h2ssrv.requests != 8: return 364
 
     ` ---- end to end 5: HTTPS (TLS via OpenSSL) ----
     if MakeCert("/tmp/ijr_web_tls") != 0: return 251

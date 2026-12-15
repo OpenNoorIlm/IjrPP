@@ -131,10 +131,16 @@ func fz_check_hpack(str(s)) -> nothing:
     array[str] names
     array[str] values
     HpackContext ctx
-    web_hpack_fields_ctx(s, ctx, names, values)
+    bool fok = web_hpack_fields_ctx(s, ctx, names, values)
     if names.size() != values.size(): fz_fail("hpack field arrays", s)
     for (int i = 0; i < names.size(); i++):
         if names[i].size() == 0: fz_fail("hpack field without name", s)
+    ` when the block decodes, the header-list size out-parameter is set
+    HpackContext sctx
+    HttpRequest sreq
+    int lsize = -1
+    web_hpack_decode_ctx_size(s, sctx, sreq, lsize)
+    if fok and lsize < 0: fz_fail("hpack header list size not reported", s)
 
 func fz_check_ws(str(s)) -> nothing:
     Fuzz::calls = Fuzz::calls + 1
@@ -191,6 +197,7 @@ func fz_h2_conn(str(input)) -> nothing:
         if not web_h2_step(&s, c): break
     if c.recv_window < 0 or c.recv_window > 65535: fz_fail("h2 receive window out of range", input)
     if c.conn_window < 0: fz_fail("h2 connection send window negative", input)
+    if c.last_stream < 0 or (c.last_stream != 0 and c.last_stream % 2 == 0): fz_fail("h2 bad last stream", input)
     for (int i = 0; i < c.streams.size(); i++):
         if c.streams[i].send_window < -2147483647: fz_fail("h2 stream send window overflow", input)
         if c.streams[i].recv_window < 0 or c.streams[i].recv_window > 65535: fz_fail("h2 stream receive window out of range", input)
