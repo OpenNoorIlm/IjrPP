@@ -167,6 +167,19 @@ public:
     // and `prog` must outlive the run.
     CoopRun runCooperative(Program& prog, const std::vector<std::string>& args = {});
 
+    // Index (or re-index) a program's functions and classes. run() and
+    // runCooperative() do this themselves; a host that calls functions
+    // repeatedly through callInRun() can index once and skip the re-index.
+    void index(Program& prog);
+
+    // Call `function(args)` in the environment of a live cooperative run,
+    // reusing its globals and the current program index (no re-indexing). A
+    // function that cannot await runs to completion before returning (the
+    // returned handle is already Completed); one that can await gets a fiber
+    // driven with step()/resume() like a runCooperative() handle.
+    CoopRun callInRun(CoopRun& run, const std::string& function,
+                      const std::vector<std::string>& args = {});
+
     // Execute `main(args)` from a parsed (and merged) program.
     // Returns the process exit code.
     int run(Program& prog, const std::vector<std::string>& args = {});

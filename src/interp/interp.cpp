@@ -62,6 +62,7 @@ using Cell = std::shared_ptr<Value>;
 // Most values (int, float, bool, char, string) never allocate it, so the
 // common Value copy stays small; the handful of compound kinds share one.
 struct ValuePayload {
+    std::string s;
     std::shared_ptr<std::vector<Value>> arr;
     std::shared_ptr<Object> obj;
     std::shared_ptr<FuncVal> fn;
@@ -80,7 +81,6 @@ struct Value {
     bool b = false;
     long long i = 0;
     double f = 0;
-    std::string s;
     // Compound payload, allocated on first use. A copy shares it, exactly as
     // the members it holds were shared before; scalars leave it null, which is
     // what keeps their copies cheap.
@@ -92,6 +92,18 @@ struct Value {
     const ValuePayload& payload() const {
         static const ValuePayload empty;
         return p ? *p : empty;
+    }
+    // The string is shared with copies like the rest of the payload, but a
+    // string is a value: a write through one copy must not be seen by the
+    // other, so the non-const accessor detaches (copy-on-write) when shared.
+    std::string& s() {
+        if (!p) p = std::make_shared<ValuePayload>();
+        else if (p.use_count() > 1) p = std::make_shared<ValuePayload>(*p);
+        return p->s;
+    }
+    const std::string& s() const {
+        static const std::string empty;
+        return p ? p->s : empty;
     }
     std::shared_ptr<std::vector<Value>>& arr() { return payload().arr; }
     const std::shared_ptr<std::vector<Value>>& arr() const { return payload().arr; }
@@ -275,7 +287,7 @@ long long wrap32(long long v) {
 Value mkInt(long long v) { Value x; x.k = VK::Int; x.i = v; return x; }
 Value mkFloat(double v) { Value x; x.k = VK::Float; x.f = v; return x; }
 Value mkBool(bool v) { Value x; x.k = VK::Bool; x.b = v; return x; }
-Value mkStr(std::string v) { Value x; x.k = VK::Str; x.s = std::move(v); return x; }
+Value mkStr(std::string v) { Value x; x.k = VK::Str; x.s() = std::move(v); return x; }
 // A char is a one-byte value like C++ char (signed): s[i] yields it, arithmetic
 // promotes it to int, printing shows the character.
 Value mkChar(long long code) { Value x; x.k = VK::Char; x.i = (long long)(signed char)(unsigned char)code; return x; }
@@ -284,7 +296,7 @@ Value mkArray() {
     Value x; x.k = VK::Array; x.arr() = std::make_shared<std::vector<Value>>(); return x;
 }
 Value mkError(std::string msg) {
-    Value x; x.k = VK::Error; x.s = std::move(msg); return x;
+    Value x; x.k = VK::Error; x.s() = std::move(msg); return x;
 }
 Value mkFunc(std::shared_ptr<FuncVal> f) { Value x; x.k = VK::Func; x.fn() = std::move(f); return x; }
 // Decode C++ escape sequences in a string literal's text. The lexer keeps
@@ -372,7 +384,7 @@ HostValue toHostValue(const Value& v) {
         case VK::Int: return HostValue((long long)v.i);
         case VK::Float: return HostValue(v.f);
         case VK::Bool: return HostValue(v.b);
-        case VK::Str: return HostValue(v.s);
+        case VK::Str: return HostValue(v.s());
         default: return HostValue();
     }
 }
@@ -413,7 +425,7 @@ bool truthy(const Value& v) {
         case VK::Int: return v.i != 0;
         case VK::Float: return v.f != 0.0;
         case VK::Bool: return v.b;
-        case VK::Str: return !v.s.empty();
+        case VK::Str: return !v.s().empty();
         case VK::Char: return v.i != 0;
         case VK::Array: return v.arr() && !v.arr()->empty();
         default: return true;
@@ -432,9 +444,9 @@ std::string toStr(const Value& v) {
         case VK::Int: return std::to_string(v.i);
         case VK::Float: return fmtFloat(v.f);
         case VK::Bool: return v.b ? "true" : "false";
-        case VK::Str: return v.s;
+        case VK::Str: return v.s();
         case VK::Char: return std::string(1, (char)v.i);
-        case VK::Error: return v.s;
+        case VK::Error: return v.s();
         case VK::Ref: return v.ref() ? toStr(*v.ref()) : "null";
         case VK::Await: return "<awaitable>";
         case VK::Func: return "<func>";
@@ -472,7 +484,7 @@ long long asInt(const Value& v) {
         case VK::Int: return v.i;
         case VK::Float: return (long long)v.f;
         case VK::Bool: return v.b ? 1 : 0;
-        case VK::Str: return std::atoll(v.s.c_str());
+        case VK::Str: return std::atoll(v.s().c_str());
         case VK::Char: return v.i;
         default: return 0;
     }
@@ -483,7 +495,7 @@ double asFloat(const Value& v) {
         case VK::Int: return (double)v.i;
         case VK::Float: return v.f;
         case VK::Bool: return v.b ? 1.0 : 0.0;
-        case VK::Str: return std::atof(v.s.c_str());
+        case VK::Str: return std::atof(v.s().c_str());
         case VK::Char: return (double)v.i;
         default: return 0.0;
     }
@@ -1180,18 +1192,18 @@ struct InterpImpl {
                     return mkNull();
                 }
                 if (it.k != VK::Str) fail("for-in needs an array or a string");
-                size_t count = it.s.size();
-                for (size_t k = 0; k < count && k < it.s.size(); ++k) {
+                size_t count = it.s().size();
+                for (size_t k = 0; k < count && k < it.s().size(); ++k) {
                     checkDeadline();
                     auto e = child(env);
-                    Cell c = e->declare(fe->name, mkChar((long long)it.s[k]));
+                    Cell c = e->declare(fe->name, mkChar((long long)it.s()[k]));
                     // str chars are not cells: write the loop variable back after
                     // the body, so assigning it updates the string like char&.
                     auto flush = [&] {
                         if (iter.valid) {
                             Value cur = iter.get();
-                            if (k < cur.s.size()) { cur.s[k] = (char)asInt(*c); iter.set(cur); it = cur; }
-                        } else if (k < it.s.size()) it.s[k] = (char)asInt(*c);
+                            if (k < cur.s().size()) { cur.s()[k] = (char)asInt(*c); iter.set(cur); it = cur; }
+                        } else if (k < it.s().size()) it.s()[k] = (char)asInt(*c);
                     };
                     execBlock(fe->body, e);
                     if (returning) break;                           // propagate the return
@@ -1602,6 +1614,22 @@ struct InterpImpl {
         return run->status = suspended ? AwaitStep::NotReady : AwaitStep::Completed;
     }
 
+    // Put `fv(args)` on a resumable fiber of `run` (the run must be in coops).
+    void startFiber(CoopState& run, FuncVal fv, std::vector<Value> args) {
+        auto f = std::make_unique<Fiber>();
+        f->body = [this, fv, args = std::move(args)]() mutable {
+            return callFunc(fv, std::move(args), {}, 0);
+        };
+        f->stack.resize(512 * 1024);
+        if (getcontext(&f->ctx) != 0) fail("cannot create a resumable context");
+        f->ctx.uc_stack.ss_sp = f->stack.data();
+        f->ctx.uc_stack.ss_size = f->stack.size();
+        f->ctx.uc_link = nullptr;
+        fiber_entry = f.get();
+        makecontext(&f->ctx, fiberEntry, 0);
+        run.fiber = std::move(f);
+    }
+
     // Create a run of main(args); it executes on the first step.
     int startCoop(Program& p, const std::vector<std::string>& args) {
         index(p);
@@ -1626,18 +1654,65 @@ struct InterpImpl {
         fv.closure = run->globals;
         std::vector<Value> mainArgs;
         for (auto& a : args) mainArgs.push_back(mkStr(a));
-        auto f = std::make_unique<Fiber>();
-        f->body = [this, fv, mainArgs = std::move(mainArgs)]() mutable {
-            return callFunc(fv, mainArgs, {}, 0);
-        };
-        f->stack.resize(512 * 1024);
-        if (getcontext(&f->ctx) != 0) fail("cannot create a resumable context");
-        f->ctx.uc_stack.ss_sp = f->stack.data();
-        f->ctx.uc_stack.ss_size = f->stack.size();
-        f->ctx.uc_link = nullptr;
-        fiber_entry = f.get();
-        makecontext(&f->ctx, fiberEntry, 0);
-        run->fiber = std::move(f);
+        startFiber(*run, fv, std::move(mainArgs));
+        return id;
+    }
+
+    // Call `function(args)` in an existing run's environment, without
+    // re-indexing the program. Functions that cannot await run to completion
+    // right here (no fiber, no 512 KiB stack); the returned run is already
+    // Completed. Ones that can await get a fiber sharing the base run's
+    // globals, driven by step()/resume() like any cooperative run.
+    int startCall(int baseId, const std::string& function, const std::vector<std::string>& args) {
+        CoopState* base = findCoop(baseId);
+        auto run = std::make_shared<CoopState>();
+        int id = nextCoopId++;
+        coops[id] = run;
+        if (!base || !base->globals) {
+            run->error = "no live cooperative run to call in";
+            run->exitCode = 1;
+            run->completed = true;
+            run->status = AwaitStep::Completed;
+            return id;
+        }
+        run->globals = base->globals;   // same environment, not a copy
+        auto fi = funcs.find(function);
+        if (fi == funcs.end() || !fi->second) {
+            run->error = "unknown function '" + function + "'";
+            run->exitCode = 1;
+            run->completed = true;
+            run->status = AwaitStep::Completed;
+            return id;
+        }
+        FuncVal fv;
+        fv.fn = fi->second;
+        fv.closure = run->globals;
+        std::vector<Value> callArgs;
+        callArgs.reserve(args.size());
+        for (auto& a : args) callArgs.push_back(mkStr(a));
+        if (fi->second->has_await) {
+            startFiber(*run, fv, std::move(callArgs));
+            return id;
+        }
+        auto savedGlobals = globals;
+        globals = run->globals;
+        try {
+            Value r = callFunc(fv, std::move(callArgs), {}, 0);
+            run->exitCode = (int)asInt(r);
+        } catch (RuntimeErr& e) {
+            run->error = "runtime error: " + toStr(e.err);
+            if (e.line > 0) run->error += "  (line " + std::to_string(e.line) + ")";
+            run->exitCode = 1;
+        } catch (std::exception& e) {
+            run->error = std::string("error: ") + e.what();
+            run->exitCode = 1;
+        } catch (...) {
+            run->error = "error: unknown failure";
+            run->exitCode = 1;
+        }
+        globals = savedGlobals;
+        run->completed = true;
+        run->status = AwaitStep::Completed;
         return id;
     }
 
@@ -1948,7 +2023,7 @@ struct InterpImpl {
                 FuncVal fv; fv.fn = f.get(); fv.closure = globals; fv.self = std::make_shared<Value>(ov);
                 std::vector<Value> cargs;
                 for (auto& a : args) cargs.push_back(a);
-                callFunc(fv, cargs, {}, line ? line : curLine);
+                callFunc(fv, std::move(cargs), {}, line ? line : curLine);
                 break;
             }
         return ov;
@@ -2032,8 +2107,8 @@ struct InterpImpl {
             if (f->name == "InMySelf" || f->name == "what" || f->name == "msg") {
                 FuncVal fv; fv.fn = f.get(); fv.closure = globals; fv.self = std::make_shared<Value>(ov);
                 try {
-                    Value r = callFunc(fv, fargs, {}, curLine);
-                    if (r.k == VK::Str) return r.s;
+                    Value r = callFunc(fv, std::move(fargs), {}, curLine);
+                    if (r.k == VK::Str) return r.s();
                     if (r.k != VK::Null) return toStr(r);
                 } catch (...) {}
             }
@@ -2090,7 +2165,7 @@ struct InterpImpl {
             fail("array has no member '" + name + "'");
         }
         if (obj.k == VK::Str) {
-            std::string& s = obj.s;
+            std::string& s = obj.s();
             if (name == "size" || name == "length") return mkInt((long long)s.size());
             if (name == "empty") return mkBool(s.empty());
             if (name == "c_str") return mkStr(s);
@@ -2122,7 +2197,7 @@ struct InterpImpl {
             if (name == "append") { if (hasArgs) s += toStr(args[0]); return mkNull(); }
             if (name == "push_back") {
                 if (hasArgs) {
-                    if (args[0].k == VK::Str) s += args[0].s;
+                    if (args[0].k == VK::Str) s += args[0].s();
                     else s += std::string(1, (char)asInt(args[0]));
                 }
                 return mkNull();
@@ -2203,12 +2278,12 @@ struct InterpImpl {
         }
         if (n == "int") {
             if (args.empty()) return mkInt(0);
-            if (args[0].k == VK::Str) return mkInt(std::atoll(args[0].s.c_str()));
+            if (args[0].k == VK::Str) return mkInt(std::atoll(args[0].s().c_str()));
             return mkInt(asInt(args[0]));
         }
         if (n == "float") {
             if (args.empty()) return mkFloat(0);
-            if (args[0].k == VK::Str) return mkFloat(std::atof(args[0].s.c_str()));
+            if (args[0].k == VK::Str) return mkFloat(std::atof(args[0].s().c_str()));
             return mkFloat(asFloat(args[0]));
         }
         if (n == "bool") return mkBool(!args.empty() && truthy(args[0]));
@@ -2419,8 +2494,8 @@ struct InterpImpl {
                 }
                 if (obj.k == VK::Str) {
                     long long i = asInt(idx);
-                    if (i < 0 || (size_t)i >= obj.s.size()) fail("string index out of range");
-                    return mkChar((long long)obj.s[(size_t)i]);
+                    if (i < 0 || (size_t)i >= obj.s().size()) fail("string index out of range");
+                    return mkChar((long long)obj.s()[(size_t)i]);
                 }
                 fail("cannot index this value");
             }
@@ -2582,16 +2657,16 @@ struct InterpImpl {
         // comparison along with int/float/char.
         auto numeric = [](const Value& v) { return isNum(v) || v.k == VK::Bool; };
         if (numeric(a) && numeric(b)) return asFloat(a) == asFloat(b);
-        if (a.k == VK::Char && b.k == VK::Str) return toStr(a) == b.s;
-        if (a.k == VK::Str && b.k == VK::Char) return a.s == toStr(b);
+        if (a.k == VK::Char && b.k == VK::Str) return toStr(a) == b.s();
+        if (a.k == VK::Str && b.k == VK::Char) return a.s() == toStr(b);
         if (a.k != b.k) return false;
         switch (a.k) {
             case VK::Null: return true;
             case VK::Int: return a.i == b.i;
             case VK::Float: return a.f == b.f;
             case VK::Bool: return a.b == b.b;
-            case VK::Str: return a.s == b.s;
-            case VK::Error: return a.s == b.s;
+            case VK::Str: return a.s() == b.s();
+            case VK::Error: return a.s() == b.s();
             // Pointers compare by identity (the address), not by what they
             // point at. A value object may define its own operator==.
             case VK::Object: {
@@ -2652,7 +2727,7 @@ struct InterpImpl {
         // bool is an integer in C++ too (true < 2), so compare it numerically.
         auto numeric = [](const Value& v) { return isNum(v) || v.k == VK::Bool; };
         if (numeric(a) && numeric(b)) return asFloat(a) < asFloat(b);
-        if (a.k == VK::Str && b.k == VK::Str) return a.s < b.s;
+        if (a.k == VK::Str && b.k == VK::Str) return a.s() < b.s();
         // Pointers compare by address, like the compiled backend. The
         // addresses are the interpreter's own allocation identities, so the
         // ordering axioms hold, but a specific order need not match C++.
@@ -2806,7 +2881,7 @@ struct InterpImpl {
             if (obj.k == VK::Str) {
                 long long i = -1;
                 if (m->member == "front") i = 0;
-                else if (m->member == "back") i = (long long)obj.s.size() - 1;
+                else if (m->member == "back") i = (long long)obj.s().size() - 1;
                 else if (m->member == "at" && !call->args.empty()) i = asInt(eval(*call->args[0], env));
                 return strCharSlot(base, obj, i);
             }
@@ -2834,12 +2909,12 @@ struct InterpImpl {
     // at()/front()/back() of a str return a char reference in C++.
     LValue strCharSlot(LValue base, const Value& s, long long i) {
         LValue r;
-        if (!base.valid || i < 0 || (size_t)i >= s.s.size()) return r;
+        if (!base.valid || i < 0 || (size_t)i >= s.s().size()) return r;
         r.valid = true;
-        r.get = [base, i]() { Value cur = base.get(); return mkChar((long long)cur.s[(size_t)i]); };
+        r.get = [base, i]() { Value cur = base.get(); return mkChar((long long)cur.s()[(size_t)i]); };
         r.set = [base, i](Value v) {
             Value cur = base.get();
-            if ((size_t)i < cur.s.size()) { cur.s[(size_t)i] = (char)asInt(v); base.set(cur); }
+            if ((size_t)i < cur.s().size()) { cur.s()[(size_t)i] = (char)asInt(v); base.set(cur); }
         };
         return r;
     }
@@ -2935,8 +3010,8 @@ struct InterpImpl {
             }
             if (obj.k == VK::Str) {
                 long long i = asInt(idx);
-                if (i < 0 || (size_t)i >= obj.s.size()) fail("string assignment out of range");
-                obj.s[(size_t)i] = v.k == VK::Str && !v.s.empty() ? v.s[0] : (char)asInt(v);
+                if (i < 0 || (size_t)i >= obj.s().size()) fail("string assignment out of range");
+                obj.s()[(size_t)i] = v.k == VK::Str && !v.s().empty() ? v.s()[0] : (char)asInt(v);
                 if (slot.valid) slot.set(obj);   // str is a value type - write it back
                 else assign(*ix->obj, obj, env);
                 return;
@@ -3043,9 +3118,9 @@ struct InterpImpl {
             }
             if (obj.k == VK::Str) {
                 long long i = asInt(idx);
-                if (i < 0 || (size_t)i >= obj.s.size()) fail("string assignment out of range");
-                Value nv = applyBinary(bop, mkChar((long long)obj.s[(size_t)i]), rhs);
-                obj.s[(size_t)i] = (char)asInt(nv);
+                if (i < 0 || (size_t)i >= obj.s().size()) fail("string assignment out of range");
+                Value nv = applyBinary(bop, mkChar((long long)obj.s()[(size_t)i]), rhs);
+                obj.s()[(size_t)i] = (char)asInt(nv);
                 if (slot.valid) slot.set(obj);   // str is a value type - write it back
                 else assign(*ix->obj, obj, env);
                 return nv;
@@ -3095,7 +3170,7 @@ struct InterpImpl {
                 if (auto* fn = findMethod(obj.obj()->cls, m->member)) {
                     prepareRefArgs(*fn, c, env, args);
                     FuncVal fv; fv.fn = fn; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
-                    return callFunc(fv, args, c.kwargs, c.line);
+                    return callFunc(fv, std::move(args), c.kwargs, c.line);
                 }
                 if (m->member == "emit") return mkNull();   // signals are a no-op when debugging
             }
@@ -3151,7 +3226,7 @@ struct InterpImpl {
                     for (auto& f : ci->second->funcs)
                         if (f->name == member && f->is_static) {
                             FuncVal fv; fv.fn = f.get(); fv.closure = globals;
-                            return callFunc(fv, args, c.kwargs, c.line);
+                            return callFunc(fv, std::move(args), c.kwargs, c.line);
                         }
                 }
                 if (eclasses.count(type)) return mkError(type + "()");
@@ -3161,7 +3236,7 @@ struct InterpImpl {
             if (fi != funcs.end()) {
                 prepareRefArgs(*fi->second, c, env, args);
                 FuncVal fv; fv.fn = fi->second; fv.closure = globals;
-                return callFunc(fv, args, c.kwargs, c.line);
+                return callFunc(fv, std::move(args), c.kwargs, c.line);
             }
             auto ci = classes.find(name);
             if (ci != classes.end()) return instantiate(name, args, env, c.line);
@@ -3488,7 +3563,7 @@ int Interpreter::run(Program& prog, const std::vector<std::string>& args) {
         fv.closure = in.globals;
         std::vector<Value> mainArgs;
         for (auto& a : args) mainArgs.push_back(mkStr(a));
-        Value r = in.callFunc(fv, mainArgs, {}, 0);
+        Value r = in.callFunc(fv, std::move(mainArgs), {}, 0);
         return (int)asInt(r);
     } catch (RuntimeErr& e) {
         std::cerr << "runtime error: " << toStr(e.err);
@@ -3504,6 +3579,16 @@ int Interpreter::run(Program& prog, const std::vector<std::string>& args) {
 // ---- cooperative runs ----
 CoopRun Interpreter::runCooperative(Program& prog, const std::vector<std::string>& args) {
     return CoopRun(this, impl_->in.startCoop(prog, args));
+}
+
+void Interpreter::index(Program& prog) {
+    impl_->in.index(prog);
+}
+
+CoopRun Interpreter::callInRun(CoopRun& run, const std::string& function,
+                               const std::vector<std::string>& args) {
+    int base = run.valid() && run.owner_ == this ? run.id_ : 0;
+    return CoopRun(this, impl_->in.startCall(base, function, args));
 }
 
 HostAwaitable Interpreter::bindAwaitable(CoopRun& run, const std::string& name) {

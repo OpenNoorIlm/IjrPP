@@ -308,7 +308,7 @@ vulkan: ijr-compile
 	if [ "$$rc_cpp" != "0" ] || [ "$$rc_ijr" != "0" ]; then echo "FAIL: non-zero exit"; exit 1; fi; \
 	echo "VULKAN TB OK (C++ and Ijr++, identical output)"
 
-.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test host-await-test coop-await-test debug-api-test embed-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs runtime-abi-test amd-userptr amd-matmul-bench
+.PHONY: all clean test ast sema codegen module importmerge e2e internal-error external-error compile testbench fromimport brute leak-check leak-check-internal clean-check bench vulkan jip-test libraries-test qt-test installer installer-test simd-test teacher teacher-test interpreter interpreter-test host-await-test coop-await-test call-in-run-test debug-api-test embed-test notebook notebook-test sdk sdk-test amd-probe amd-mem amd-cs runtime-abi-test amd-userptr amd-matmul-bench
 
 # ijr-interpreter: fast debug runs + REPL, no g++ involved.
 interpreter: ijr-compile
@@ -333,7 +333,12 @@ coop-await-test: $(OUT)
 	    src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp src/interp/interp.cpp
 	/tmp/ijr_coop_await
 
-interpreter-test: ijr-compile host-await-test coop-await-test debug-api-test
+call-in-run-test: $(OUT)
+	$(CXX) $(CXXFLAGS) -o /tmp/ijr_call_in_run tests/interp/call_in_run.cpp \
+	    src/lexer/lexer.cpp src/parser/ast.cpp src/parser/parser.cpp src/interp/interp.cpp
+	/tmp/ijr_call_in_run
+
+interpreter-test: ijr-compile host-await-test coop-await-test call-in-run-test debug-api-test
 	@set -e; \
 	for f in tests/interp/*.ijr; do \
 	  echo "=== $$f"; \
