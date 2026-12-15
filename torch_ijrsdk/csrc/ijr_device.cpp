@@ -494,7 +494,6 @@ enum BulkKind : int {
   kBulkAdd = 0, kBulkMul, kBulkSub, kBulkDiv, kBulkMax, kBulkMin,
   kBulkRelu, kBulkExp, kBulkNeg, kBulkSqrt, kBulkLog, kBulkAbs,
   kBulkTanh, kBulkSigmoid, kBulkDot, kBulkSum,
-  kBulkFloor = 16, kBulkCeil, kBulkRound, kBulkTrunc,
 };
 
 std::atomic<uint64_t> g_routes[kRouteCount];
@@ -1447,17 +1446,14 @@ at::Tensor mul_scalar(const at::Tensor& self, const at::Scalar& other) {
 // storage); half needs a conversion back and stays on the fallback.
 
 // self = op(self, other) elementwise, with other broadcast to self's shape.
-// `round` (a bulk kind) optionally rounds the quotient in the same buffer -
-// that is what div_ with a rounding mode needs.
 static bool inplace_bulk(const at::Tensor& self, const at::Tensor& other,
-                         int bulk, int round = -1) {
+                         int bulk) {
   if (!sdk_ok(self) || !self.is_contiguous()) return false;
   // a python number arrives as a 0-dim cpu tensor: promote it to a device
   // constant so the kernel still runs (add_(eps) in Adam does exactly this)
   if (other.device().type() != kDeviceType) {
     if (other.device().type() == at::kCPU && other.numel() == 1) {
-      return inplace_bulk(self, at::full_like(self, other.item()), bulk,
-                         round);
+      return inplace_bulk(self, at::full_like(self, other.item()), bulk);
     }
     return false;
   }
@@ -1469,32 +1465,19 @@ static bool inplace_bulk(const at::Tensor& self, const at::Tensor& other,
     // half: compute in f32 into a temporary and convert the result back
     at::Tensor a32 = sdk_input(self, w);
     at::Tensor tmp = at::empty(self.sizes(), self.options().dtype(w));
-    int rc = ijrsdk_bulk(bulk, a32.data_ptr<float>(),
-                         oc.data_ptr<float>(), tmp.data_ptr<float>(), n);
+    const int rc = ijrsdk_bulk(bulk, a32.data_ptr<float>(),
+                              oc.data_ptr<float>(), tmp.data_ptr<float>(), n);
     TORCH_CHECK(rc == 0, "ijrsdk in-place kernel failed: ", rc);
-    if (round >= 0) {
-      rc = ijrsdk_bulk(round, tmp.data_ptr<float>(), nullptr,
-                       tmp.data_ptr<float>(), n);
-      TORCH_CHECK(rc == 0, "ijrsdk in-place rounding failed: ", rc);
-    }
     cpu_alias(self).copy_(tmp);
     return true;
   }
   at::Tensor sc = cpu_alias(self);
-  int rc = w == at::kDouble
+  const int rc = w == at::kDouble
       ? ijrsdk_bulk_f64(bulk, sc.data_ptr<double>(), oc.data_ptr<double>(),
                         sc.data_ptr<double>(), n)
       : ijrsdk_bulk(bulk, sc.data_ptr<float>(), oc.data_ptr<float>(),
                     sc.data_ptr<float>(), n);
   TORCH_CHECK(rc == 0, "ijrsdk in-place kernel failed: ", rc);
-  if (round >= 0) {
-    rc = w == at::kDouble
-        ? ijrsdk_bulk_f64(round, sc.data_ptr<double>(), nullptr,
-                          sc.data_ptr<double>(), n)
-        : ijrsdk_bulk(round, sc.data_ptr<float>(), nullptr,
-                      sc.data_ptr<float>(), n);
-    TORCH_CHECK(rc == 0, "ijrsdk in-place rounding failed: ", rc);
-  }
   return true;
 }
 
@@ -1678,18 +1661,11 @@ at::Tensor& threshold_backward_grad_input(const at::Tensor& grad_output,
   return grad_input;
 }
 
-// div_ with a rounding mode: divide natively, then round the quotient in the
-// same buffer with the SDK's floor/trunc kernel.
+// div_ with a rounding mode: the plain division is native, the rounding is
+// done by the cpu kernel (there is no round kernel in the C ABI).
 at::Tensor& div_inplace_mode(at::Tensor& self, const at::Tensor& other,
                             std::optional<c10::string_view> mode) {
   if (!mode.has_value()) return div_inplace(self, other);
-  const bool floor = *mode == "floor";
-  if ((floor || *mode == "trunc") &&
-      inplace_bulk(self, other, kBulkDiv,
-                   floor ? kBulkFloor : kBulkTrunc)) {
-    count(kDivInplace);
-    return self;
-  }
   cpu_alias(self).copy_(at::div(cpu_alias(self), cpu_alias(other), mode));
   return self;
 }
@@ -1698,17 +1674,6 @@ at::Tensor& div_scalar_inplace_mode(
     at::Tensor& self, const at::Scalar& other,
     std::optional<c10::string_view> mode) {
   if (!mode.has_value()) return div_scalar_inplace(self, other);
-  const bool floor = *mode == "floor";
-  if ((floor || *mode == "trunc") && !other.isComplex() &&
-      !other.isBoolean() && sdk_ok(self) && self.is_contiguous()) {
-    // a constant denominator, so div-by-zero gives inf/nan like ATen
-    at::Tensor den = at::full_like(self, other);
-    if (inplace_bulk(self, den, kBulkDiv,
-                     floor ? kBulkFloor : kBulkTrunc)) {
-      count(kDivInplace);
-      return self;
-    }
-  }
   cpu_alias(self).copy_(at::div(cpu_alias(self), other, mode));
   return self;
 }

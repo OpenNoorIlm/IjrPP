@@ -1,0 +1,5 @@
+` Expected to fail: no rust::nope source exists.
+import rust::nope
+
+func main() -> int:
+    return 0

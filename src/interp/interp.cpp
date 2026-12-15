@@ -1120,6 +1120,8 @@ struct InterpImpl {
             case SKind::ContinueStmt:
                 loopExit = LoopExit::Continue;
                 return mkNull();
+            case SKind::BlockStmt:
+                return execBlock(static_cast<const BlockStmt&>(s).body, env);   // same scope
             case SKind::ComptimeBlockStmt:
                 return execBlock(static_cast<const ComptimeBlockStmt&>(s).body, env);   // same scope: declarations stay visible
             case SKind::IfStmt: {
@@ -1737,7 +1739,34 @@ struct InterpImpl {
         return st;
     }
 
-    Value callFunc(const FuncVal& fv, std::vector<Value> args, std::vector<std::string> kwargs, int line) {
+    // Bind `self` plus every field/class-param name of the object's class chain
+    // (aliasing the real cells), so a method or property body can use them bare.
+    void bindSelf(std::shared_ptr<Env> env, const Value& sv) {
+            env->declare("self", sv);
+            // Fields (and class params) are visible by name inside a method,
+            // aliasing their real cells - so `v = 0` writes the field.
+            std::shared_ptr<Object> ob = (sv.k == VK::Object) ? sv.obj() : nullptr;
+            if (ob) {
+                std::string c = ob->cls;
+                for (int depth = 0; depth < 32 && !c.empty(); depth++) {
+                    auto it = classes.find(c);
+                    if (it == classes.end()) break;
+                    ClassDecl* cd = it->second;
+                    for (auto& prm : cd->params) {
+                        if (prm.kind == ParamKind::Grouped) { for (auto& g : prm.group) env->vars[g] = ob->field(g); }
+                        else if (!prm.name.empty()) env->vars[prm.name] = ob->field(prm.name);
+                    }
+                    for (auto& fd : cd->fields)
+                        if (!fd->is_static) env->vars[fd->name] = ob->field(fd->name);
+                    std::string next;
+                    for (auto& base : cd->inherits) if (classes.count(base)) { next = base; break; }
+                    c = next;
+                }
+            }
+
+}
+
+Value callFunc(const FuncVal& fv, std::vector<Value> args, std::vector<std::string> kwargs, int line) {
         // A function whose body awaits runs on a resumable stack. Calls made
         // while already inside one stay on that stack (suspension keeps them).
         bool resumable = (fv.fn && fv.fn->has_await) || (fv.lam && fv.lam->has_await);
@@ -1769,7 +1798,10 @@ struct InterpImpl {
         for (auto& kv : fv.targs) env->declare(kv.first, kv.second);
         size_t ai = 0;
         for (auto& p : f.params) {
-            if (p.kind == ParamKind::Self) { env->declare("self", fv.self ? *fv.self : mkNull()); continue; }
+            if (p.kind == ParamKind::Self) {
+                bindSelf(env, fv.self ? *fv.self : mkNull());
+                continue;
+            }
             if (p.kind == ParamKind::Grouped) {
                 for (auto& g : p.group) {
                     Value v = ai < args.size() ? args[ai] : (p.default_value ? eval(*p.default_value, env) : defaultForType(p.type));
@@ -2209,7 +2241,7 @@ struct InterpImpl {
             if (auto* pr = findProp(obj.obj()->cls, name)) {
                 FuncVal fv; fv.fn = nullptr; fv.closure = globals; fv.self = std::make_shared<Value>(obj);
                 auto env = child(globals);
-                env->declare("self", obj);
+                bindSelf(env, obj);
                 if (hasArgs) {
                     if (pr->type.pointer) { Value av = args[0]; av.ptr = true; env->declare(pr->set_param, av); }
                     else env->declare(pr->set_param, cloneValue(args[0]));
@@ -2967,7 +2999,7 @@ struct InterpImpl {
             if (obj.k == VK::Object && obj.obj()) {
                 if (auto* pr = findProp(obj.obj()->cls, m->member)) {
                     auto e = child(globals);
-                    e->declare("self", obj);
+                    bindSelf(e, obj);
                     if (pr->type.pointer) { v.ptr = true; e->declare(pr->set_param, v); }
                     else e->declare(pr->set_param, coerceToType(pr->type, cloneValue(v)));
                     { ExitScope scope(*this); execBlock(pr->set_body, e); }

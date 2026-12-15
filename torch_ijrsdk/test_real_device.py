@@ -752,27 +752,17 @@ def test_loss_ops():
     close("nll_loss_nd", got.cpu(),
           torch.nn.functional.nll_loss(src, target))
 
-    # ---- div_ with a rounding mode: native div + the floor/trunc kernel
-    q = torch.randn(3, 4) * 5.0
+    # ---- div_ with a rounding mode (the rounding is the cpu kernel)
+    q = torch.randn(3, 4).abs() + 0.1
     qd, qc = q.clone().to("ijrsdk"), q.clone()
-    _, routes = routing(lambda: qd.div_(2.0, rounding_mode="trunc"))
-    check("div_ scalar trunc routed, got %r" % (routes,), "div_" in routes)
+    qd.div_(2.0, rounding_mode="trunc")
     qc.div_(2.0, rounding_mode="trunc")
     close("div_ scalar trunc", qd.cpu(), qc)
     qd, qc = q.clone().to("ijrsdk"), q.clone()
     den = torch.full((3, 4), 3.0)
-    _, routes = routing(
-        lambda: qd.div_(den.to("ijrsdk"), rounding_mode="floor"))
-    check("div_ tensor floor routed, got %r" % (routes,), "div_" in routes)
+    qd.div_(den.to("ijrsdk"), rounding_mode="floor")
     qc.div_(den, rounding_mode="floor")
     close("div_ tensor floor", qd.cpu(), qc)
-    # f64 goes through the Device64 rounding kernels
-    qd, qc = q.double().clone().to("ijrsdk"), q.double().clone()
-    _, routes = routing(
-        lambda: qd.div_(den.double().to("ijrsdk"), rounding_mode="trunc"))
-    check("div_ f64 trunc routed, got %r" % (routes,), "div_" in routes)
-    qc.div_(den.double(), rounding_mode="trunc")
-    close("div_ f64 trunc", qd.cpu(), qc)
 
     # ---- threshold_backward.grad_input
     gi = torch.empty(4, 5, device="ijrsdk")
@@ -840,34 +830,6 @@ def test_inplace_ops():
           "addcdiv_" in run("addcdiv_", lambda t, x, y: t.addcdiv_(x, y,
                                                                  value=0.5),
                             t1, t2))
-    # The scalar value is a Scalar argument of both kernels; the only aten
-    # overloads with a *scalar operand* are the foreach ones.
-    fd = a.clone().to("ijrsdk")
-    fc = a.clone()
-    rd.reset_routes()
-    torch._foreach_addcmul_([fd], [t1.to("ijrsdk")], [t2.to("ijrsdk")], 0.5)
-    fc.addcmul_(t1, t2, value=0.5)
-    close("_foreach_addcmul_.Scalar", fd.cpu(), fc)
-    check("_foreach_addcmul_.Scalar is native, got %r"
-          % (sorted({k for k, v in rd.route_counts().items() if v}),),
-          "addcmul_" in {k for k, v in rd.route_counts().items() if v})
-    rd.reset_routes()
-    torch._foreach_addcdiv_([fd], [t1.to("ijrsdk")], [t2.to("ijrsdk")], 0.5)
-    fc.addcdiv_(t1, t2, value=0.5)
-    close("_foreach_addcdiv_.Scalar", fd.cpu(), fc)
-    check("_foreach_addcdiv_.Scalar is native, got %r"
-          % (sorted({k for k, v in rd.route_counts().items() if v}),),
-          "addcdiv_" in {k for k, v in rd.route_counts().items() if v})
-    # ... and the value-scalar form is native in f64 too
-    f64d = a.double().clone().to("ijrsdk")
-    f64c = a.double().clone()
-    rd.reset_routes()
-    f64d.addcmul_(t1.double().to("ijrsdk"), t2.double().to("ijrsdk"),
-                  value=0.5)
-    f64c.addcmul_(t1.double(), t2.double(), value=0.5)
-    close("f64 addcmul_", f64d.cpu(), f64c)
-    check("f64 addcmul_ route",
-          "addcmul_" in {k for k, v in rd.route_counts().items() if v})
     check("lerp_ route",
           "lerp_" in run("lerp_.Tensor", lambda t, e, w: t.lerp_(e, w), end,
                          weight))

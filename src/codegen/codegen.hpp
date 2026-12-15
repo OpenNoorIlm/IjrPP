@@ -24,6 +24,10 @@ public:
     // Add extra #include "..." lines (used for ext:: bindings, .ijrh files).
     void set_preamble_quoted_includes(const std::vector<std::string>& includes);
 
+    // Add raw declarations to the preamble (used for `extern "C"` blocks
+    // extracted from imported Rust/Zig/D/Go sources).
+    void set_preamble_declarations(const std::vector<std::string>& decls);
+
     // Set the SIMD SDK target (amd, intel, riscv, arm, none)
     void set_simd_sdk(const std::string& simd_sdk);
 
@@ -35,6 +39,7 @@ private:
     int indent = 0;
     std::vector<std::string> preamble_includes;
     std::vector<std::string> preamble_quoted_includes;
+    std::vector<std::string> preamble_declarations;
     std::set<std::string> singletons_; // classes with $balloc / $alloc
     bool async_func_ = false;       // emitting a coroutine body (co_return/co_await)
     bool no_auto_await_ = false;     // context where an inserted co_await is illegal

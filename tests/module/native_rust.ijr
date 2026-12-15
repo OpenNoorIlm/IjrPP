@@ -1,0 +1,8 @@
+import rust::native_rust
+
+func main() -> int:
+    int x = rust_add(2, 3)
+    if x != 5: return 1
+    long y = rust_mul(4, 5)
+    if y != 20: return 2
+    return 0

@@ -31,6 +31,10 @@ void CodeGen::set_preamble_quoted_includes(const std::vector<std::string>& inclu
     preamble_quoted_includes = includes;
 }
 
+void CodeGen::set_preamble_declarations(const std::vector<std::string>& decls) {
+    preamble_declarations = decls;
+}
+
 void CodeGen::set_simd_sdk(const std::string& sdk) {
     simd_sdk = sdk;
 }
@@ -266,6 +270,11 @@ static inline long __ijr_syscall(long n, long a1 = 0, long a2 = 0, long a3 = 0, 
         out << "#include <" << inc << ">\n";
     for (auto& inc : preamble_quoted_includes)
         out << "#include \"" << inc << "\"\n";
+    // extern "C" declarations extracted from imported native sources.
+    if (!preamble_declarations.empty()) {
+        out << "#include <cstdint>\n#include <cstddef>\n";
+        for (auto& d : preamble_declarations) out << d << "\n";
+    }
     // include <...> / include "..." declarations from the source
     for (auto& inc : prog.includes)
         out << "#include " << (inc->system ? "<" : "\"") << inc->path

@@ -210,6 +210,12 @@ void AtomicStmt::dump(int d) const {
     indent(d); std::cout << ")\n";
 }
 void ContinueStmt::dump(int d) const { indent(d); std::cout << "(continue)\n"; }
+void BlockStmt::dump(int d) const {
+    indent(d); std::cout << "(block\n";
+    for (auto& s : body) s->dump(d + 1);
+    indent(d); std::cout << ")\n";
+}
+
 void ComptimeBlockStmt::dump(int d) const {
     indent(d); std::cout << "(comptime-block)\n";
     for (auto& s : body) s->dump(d + 1);

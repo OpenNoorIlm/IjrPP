@@ -87,6 +87,37 @@ module: $(OUT)
 	  ./$(OUT) --compile "$$f" -o /tmp/$$b $$link >/dev/null; \
 	  /tmp/$$b; \
 	done
+	@set -e; \
+	echo "--- native asm import (compiled + linked)"; \
+	./$(OUT) --compile tests/module/native_asm.ijr -o /tmp/native_asm >/dev/null; \
+	/tmp/native_asm; \
+	echo "--- native rust import"; \
+	./$(OUT) --resolve tests/module/native_rust.ijr | grep 'native_rust.rs'; \
+	if command -v rustc >/dev/null 2>&1; then \
+	  ./$(OUT) --compile tests/module/native_rust.ijr -o /tmp/native_rust >/dev/null; \
+	  /tmp/native_rust; \
+	else echo "skipped rust build (no rustc)"; fi; \
+	echo "--- native zig/d/go resolution + declarations"; \
+	for f in native_zig native_d native_go; do \
+	  ./$(OUT) --resolve tests/module/$$f.ijr; \
+	  ./$(OUT) --emit-cpp tests/module/$$f.ijr | grep 'extern "C"'; \
+	done; \
+	if command -v zig >/dev/null 2>&1; then \
+	  ./$(OUT) --compile tests/module/native_zig.ijr -o /tmp/native_zig >/dev/null; /tmp/native_zig; \
+	else echo "skipped zig build (no zig)"; fi; \
+	if command -v ldc2 >/dev/null 2>&1 || command -v dmd >/dev/null 2>&1; then \
+	  ./$(OUT) --compile tests/module/native_d.ijr -o /tmp/native_d >/dev/null; /tmp/native_d; \
+	else echo "skipped d build (no ldc2/dmd)"; fi; \
+	if command -v go >/dev/null 2>&1; then \
+	  ./$(OUT) --compile tests/module/native_go.ijr -o /tmp/native_go >/dev/null; /tmp/native_go; \
+	else echo "skipped go build (no go)"; fi; \
+	echo "--- native --module-path resolution"; \
+	./$(OUT) --module-path tests/module/native_pkg --resolve tests/module/native_modpath.ijr | grep 'mod_helper.rs'; \
+	echo "--- native missing import error"; \
+	if ./$(OUT) --resolve tests/module/native_missing.ijr >/dev/null 2>/tmp/native_missing.err; then \
+	  echo "ERROR: native_missing.ijr should have failed"; exit 1; fi; \
+	grep 'module not found: import rust::nope' /tmp/native_missing.err; \
+	echo "NATIVE IMPORTS OK"
 	@echo "MODULE RESOLUTION OK"
 
 importmerge: $(OUT)

@@ -1,0 +1,2 @@
+// C ABI declaration for the assembly imported with asm::native_asm.
+extern "C" int asm_add(int a, int b);

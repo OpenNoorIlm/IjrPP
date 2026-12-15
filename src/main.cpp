@@ -73,11 +73,13 @@ std::string cache_root() {
 }
 
 std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const std::string& simd_sdk, bool qml_bridge = false,
-                     const std::vector<std::string>& module_paths = {}) {
+                     const std::vector<std::string>& module_paths = {},
+                     std::vector<Ijr::ResolvedImport>* resolved_out = nullptr) {
     Ijr::ModuleResolver mr;
     mr.resolve(prog, source_dir, module_paths);
     std::vector<std::string> includes;
     std::vector<std::string> quoted_includes;
+    std::vector<std::string> declarations;
     for (auto& r : mr.resolved()) {
         if (r.is_include) {
             // r.target is "#include <...>"; keep exactly what the resolver chose
@@ -93,14 +95,48 @@ std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const st
             if (!source_dir.empty() && p.rfind(source_dir + "/", 0) == 0)
                 p = p.substr(source_dir.size() + 1);
             quoted_includes.push_back(p);
+        } else if (r.is_native()) {
+            // Native source (asm/rust/zig/d/go): pull its exported C ABI
+            // signatures into the generated C++ as extern "C" declarations.
+            std::string d = Ijr::native_declarations(r.language, r.target);
+            if (!d.empty()) declarations.push_back(d);
         }
     }
     Ijr::CodeGen cg;
     cg.set_preamble_includes(includes);
     cg.set_preamble_quoted_includes(quoted_includes);
+    cg.set_preamble_declarations(declarations);
     cg.set_simd_sdk(simd_sdk);
     cg.set_qml_bridge(qml_bridge);
+    if (resolved_out) *resolved_out = mr.resolved();
     return cg.emit(prog);
+}
+
+// Compile every imported native source into an object/archive that the g++
+// link step can consume. Returns false on a build failure. When a language's
+// compiler is missing the declarations are still emitted; the user can build
+// the object themselves and pass it with --link.
+bool build_native_objects(const std::vector<Ijr::ResolvedImport>& resolved,
+                          const std::string& obj_dir, const std::string& key,
+                          std::vector<std::string>& objects) {
+    int n = 0;
+    for (auto& r : resolved) {
+        if (!r.is_native()) continue;
+        std::string ext = (r.language == "go") ? ".a" : ".o";
+        std::string obj = obj_dir + "/" + key + "_" + std::to_string(n++) + ext;
+        std::string cmd = Ijr::native_build_command(r.language, r.target, obj);
+        if (cmd.empty()) {
+            std::cerr << "[ijr-compile] warning: no compiler for " << r.language
+                      << " import " << r.target << "; declarations kept, build the object yourself\n";
+            continue;
+        }
+        if (std::system(cmd.c_str()) != 0) {
+            std::cerr << "[ijr-compile] " << r.language << " compilation failed: " << cmd << "\n";
+            return false;
+        }
+        objects.push_back(obj);
+    }
+    return true;
 }
 
 // Transpile already-merged prog to C++, compile with ASan+UBSan, run it, and
@@ -108,7 +144,8 @@ std::string emit_cpp(Ijr::Program& prog, const std::string& source_dir, const st
 int run_sanitized(Ijr::Program& prog, const std::string& tag, const std::string& source_dir,
                   const std::vector<std::string>& link_flags = {},
                   const std::vector<std::string>& module_paths = {}) {
-    std::string cpp = emit_cpp(prog, source_dir, "", false, module_paths);
+    std::vector<Ijr::ResolvedImport> resolved;
+    std::string cpp = emit_cpp(prog, source_dir, "", false, module_paths, &resolved);
 
     // Per-process names: two concurrent runs must never clobber each other.
     std::string uniq = std::to_string((long)::getpid());
@@ -118,6 +155,13 @@ int run_sanitized(Ijr::Program& prog, const std::string& tag, const std::string&
         std::ofstream o(src);
         o << cpp;
     }
+    std::string objdir = "/tmp/ijr_" + tag + "_native_" + uniq;
+    int mkdir_rc = std::system(("mkdir -p " + shell_quote(objdir)).c_str());
+    (void)mkdir_rc;
+    std::vector<std::string> objects;
+    if (!build_native_objects(resolved, objdir, tag, objects)) return 2;
+    std::string objs;
+    for (auto& o : objects) objs += " " + shell_quote(o);
     std::string linkflags;
     for (auto& x : link_flags) linkflags += " " + x;
     // C++20 is only needed for the await coroutine transform; everything
@@ -127,7 +171,7 @@ int run_sanitized(Ijr::Program& prog, const std::string& tag, const std::string&
                      "-fno-sanitize-recover=all -fno-omit-frame-pointer "
                      "-D_GLIBCXX_ASSERTIONS -D_GLIBCXX_DEBUG -fstack-protector-all "
                      + (source_dir.empty() ? std::string() : "-iquote " + shell_quote(source_dir) + " ")
-                     + shell_quote(src) + " -o " + shell_quote(bin) + linkflags;
+                     + shell_quote(src) + objs + " -o " + shell_quote(bin) + linkflags;
     if (std::system(cc.c_str()) != 0) {
         std::cerr << "[" << tag << "-error] compile failed\n";
         return 2;
@@ -168,7 +212,8 @@ int do_compile(const std::string& fname, const std::string& source_dir,
     using clock = std::chrono::steady_clock;
     auto t0 = clock::now();
 
-    std::string cpp = emit_cpp(prog, source_dir, o.simd_sdk, o.qt_qml, o.module_paths);
+    std::vector<Ijr::ResolvedImport> resolved;
+    std::string cpp = emit_cpp(prog, source_dir, o.simd_sdk, o.qt_qml, o.module_paths, &resolved);
     std::string out = o.output.empty() ? strip_ext(base_name(fname)) : o.output;
 
     // ---- native Qt project modes ----
@@ -253,8 +298,18 @@ int do_compile(const std::string& fname, const std::string& source_dir,
     std::string linkflags;
     for (auto& x : o.link_flags) linkflags += " " + x;
 
+    // Native sources are part of the build: their contents are part of the
+    // cache key so editing a .rs/.s file rebuilds the binary.
+    std::string native_key;
+    for (auto& r : resolved) {
+        if (!r.is_native()) continue;
+        native_key += r.language + ":" + r.target + "\n";
+        std::ifstream ni(r.target);
+        if (ni) { std::stringstream ns; ns << ni.rdbuf(); native_key += ns.str() + "\n"; }
+    }
+
     std::string cacheDir = cache_root();
-    std::string key      = hex64(fnv1a(cpp + "\n" + flags + "\n" + linkflags));
+    std::string key      = hex64(fnv1a(cpp + "\n" + flags + "\n" + linkflags + "\n" + native_key));
     std::string cacheBin = cacheDir + "/" + key + ".bin";
 
     auto report = [&](const char* how) {
@@ -282,11 +337,19 @@ int do_compile(const std::string& fname, const std::string& source_dir,
         of << cpp;
     }
 
+    std::vector<std::string> objects;
+    if (!build_native_objects(resolved, cacheDir, key, objects)) {
+        std::remove(src.c_str());
+        return 2;
+    }
+    std::string objs;
+    for (auto& x : objects) objs += " " + shell_quote(x);
+
     // Compile to a unique temp name, then atomically move into the cache so
     // concurrent compiles of the same key cannot corrupt each other.
     std::string tmpBin = cacheBin + ".tmp." + std::to_string((long)::getpid());
     std::string target = o.no_cache ? out : tmpBin;
-    std::string cmd = flags + " " + shell_quote(src) + " -o " + shell_quote(target) + linkflags;
+    std::string cmd = flags + " " + shell_quote(src) + objs + " -o " + shell_quote(target) + linkflags;
     if (std::system(cmd.c_str()) != 0) {
         std::cerr << "[ijr-compile] C++ compilation failed\n";
         std::remove(src.c_str());

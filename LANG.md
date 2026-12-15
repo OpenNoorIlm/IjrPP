@@ -709,6 +709,47 @@ using @std                      ` namespace shortcut: using namespace std;
 - `using @std` emits `using namespace std;`, so after
   `import cpp::vector` you can write `vector[int]` instead of
   `std::vector[int]`.
+- Native sources can be imported as well:
+
+      import asm::fast_add          ` fast_add.s (or .asm)
+      import rust::mathlib          ` mathlib.rs
+      import zig::helpers           ` helpers.zig
+      import d::mathlib             ` mathlib.d
+      import go::bridge             ` bridge.go
+
+  The file is found with the same rules as Ijr modules: next to the source
+  file first, then in every `--module-path` root (as `<root>/<file>.<ext>`).
+  A nested import joins its components: `import rust::math::vec` looks for
+  `math/vec.rs`. `import rust::vec.rs` and `import rust::vec <rs>` also work.
+  A missing file reports the same `module not found: import ...` error and
+  lists every path it tried.
+- A native import is compiled and linked into the binary. The C ABI
+  functions it exports are added to the generated C++ as `extern "C"`
+  declarations, so Ijr calls them like ordinary functions:
+
+      import rust::mathlib
+
+      func main() -> int:
+          int x = rust_add(2, 3)
+          return x - 5
+
+  - `asm`: `.s` / `.S` files are passed to `g++` (GNU as); `.asm` uses
+    `nasm` when installed and `g++ -x assembler` otherwise. Assembly has no
+    declarations, so declare its symbols with an `ext::` header or `include`.
+  - `rust`: every `#[no_mangle] pub extern "C" fn` signature is extracted
+    (`i32` -> `int32_t`, `f64` -> `double`, `*mut T` -> `T*`, ...) and the
+    file is built with `rustc --emit=obj`. If `rustc` is not installed the
+    declarations are still emitted, with a warning: build the object
+    yourself and pass it with `--link <object>`.
+  - `zig`, `d`, `go`: the same pattern, using `zig build-obj`,
+    `ldc2`/`dmd -c` and `go build -buildmode=c-archive`. Exported functions
+    are extracted from `export fn`, `extern (C)` and `//export` declarations.
+    When the compiler is missing you get the same warning and can supply the
+    object yourself.
+- The import kinds live in one table in `src/module/module.cpp`
+  (`native_import_kinds`): language, source extensions, compiler, declaration
+  extractor and build command. Supporting a new language means adding one
+  table row (plus an extractor if its declarations can be generated).
 - Header functions are ordinary calls (`printf(...)`, `std::sort(...)`).
   `free(p)` / `delete(p)` with parentheses call the C/C++ function; without
   parentheses `free p` / `delete p` is the Ijr deallocation statement.

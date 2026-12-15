@@ -63,34 +63,20 @@ func sdk_log(float(x)) -> float:
 func sdk_abs(float(x)) -> float:
     return x < 0.0 ? -x : x
 
-` Above 2^23 every f32 is already an integer, and NaN/inf must stay
-` themselves instead of going through the integer conversion.
 func sdk_floor(float(x)) -> float:
-    if x != x or x >= 8388608.0 or x <= -8388608.0:
-        return x
     int t = int(x)
     if float(t) > x:
         t = t - 1
     return float(t)
 
 func sdk_ceil(float(x)) -> float:
-    if x != x or x >= 8388608.0 or x <= -8388608.0:
-        return x
     int t = int(x)
     if float(t) < x:
         t = t + 1
     return float(t)
 
-` Round toward zero: floor for non-negative values, ceil for negative ones.
-func sdk_trunc(float(x)) -> float:
-    if x < 0.0:
-        return sdk_ceil(x)
-    return sdk_floor(x)
-
 ` Round to nearest, ties to even - the GPU's v_rndne_f32.
 func sdk_round(float(x)) -> float:
-    if x != x or x >= 8388608.0 or x <= -8388608.0:
-        return x
     float f = sdk_floor(x)
     float d = x - f
     if d > 0.5:
@@ -598,13 +584,6 @@ class Device():
         c.resize(a.size())
         for (int i = 0; i < a.size(); i++):
             c.set(i, sdk_round(a.get(i)))
-
-    ` Round toward zero (trunc). The GPU has floor/ceil/round shaders but no
-    ` trunc one, so this stays on the CPU kernel.
-    Public func trunc(child: self, Tensor(a), ref Tensor(c)) -> nothing:
-        c.resize(a.size())
-        for (int i = 0; i < a.size(); i++):
-            c.set(i, sdk_trunc(a.get(i)))
 
     Public func sin(child: self, Tensor(a), ref Tensor(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":
@@ -1284,7 +1263,7 @@ func sdk_abs64(double(x)) -> double:
 ` above 2^53 every double is already an integer, so clamp there to stay in
 ` range and return x unchanged.
 func sdk_floor64(double(x)) -> double:
-    if x != x or x >= 9007199254740992.0 or x <= -9007199254740992.0:
+    if x >= 9007199254740992.0 or x <= -9007199254740992.0:
         return x
     int t = int(x)
     double d = double(t)
@@ -1293,7 +1272,7 @@ func sdk_floor64(double(x)) -> double:
     return d
 
 func sdk_ceil64(double(x)) -> double:
-    if x != x or x >= 9007199254740992.0 or x <= -9007199254740992.0:
+    if x >= 9007199254740992.0 or x <= -9007199254740992.0:
         return x
     int t = int(x)
     double d = double(t)
@@ -1301,15 +1280,9 @@ func sdk_ceil64(double(x)) -> double:
         d = d + 1.0
     return d
 
-` Round toward zero: floor for non-negative values, ceil for negative ones.
-func sdk_trunc64(double(x)) -> double:
-    if x < 0.0:
-        return sdk_ceil64(x)
-    return sdk_floor64(x)
-
 ` Round to nearest, ties to even - the GPU's v_rndne_f64.
 func sdk_round64(double(x)) -> double:
-    if x != x or x >= 9007199254740992.0 or x <= -9007199254740992.0:
+    if x >= 9007199254740992.0 or x <= -9007199254740992.0:
         return x
     double f = sdk_floor64(x)
     double d = x - f
@@ -1988,15 +1961,6 @@ class Device64():
         c.resize(a.size())
         for (int i = 0; i < a.size(); i++):
             c.set(i, sdk_round64(a.get(i)))
-
-    ` Round toward zero (trunc) in f64; no GPU shader for it.
-    Public func trunc(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
-        if self.backend == "simd":
-            Simd64Unary(a, c, sdk_trunc64)
-            return
-        c.resize(a.size())
-        for (int i = 0; i < a.size(); i++):
-            c.set(i, sdk_trunc64(a.get(i)))
 
     Public func sin(child: self, Tensor64(a), ref Tensor64(c)) -> nothing:
         if self.backend == "gpu" or self.backend == "hybrid":

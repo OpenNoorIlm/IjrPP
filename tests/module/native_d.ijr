@@ -1,0 +1,6 @@
+import d::native_d
+
+func main() -> int:
+    int x = d_add(2, 3)
+    if x != 5: return 1
+    return 0

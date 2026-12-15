@@ -266,7 +266,7 @@ func main() -> int:
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 3, \"metadata\": {\"ijr_kind\": \"main\"}, \"outputs\": [{\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"first\\n\"]}, {\"output_type\": \"display_data\", \"data\": {\"image/png\": \"" + png + "\"}, \"metadata\": {}}, {\"output_type\": \"stream\", \"name\": \"stdout\", \"text\": [\"second\\n\"]}], \"source\": \"x : int = 9\\nprintl(x)\"}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": null, \"metadata\": {}, \"outputs\": [{\"output_type\": \"execute_result\", \"data\": {\"text/plain\": [\"42\"]}, \"execution_count\": null}], \"source\": \"6 * 7\"}, "
     nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 4, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"image/jpeg\": \"" + jpeg + "\", \"text/plain\": [\"<Figure>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/svg+xml\": " + json_escape(svg) + ", \"text/plain\": [\"<SVG>\"]}, \"metadata\": {}}], \"source\": \"plot()\"}, "
-    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 5, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"text/html\": \"<b>rich</b>\", \"text/plain\": [\"<b>rich</b>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/markdown\": \"**md**\", \"text/plain\": [\"md\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": {\"a\": 1}, \"text/plain\": [\"{'a': 1}\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": [1, 2, 3], \"text/plain\": [\"[1, 2, 3]\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/latex\": \"$x^2$\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/csv\": \"name,qty\\napple,2\\n\", \"text/plain\": [\"<csv>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/javascript\": \"var x = 1;\", \"text/plain\": [\"<js>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/x-python\": \"print(1)\", \"text/plain\": [\"<py>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.custom\": \"custom payload\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/gif\": \"aGVsbG8=\", \"text/plain\": [\"<gif>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/webp\": \"aGVsbG8=\", \"text/plain\": [\"<webp>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.unknown\": \"zzz\", \"text/plain\": [\"fallback\"]}, \"metadata\": {}}], \"source\": \"rich()\"}"
+    nb = nb + "{\"cell_type\": \"code\", \"execution_count\": 5, \"metadata\": {}, \"outputs\": [{\"output_type\": \"display_data\", \"data\": {\"text/html\": \"<b>rich</b>\", \"text/plain\": [\"<b>rich</b>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/markdown\": \"**md**\", \"text/plain\": [\"md\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": {\"a\": 1}, \"text/plain\": [\"{'a': 1}\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": [1, 2, 3], \"text/plain\": [\"[1, 2, 3]\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/latex\": \"$x^2$\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/csv\": \"name,qty\\napple,2\\n\", \"text/plain\": [\"<csv>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/javascript\": \"var x = 1;\", \"text/plain\": [\"<js>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"text/x-python\": \"print(1)\", \"text/plain\": [\"<py>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.custom\": \"custom payload\"}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/gif\": \"aGVsbG8=\", \"text/plain\": [\"<gif>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"image/webp\": \"aGVsbG8=\", \"text/plain\": [\"<webp>\"]}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/json\": null}, \"metadata\": {}}, {\"output_type\": \"display_data\", \"data\": {\"application/vnd.unknown\": \"zzz\", \"text/plain\": [\"fallback\"]}, \"metadata\": {}}], \"source\": \"rich()\"}"
     nb = nb + "], \"metadata\": {}, \"nbformat\": 4, \"nbformat_minor\": 5}"
     if not IsIpynbText(nb):
         return Fail(30, "ipynb text is detected", nb)
@@ -309,6 +309,8 @@ func main() -> int:
         return Fail(99, "csv payload is kept", ours)
     if not Has(ours, "\"mime\": \"text/x-python\"") or not Has(ours, "\"mime\": \"application/vnd.custom\""):
         return Fail(105, "python/vnd mimes are kept", ours)
+    if not Has(ours, "{\"mime\": \"application/json\", \"text\": \"null\"}"):
+        return Fail(115, "a JSON null output is kept", ours)
     if not Has(ours, "custom payload"):
         return Fail(106, "unknown textual mime keeps its payload", ours)
     if not Has(ours, "[1, 2, 3]"):
@@ -361,6 +363,12 @@ func main() -> int:
     if manual3Back != manual3:
         return Fail(72, "rich text block roundtrip", manual3Back)
 
+    ` --- markdown prose that looks like an output marker stays text ---
+    str mdTricky = "---cell--- markdown\nintro\n---out--- \"quoted prose\"\n---img--- {\"mime\": \"image/png\", \"data\": \"x\"}\ntail\n"
+    str mdBack = IpynbToNotebook(NotebookToIpynb(mdTricky))
+    if mdBack != mdTricky:
+        return Fail(119, "markdown marker lines are text", mdBack)
+
     ` --- ANSI escape sequences in stream text ---
     str esc = " "
     esc[0] = 27
@@ -380,6 +388,30 @@ func main() -> int:
         return Fail(56, "ansi truecolor", html2)
     if AnsiHtml("<b>") != "&lt;b&gt;":
         return Fail(57, "ansi html escapes plain text", AnsiHtml("<b>"))
+    ` streamed chunks carry the active SGR style across the boundary
+    AnsiStreamReset()
+    str sh1 = AnsiStreamHtml(esc + "[31mred ")
+    str sh2 = AnsiStreamHtml("still red" + esc + "[0m plain")
+    if not Has(sh1, "#ff5c5c") or not Has(sh2, "#ff5c5c"):
+        return Fail(112, "ansi style crosses chunks", sh1 + " / " + sh2)
+    if Has(sh2, "<font color=\"#ff5c5c\">plain"):
+        return Fail(113, "ansi reset applies inside the chunk", sh2)
+    AnsiStreamReset()
+    if Has(AnsiStreamHtml("plain"), "#ff5c5c"):
+        return Fail(114, "ansi stream reset clears the style", AnsiStreamHtml("plain"))
+    ` an escape sequence split across chunks is buffered until it completes
+    AnsiStreamReset()
+    str ep1 = AnsiStreamHtml("a" + esc + "[38;2;1;")
+    str ep2 = AnsiStreamHtml("2;3mX")
+    if not Has(ep1, "a") or Has(ep1, "38"):
+        return Fail(116, "partial escape is not shown", ep1)
+    if not Has(ep2, "#010203") or not Has(ep2, "X"):
+        return Fail(117, "split escape resumes in the next chunk", ep2)
+    AnsiStreamReset()
+    str ee1 = AnsiStreamHtml(esc)
+    str ee2 = AnsiStreamHtml("[31mz")
+    if ee1 != "" or not Has(ee2, "#ff5c5c"):
+        return Fail(118, "lone ESC is buffered", ee1 + " / " + ee2)
 
     ` --- image data written for the UI (payload -> file per mime) ---
     str pngPath = SaveImage(png, "unit-png", "image/png")

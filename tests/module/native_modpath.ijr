@@ -1,0 +1,7 @@
+` Resolved through --module-path: tests/module/native_pkg/mod_helper.rs
+import rust::mod_helper
+
+func main() -> int:
+    int x = path_add(2, 3)
+    if x != 5: return 1
+    return 0

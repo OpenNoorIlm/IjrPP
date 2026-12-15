@@ -316,14 +316,13 @@ $export func ijrsdk_sum(float*(a), int(n)) -> float:
 `
 ` kind: 0 add, 1 mul, 2 sub, 3 div, 4 max, 5 min      (binary: a, b -> c)
 `       6 relu, 7 exp, 8 neg, 9 sqrt, 10 log, 11 abs,
-`       12 tanh, 13 sigmoid,
-`       16 floor, 17 ceil, 18 round, 19 trunc        (unary: a -> c)
+`       12 tanh, 13 sigmoid                          (unary: a -> c)
 `       14 dot, 15 sum                              (reduction: c[0])
 ` Returns 0 on success, 1 for a bad buffer, 2 for an unknown kind.
 $export func ijrsdk_bulk(int(kind), float*(a), float*(b), float*(c), int(n)) -> int:
     if n < 0 or c == null: return 1
     bool binary = kind >= 0 and kind <= 5
-    bool unary = (kind >= 6 and kind <= 13) or (kind >= 16 and kind <= 19)
+    bool unary = kind >= 6 and kind <= 13
     bool reduce = kind == 14 or kind == 15
     if binary == false and unary == false and reduce == false: return 2
     if n > 0 and a == null: return 1
@@ -359,9 +358,6 @@ $export func ijrsdk_bulk(int(kind), float*(a), float*(b), float*(c), int(n)) -> 
                 if kind == 11: ok = BridgeGpuMap("abs", a, n * 4, null, 0, noargs, c, n * 4)
                 if kind == 12: ok = BridgeGpuMap("tanh", a, n * 4, null, 0, noargs, c, n * 4)
                 if kind == 13: ok = BridgeGpuMap("sigmoid", a, n * 4, null, 0, noargs, c, n * 4)
-                if kind == 16: ok = BridgeGpuMap("floor", a, n * 4, null, 0, noargs, c, n * 4)
-                if kind == 17: ok = BridgeGpuMap("ceil", a, n * 4, null, 0, noargs, c, n * 4)
-                if kind == 18: ok = BridgeGpuMap("round", a, n * 4, null, 0, noargs, c, n * 4)
                 if ok:
                     return 0
 
@@ -385,10 +381,6 @@ $export func ijrsdk_bulk(int(kind), float*(a), float*(b), float*(c), int(n)) -> 
         if kind == 11: Device::cpu().abs(ta, tc)
         if kind == 12: Device::cpu().tanh(ta, tc)
         if kind == 13: Device::cpu().sigmoid(ta, tc)
-        if kind == 16: Device::cpu().floor(ta, tc)
-        if kind == 17: Device::cpu().ceil(ta, tc)
-        if kind == 18: Device::cpu().round(ta, tc)
-        if kind == 19: Device::cpu().trunc(ta, tc)
         return 0
     Tensor tb = Tensor::borrow(b, n)
     if kind == 0: Device::cpu().vecadd(ta, tb, tc)
@@ -405,7 +397,7 @@ $export func ijrsdk_bulk(int(kind), float*(a), float*(b), float*(c), int(n)) -> 
 $export func ijrsdk_bulk_f64(int(kind), double*(a), double*(b), double*(c), int(n)) -> int:
     if n < 0 or c == null: return 1
     bool binary = kind >= 0 and kind <= 5
-    bool unary = (kind >= 6 and kind <= 13) or (kind >= 16 and kind <= 19)
+    bool unary = kind >= 6 and kind <= 13
     bool reduce = kind == 14 or kind == 15
     if binary == false and unary == false and reduce == false: return 2
     if n > 0 and a == null: return 1
@@ -430,10 +422,6 @@ $export func ijrsdk_bulk_f64(int(kind), double*(a), double*(b), double*(c), int(
         if kind == 11: d.abs(ta, tc)
         if kind == 12: d.tanh(ta, tc)
         if kind == 13: d.sigmoid(ta, tc)
-        if kind == 16: d.floor(ta, tc)
-        if kind == 17: d.ceil(ta, tc)
-        if kind == 18: d.round(ta, tc)
-        if kind == 19: d.trunc(ta, tc)
         return 0
     Tensor64 tb = Tensor64::borrow(b, n)
     if kind == 0: d.vecadd(ta, tb, tc)
@@ -684,7 +672,5 @@ $export func ijrsdk_gather_vec_f64(double*(src), long long*(idx), double*(dst), 
 ` 5 added cmp, select, log_softmax, log_softmax_backward and gather1.
 ` 6 added gather_vec.
 ` 7 added the f64 twins of cmp, select, log_softmax, its backward and gather.
-` 8 added the rounding kinds (16 floor, 17 ceil, 18 round, 19 trunc) to the
-`   bulk entry points.
 $export func ijrsdk_abi_version() -> int:
-    return 8
+    return 7

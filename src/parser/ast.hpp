@@ -149,6 +149,7 @@ enum class SKind {
     ThreadStmt,
     JoinStmt,
     ComptimeBlockStmt,
+    BlockStmt,
     IfStmt,
     ForEachStmt,
     WhileStmt,
@@ -199,6 +200,9 @@ struct AtomicStmt : Stmt { SKind kind() const override { return SKind::AtomicStm
 struct ThreadStmt : Stmt { SKind kind() const override { return SKind::ThreadStmt; } std::string name; ExprPtr call;   void dump(int d) const override; };
 struct JoinStmt   : Stmt { SKind kind() const override { return SKind::JoinStmt; } std::string name;                  void dump(int d) const override; };
 
+// A group of statements in the SAME scope (no braces): `int x, y` desugars
+// to two declarations that must both stay visible.
+struct BlockStmt : Stmt { SKind kind() const override { return SKind::BlockStmt; } std::vector<StmtPtr> body; void dump(int d) const override; };
 struct ComptimeBlockStmt : Stmt { SKind kind() const override { return SKind::ComptimeBlockStmt; } std::vector<StmtPtr> body; void dump(int d) const override; };
 
 struct IfStmt : Stmt { SKind kind() const override { return SKind::IfStmt; }

@@ -1,0 +1,9 @@
+` Assembly is compiled and linked into the build; the C ABI is declared
+` through an ext:: binding (or any include).
+import asm::native_asm
+import ext::native_asm
+
+func main() -> int:
+    int x = asm_add(2, 3)
+    if x != 5: return 1
+    return 0

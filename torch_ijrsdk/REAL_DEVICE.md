@@ -97,29 +97,13 @@ compute envelope.
   and `where` kernels; a `weight` tensor is gathered per row and folded into
   the loss and gradient.  `nll_loss2d` reshapes `[N, C, H, W]` to
   `[N*H*W, C]` and reuses the same kernels.  The
-  comparison/select/gather/log-softmax entries run on the CPU kernels: the
-  AMD GPU path is a wave prototype whose `$kernel` -> ISA lowering
-  (`sdk/gen_kernels.ijr`, `matchKernel`/`matchSoftmax`/`matchReduce` in
-  `src/codegen/codegen.cpp`) only emits a fixed op set - arithmetic, relu,
-  exp/log/sqrt/abs/tanh/sigmoid, floor/ceil/round, lane ops, softmax,
-  reductions and matmul.  A comparison used as a value, or a select over
-  three arrays, is not one of those patterns, and the dispatch machinery
-  passes only two input buffers (`select` needs cond, a and b).  `gather`
-  needs a data-dependent load address, which the lowering cannot express,
-  and `log_softmax` needs a per-row max + logsumexp reduction (and two
-  scalars, rows and cols, where a kernel gets one) that `matchSoftmax` does
-  not match; its backward has two inputs.  Giving them shaders is compiler
-  work in `codegen.cpp`, not a bridge change.  The memory is host memory,
-  so the caller's buffers are still used in place.
+  comparison/select/gather/log-softmax entries run on the CPU kernels for
+  now (the GPU prototype has no shaders for them); the memory is host
+  memory, so the caller's buffers are still used in place.
 * **Optimizer kernels**: `threshold_backward` (relu backward: `cmp` + `select`)
   and the in-place `add_`/`mul_`/`div_` (`Tensor` and `Scalar`), `addcmul_`,
-  `addcdiv_` and `lerp_` write the SDK result back into the tensor's own
-  storage, so Adam's whole update is device kernels.  `addcmul_`/`addcdiv_`
-  take tensor operands and a scalar `value` - that is the only aten overload
-  (`addcmul_.Scalar` does not exist; the only aten ops named
-  `_foreach_addcmul_.Scalar`/`_foreach_addcdiv_.Scalar` decompose into these
-  and route here), while `lerp_` has both the Tensor and Scalar weight
-  overloads.
+  `addcdiv_` and `lerp_` (`Tensor` and `Scalar`) write the SDK result back
+  into the tensor's own storage, so Adam's whole update is device kernels.
   They are native for a contiguous f32/f64 tensor; half converts back and
   stays on the fallback.  A python-number operand (`add_(eps)`) is promoted
   to a device constant first.
@@ -283,10 +267,8 @@ The loss kernels, against the cpu result:
 | `nll_loss_nd` (3-D) | 1.2e-07 | - | - |
 
 Half computes in f32 and converts back, so its error is half's own rounding.
-The `div_` rounding-mode kernels (`trunc`/`floor`) are native too - the
-quotient runs through the bulk div kernel and the rounding through the
-floor/trunc bulk kinds (16-19, ABI 8) - and `threshold_backward.grad_input`
-matches cpu.
+The `div_` rounding-mode kernels and `threshold_backward.grad_input` match cpu
+too (the rounding itself uses the cpu kernel).
 
 Beyond the test: `nn.Linear` forward/backward, SGD and Adam updates match the
 CPU bit for bit (same seed), `max`/`min`/`sort`, `cat`, `view`/`reshape`/

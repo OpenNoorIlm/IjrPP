@@ -168,6 +168,19 @@ void Parser::parse_constraints(std::vector<Ijr::TypeConstraint>& out) {
     } while (match(TokenKind::COMMA));
 }
 
+// Deep copy of a type (it holds unique_ptr generics, so it is not copyable).
+static TypeNode cloneType(const TypeNode& t) {
+    TypeNode c;
+    c.names = t.names;
+    c.quals = t.quals;
+    c.pointer = t.pointer;
+    c.ptr_depth = t.ptr_depth;
+    c.is_volatile = t.is_volatile;
+    c.type_union = t.type_union;
+    for (auto& g : t.generics) c.generics.push_back(std::make_unique<TypeNode>(cloneType(*g)));
+    return c;
+}
+
 ParamNode Parser::parse_param_base() {
     ParamNode p;
     if (match(TokenKind::DOLLAR_CONST)) p.is_const = true; // $const param
@@ -201,6 +214,7 @@ ParamNode Parser::parse_param_base() {
     // General type-first form: int|str(v), Foo[int](x), ...
     {
         size_t save = pos;
+        size_t save_decl = pos;
         TypeNode ty = parse_type_ref(true);
         if (!ty.names.empty() && match(TokenKind::LPAREN)) {
             p.type = std::move(ty);
@@ -210,7 +224,15 @@ ParamNode Parser::parse_param_base() {
             if (match(TokenKind::EQ)) p.default_value = parse_expr();
             return p;
         }
-        pos = save;
+        // Type name (no parens): func f(int x), func f(array[int] xs)
+        if (!ty.names.empty() && check(TokenKind::IDENT)) {
+            p.type = std::move(ty);
+            p.name = advance().text;
+            p.kind = (p.type.pointer) ? ParamKind::Pointer : ParamKind::Simple;
+            if (match(TokenKind::EQ)) p.default_value = parse_expr();
+            return p;
+        }
+        pos = save_decl;
     }
     throw std::runtime_error("bad parameter at line " + std::to_string(peek().line));
 }
@@ -459,7 +481,16 @@ std::unique_ptr<ClassDecl> Parser::parse_class(std::vector<std::string> decors,
     parse_constraints(cls->constraints);   // where T: Base, U: Other
     expect(TokenKind::COLON, ":");
     skip_newlines();
+    // A class scope so members are known inside methods: without it a body
+    // statement like `_value = 0` looked like a new local declaration and
+    // silently shadowed the field.
+    push_scope();
+    for (auto& prm : cls->params) {
+        if (prm.kind == ParamKind::Grouped) { for (auto& g : prm.group) declare(g); }
+        else if (!prm.name.empty()) declare(prm.name);
+    }
     parse_class_body(*cls);
+    pop_scope();
     return cls;
 }
 
@@ -480,9 +511,11 @@ void Parser::parse_class_body(ClassDecl& cls) {
             cls.funcs.push_back(parse_func(acc, {}, false, false)); // nested class placeholder
         } else if (match(TokenKind::PROPERTY_KW)) {
             cls.props.push_back(parse_property(cls));
+            declare(cls.props.back()->name);
         } else {
             auto fd = parse_field(acc);
             fd->is_static = is_static;
+            declare(fd->name);
             cls.fields.push_back(std::move(fd));
         }
         skip_newlines();
@@ -1141,7 +1174,19 @@ StmtPtr Parser::parse_statement_inner() {
                 if (match(TokenKind::EQ)) v->init = parse_expr();
                 parse_bit_suffix(*v);
                 declare(v->name);
-                return v;
+                if (!check(TokenKind::COMMA)) return v;
+                // int x, y - more names share the type; same scope via BlockStmt.
+                auto blk = std::make_unique<BlockStmt>();
+                blk->body.push_back(std::move(v));
+                while (match(TokenKind::COMMA)) {
+                    auto more = std::make_unique<VarDecl>();
+                    more->type = cloneType(blk->body[0]->kind() == SKind::VarDecl ? static_cast<VarDecl*>(blk->body[0].get())->type : t);
+                    more->name = expect_ident("variable name").text;
+                    if (match(TokenKind::EQ)) more->init = parse_expr();
+                    declare(more->name);
+                    blk->body.push_back(std::move(more));
+                }
+                return blk;
             }
         } catch (const FatalParse&) {
             throw;   // a real syntax error, not "this was an expression"

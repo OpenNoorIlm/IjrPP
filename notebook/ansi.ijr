@@ -181,9 +181,75 @@ func AnsiToHtml(str(text)) -> str:
     r = r + AnsiSpan(run, fg, bold)
     return r
 
+` Streaming variant: the active SGR style is carried from chunk to chunk, so
+` a color span that crosses a streamed chunk boundary keeps its color. Each
+` chunk still returns self-contained rich text (tags are closed per chunk).
+class AnsiStream():
+    Public static str fg = ""
+    Public static bool bold = false
+    ` tail of an escape sequence split across two chunks
+    Public static str pending = ""
+
+    Public static func Reset() -> nothing:
+        AnsiStream::fg = ""
+        AnsiStream::bold = false
+        AnsiStream::pending = ""
+
+    Public static func ToHtml(str(text)) -> str:
+        str esc = AnsiEsc()
+        str src = AnsiStream::pending + text
+        AnsiStream::pending = ""
+        str r = ""
+        str fg = AnsiStream::fg
+        bool bold = AnsiStream::bold
+        str run = ""
+        int i = 0
+        while i < src.size():
+            str c = src.substr(i, 1)
+            if c == esc and i + 1 >= src.size():
+                ` lone ESC at the end: wait for the rest of the sequence
+                AnsiStream::pending = src.substr(i, src.size() - i)
+                break
+            if c == esc and src.substr(i + 1, 1) == "[":
+                r = r + AnsiSpan(run, fg, bold)
+                run = ""
+                int j = i + 2
+                str params = ""
+                bool complete = false
+                while j < src.size():
+                    str d = src.substr(j, 1)
+                    j = j + 1
+                    if AnsiFinal(d):
+                        if d == "m":
+                            AnsiSgr(params, fg, bold)
+                        complete = true
+                        break
+                    params = params + d
+                if not complete:
+                    ` the sequence continues in the next chunk
+                    AnsiStream::pending = src.substr(i, src.size() - i)
+                    break
+                i = j
+            else:
+                run = run + AnsiHtmlEscape(c)
+                i = i + 1
+        r = r + AnsiSpan(run, fg, bold)
+        AnsiStream::fg = fg
+        AnsiStream::bold = bold
+        return r
+
 ` QML entry points: rich text with colors, or the plain stripped text.
 $QML func AnsiHtml(str(text)) -> str:
     return AnsiToHtml(text)
+
+` QML entry points for streamed output (reset before a cell, then one call
+` per chunk).
+$QML func AnsiStreamReset() -> str:
+    AnsiStream::Reset()
+    return ""
+
+$QML func AnsiStreamHtml(str(text)) -> str:
+    return AnsiStream::ToHtml(text)
 
 $QML func PlainText(str(text)) -> str:
     return StripAnsi(text)

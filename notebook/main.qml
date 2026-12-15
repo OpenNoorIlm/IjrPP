@@ -186,6 +186,12 @@ Window {
     property bool cellRunning: false
     property var runQueue: []
     property int advanceAfter: -1
+    // Bounds for the live stream: each chunk is a scene-graph item, so a very
+    // long output keeps only the newest chunks/bytes and shows a marker.
+    property int streamChunkLimit: 300
+    property int streamByteLimit: 262144
+    property int streamBytes: 0
+    property bool streamTruncated: false
     // The running cell's output: each streamed chunk becomes one item with its
     // already-rendered rich text, so a repaint never re-joins or re-converts
     // the whole output. Only one cell runs at a time.
@@ -194,6 +200,25 @@ Window {
         var r = []
         for (var i = from; i < to; i++) r.push(i)
         return r
+    }
+
+    function resetStream() {
+        streamModel.clear()
+        streamBytes = 0
+        streamTruncated = false
+    }
+
+    // Append one rendered chunk, dropping the oldest while over a limit.
+    function appendStreamChunk(raw, html) {
+        streamModel.append({ "html": html, "bytes": raw.length })
+        streamBytes = streamBytes + raw.length
+        while (streamModel.count > 1 &&
+               (streamModel.count > streamChunkLimit || streamBytes > streamByteLimit)) {
+            var first = streamModel.get(0)
+            streamBytes = streamBytes - first.bytes
+            streamModel.remove(0)
+            streamTruncated = true
+        }
     }
 
     // Dev measurement (NOTEBOOK_STREAM_BENCH=n): the old per-poll full
@@ -241,7 +266,8 @@ Window {
         focusedCell = i
         runningCell = i
         cellRunning = true
-        streamModel.clear()
+        resetStream()
+        ijr.AnsiStreamReset()
         cells.setProperty(i, "blocks", "")
         // The tag lets the history entry find this cell again.
         ijr.BeginCellAt(cell.code, cell.kind, i)
@@ -256,7 +282,7 @@ Window {
         var chunk = ijr.PollCell()
         // Render just this chunk and append one delegate: O(chunk), not
         // O(all output so far).
-        if (chunk.length > 0) streamModel.append({ "html": ijr.AnsiHtml(chunk) })
+        if (chunk.length > 0) appendStreamChunk(chunk, ijr.AnsiStreamHtml(chunk))
         if (ijr.CellBusy()) return
         cellPoll.stop()
         stopWatch.stop()
@@ -264,7 +290,7 @@ Window {
         cells.setProperty(i, "blocks", out.length > 0 ? JSON.stringify([{ "t": "text", "s": out }]) : "")
         var m = /^\[(\d+)\]/.exec(out)
         if (m) cells.setProperty(i, "exec", parseInt(m[1]))
-        streamModel.clear()
+        resetStream()
         finishCell(i)
     }
 
@@ -324,7 +350,7 @@ Window {
         runningCell = -1
         runQueue = []
         advanceAfter = -1
-        streamModel.clear()
+        resetStream()
     }
 
     function checkCell(i) {
@@ -437,7 +463,7 @@ Window {
                 blocks = []
                 atts = []
                 started = true
-            } else if (started && ln.indexOf("---out--- ") === 0) {
+            } else if (started && kind !== "markdown" && ln.indexOf("---out--- ") === 0) {
                 try {
                     var txt = JSON.parse(ln.substring(10))
                     if (typeof txt === "string") {
@@ -446,7 +472,7 @@ Window {
                         blocks.push({ "t": "text", "m": txt.mime, "s": txt.text || "" })
                     }
                 } catch (e) { code.push(ln) }
-            } else if (started && ln.indexOf("---img--- ") === 0) {
+            } else if (started && kind !== "markdown" && ln.indexOf("---img--- ") === 0) {
                 var img = ln.substring(10)
                 try {
                     var im = JSON.parse(img)
@@ -518,6 +544,15 @@ Window {
             benchStream(parseInt(bench))
             Qt.quit()
             return
+        }
+        // NOTEBOOK_STREAM_PAINT=n fills the running cell with n rendered
+        // chunks so QSG_RENDER_TIMING can measure the real frame cost.
+        var paint = ijr.Env("NOTEBOOK_STREAM_PAINT")
+        if (paint.length > 0) {
+            var pn = parseInt(paint)
+            var pchunk = "the quick brown fox jumps over the lazy dog 0123456789\n"
+            runningCell = 0
+            for (var pi = 0; pi < pn; pi++) appendStreamChunk(pchunk, ijr.AnsiHtml(pchunk))
         }
         var shot = ijr.Env("NOTEBOOK_SHOT")
         if (shot.length > 0) {
@@ -893,6 +928,13 @@ Window {
                                 anchors.fill: parent
                                 anchors.margins: 8
                                 spacing: 0
+                                Text {
+                                    visible: root.streamTruncated
+                                    text: "… earlier output truncated (showing the last " + streamModel.count + " chunks)"
+                                    color: root.muted
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                }
                                 Repeater {
                                     model: streamModel
                                     Text {

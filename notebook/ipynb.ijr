@@ -120,8 +120,7 @@ func MimePayloadText(str(mime), JsonValue(payload)) -> str:
     if mime == "application/json":
         if payload.kind == 4:
             return payload.text
-        if payload.kind == 0:
-            return ""
+        ` JSON null is data ("null"), not an absent payload
         return json_dumps(payload)
     return IpynbMimeText(payload)
 
@@ -153,7 +152,7 @@ func ParseNotebookCells(str(text)) -> array[NbCell]:
             cur = c
             started = true
             any = false
-        else if started and line.find("---out--- ") == 0:
+        else if started and cur.kind != "markdown" and line.find("---out--- ") == 0:
             JsonResult outr = json_loads(line.substr(10, line.size() - 10))
             if outr.ok and outr.value.kind == 4 and outr.value.text != "":
                 NbBlock b
@@ -172,7 +171,7 @@ func ParseNotebookCells(str(text)) -> array[NbCell]:
                     cur.code = cur.code + "\n"
                 cur.code = cur.code + line
                 any = true
-        else if started and line.find("---img--- ") == 0:
+        else if started and cur.kind != "markdown" and line.find("---img--- ") == 0:
             str rest = TrimSpace(line.substr(10, line.size() - 10))
             str mime = "image/png"
             str payloadText = rest
@@ -328,7 +327,9 @@ func JsonRichMime(JsonValue(holder)) -> str:
         return ""
     array[str] mimes = ["image/png", "image/jpeg", "image/svg+xml", "image/gif", "image/webp", "text/html", "text/markdown", "text/latex", "application/json", "text/csv", "application/javascript", "text/x-python", "text/plain"]
     for m in mimes:
-        if MimePayloadText(m, json_get(holder, m)) != "":
+        ` json_has matters: a missing key reads as null, and JSON null is a
+        ` real application/json payload now
+        if json_has(holder, m) and MimePayloadText(m, json_get(holder, m)) != "":
             return m
     ` No known mime: keep any other non-image textual payload instead of
     ` dropping the output.
@@ -516,7 +517,7 @@ $QML func NotebookToIpynb(str(text)) -> str:
                     bool typed = false
                     if b.mime == "application/json":
                         JsonResult jr = json_loads(b.payload)
-                        if jr.ok and jr.value.kind != 4 and jr.value.kind != 0:
+                        if jr.ok and jr.value.kind != 4:
                             json_put(payload, b.mime, jr.value)
                             typed = true
                     if not typed:

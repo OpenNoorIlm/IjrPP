@@ -1,0 +1,6 @@
+import go::native_go
+
+func main() -> int:
+    int x = go_add(2, 3)
+    if x != 5: return 1
+    return 0
