@@ -883,6 +883,25 @@ struct InterpImpl {
         return execBlock(body, e);
     }
 
+    // The same, for a loop body whose parent is the same environment every
+    // iteration: reuse the previous iteration's scope when nothing kept it
+    // (a closure capturing the scope holds the Env, so its count is > 1;
+    // refs and pointers into it keep their own cells alive independently).
+    // Saves the Env and hash-table allocation per iteration.
+    Value execLoopBody(const std::vector<StmtPtr>& body, const std::shared_ptr<Env>& env,
+                       std::shared_ptr<Env>& scratch) {
+        std::shared_ptr<Env> e;
+        if (scratch && scratch.use_count() == 1) {
+            e = std::move(scratch);
+            e->vars.clear();
+        } else {
+            e = child(env);
+        }
+        Value v = execBlock(body, e);
+        scratch = std::move(e);
+        return v;
+    }
+
     Value execStmt(const Stmt& s, const std::shared_ptr<Env>& env) {
         curLine = s.line;
         if (!callStack.empty()) {
@@ -984,9 +1003,10 @@ struct InterpImpl {
             }
             case SKind::WhileStmt: {
                 auto* w = static_cast<const WhileStmt*>(&s);
+                std::shared_ptr<Env> scratch;   // recycled iteration scope
                 while (truthy(eval(*w->cond, env))) {
                     checkDeadline();
-                    execScoped(w->body, env);
+                    execLoopBody(w->body, env, scratch);
                     if (returning) break;                               // propagate the return
                     if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
                     if (loopExit == LoopExit::Continue) { loopExit = LoopExit::None; continue; }
@@ -999,10 +1019,11 @@ struct InterpImpl {
                 if (f->init) execVarDecl(*f->init, fe);
                 std::string var = f->init ? f->init->name : "";
                 int guard = 0;
+                std::shared_ptr<Env> scratch;   // recycled iteration scope
                 while (!f->cond || truthy(eval(*f->cond, fe))) {
                     checkDeadline();
                     if (++guard > 50000000) fail("loop guard: for loop ran too long");
-                    execScoped(f->body, fe);
+                    execLoopBody(f->body, fe, scratch);
                     if (returning) break;                               // propagate the return
                     if (loopExit == LoopExit::Break) { loopExit = LoopExit::None; break; }
                     loopExit = LoopExit::None;   // continue still runs the increment clause
@@ -2396,6 +2417,9 @@ struct InterpImpl {
                 if (asInt(r) == 0) fail("division by zero");
                 return mkInt(wrap32(asInt(l) / asInt(r)));
             case BinOp::Mod:
+                // C++ has no floating-point %, and the compiled backend
+                // rejects it; do not silently truncate to int here.
+                if (l.k == VK::Float || r.k == VK::Float) fail("modulo needs integer operands");
                 if (asInt(r) == 0) fail("modulo by zero");
                 return mkInt(wrap32(asInt(l) % asInt(r)));
             case BinOp::BitAnd: return mkInt(wrap32(asInt(l) & asInt(r)));

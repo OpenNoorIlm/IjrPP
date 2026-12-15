@@ -91,6 +91,7 @@ The runtime surface:
 - helpers in `namespace ijr`: `print`, `printl`, `barrier` (global), the
   `input_*` readers, `error`/`set_error` (see `docs/runtime.md`), `to_str`,
   `fmt` (f-string interpolation, like printing), `bits`/`bitlen`/`mag`, `cmp`,
+  `add` (`+`: arithmetic, or concatenation when a string operand is involved, printing the other side like `to_str`),
   `idiv`/`imod` (integer `/` and `%`: a zero divisor throws
   `std::runtime_error("division by zero")` / `("modulo by zero")`, which an
   `else` arm catches - the interpreter's behaviour; integral operands only,
@@ -122,6 +123,7 @@ Ready
 Signal
 Task
 TaskAwaiter
+add
 after
 after_fn
 await_or

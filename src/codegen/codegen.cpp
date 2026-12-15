@@ -387,6 +387,26 @@ inline std::string fmt(double x) { std::ostringstream os; os << x; return os.str
 inline std::string fmt(float x) { std::ostringstream os; os << x; return os.str(); }
 template<class T, class = std::enable_if_t<!std::is_arithmetic_v<T> && !std::is_same_v<T, std::string>>>
 inline std::string fmt(const T& v) { std::ostringstream os; os << v; return os.str(); }
+// The language's +: arithmetic, or concatenation when a string operand is
+// involved. The other side is printed the way Ijr prints it ("n=" + 3 is
+// "n=3"); a char operand joins as a character, and two literals make a string
+// rather than pointer arithmetic. Everything else keeps C++'s +.
+template<class A, class B> inline auto add(A a, B b) {
+    constexpr bool a_str = std::is_same_v<std::decay_t<A>, std::string> || std::is_same_v<std::decay_t<A>, const char*>;
+    constexpr bool b_str = std::is_same_v<std::decay_t<B>, std::string> || std::is_same_v<std::decay_t<B>, const char*>;
+    if constexpr (a_str && b_str) {
+        if constexpr (std::is_same_v<std::decay_t<A>, std::string> || std::is_same_v<std::decay_t<B>, std::string>)
+            return a + b;                   // string + string / string + literal
+        else
+            return std::string(a) + b;
+    } else if constexpr (a_str || b_str) {
+        if constexpr (std::is_same_v<std::decay_t<A>, char>) return std::string(1, a) + fmt(b);
+        else if constexpr (std::is_same_v<std::decay_t<B>, char>) return fmt(a) + std::string(1, b);
+        else return fmt(a) + fmt(b);
+    } else {
+        return a + b;
+    }
+}
 }
 )CPP";
     if (prog.uses_dyn) emit_dyn_runtime();
@@ -942,11 +962,27 @@ void CodeGen::emit_func(FuncDecl& f, const std::string& classname) {
     }
 
     // normal
+    // The entry point reports an uncaught runtime error the way the
+    // interpreter does ("runtime error: ...", exit code 1) instead of
+    // letting std::terminate abort the process. The try wraps the body, so
+    // it also covers a coroutine main (the error is reported from inside
+    // the coroutine) and awaits that throw.
+    bool entry = (f.name == "main" && classname.empty());
     line(head + " {");
     indent++;
     emit_named_decls();
     emit_constraint_asserts(f);
+    if (entry) { line("try {"); indent++; }
     line(stmts_str(f.body));
+    if (entry) {
+        indent--;
+        line("} catch (const std::exception& __e) {");
+        indent++;
+        line("std::cerr << \"runtime error: \" << __e.what() << \"\\n\";");
+        line(std::string(async ? "co_return" : "return") + " 1;");
+        indent--;
+        line("}");
+    }
     if (async) line("co_return ijr_detail::no_return<" + task_ret + ">();");
     indent--;
     line("}");
@@ -1328,6 +1364,11 @@ std::string CodeGen::expr_str(Expr& e, bool as_stmt) {
             return "ijr::idiv(" + expr_str(*b->l, false) + ", " + expr_str(*b->r, false) + ")";
         if (b->op == BinOp::Mod)
             return "ijr::imod(" + expr_str(*b->l, false) + ", " + expr_str(*b->r, false) + ")";
+        // + is arithmetic or concatenation depending on the operand types, a
+        // decision the runtime helper makes (the interpreter decides it from
+        // the values).
+        if (b->op == BinOp::Add)
+            return "ijr::add(" + expr_str(*b->l, false) + ", " + expr_str(*b->r, false) + ")";
         std::string op;
         switch (b->op) {
             case BinOp::Add: op="+"; break; case BinOp::Sub: op="-"; break;

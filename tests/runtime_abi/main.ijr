@@ -97,4 +97,10 @@ func main() -> int:
     cm %= 4
     if cm != 1: return 18
     if 7 / 2 != 3 or 7 % 2 != 1: return 19
+    ` + concatenates when a string operand is involved (ijr::add)
+    str cat = "n=" + 3
+    if cat != "n=3": return 22
+    if 3 + "n=" != "3n=": return 23
+    if "a" + "b" != "ab": return 24
+    if cat + 1.5 != "n=31.5": return 25
     return 0
